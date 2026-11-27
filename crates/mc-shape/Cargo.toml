@@ -1,0 +1,12 @@
+[package]
+name = "mc-shape"
+description = "Tool-output shaping: ANSI strip, dedupe, head/tail, compressors, redaction"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

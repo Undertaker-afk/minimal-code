@@ -1,0 +1,12 @@
+[package]
+name = "mc-search"
+description = "Search over ripgrep crates with edit-ready anchored output"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

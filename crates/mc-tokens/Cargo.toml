@@ -1,0 +1,12 @@
+[package]
+name = "mc-tokens"
+description = "Tokenizers, pricing registry and the token ledger"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

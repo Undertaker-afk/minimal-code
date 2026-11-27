@@ -1,0 +1,12 @@
+[package]
+name = "mc-text"
+description = "Line splitting, EOL/BOM handling, N:-row rendering, column caps, elision, footers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

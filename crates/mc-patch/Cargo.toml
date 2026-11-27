@@ -1,0 +1,12 @@
+[package]
+name = "mc-patch"
+description = "LinePatch incremental parser, AST and recoveries"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
