@@ -1,0 +1,163 @@
+{
+ "results": {
+  "deepseek-v4.1-flash": {
+   "replace.rs": {
+    "N:": 2863,
+    "raw": 2306,
+    "N<TAB>": 2659,
+    "N|": 2860,
+    "%6d\u2192": 3440,
+    "%6d<TAB>": 3219,
+    "N:hh|": 3479,
+    "json-escaped raw": 2986
+   },
+   "issue_index.py": {
+    "raw": 2806,
+    "N:": 3368,
+    "N|": 3390,
+    "N<TAB>": 3155,
+    "%6d<TAB>": 3733,
+    "%6d\u2192": 4007,
+    "N:hh|": 4032,
+    "json-escaped raw": 3123
+   }
+  },
+  "mimo-2.6-flash": {
+   "replace.rs": {
+    "N:": 2852,
+    "raw": 2295,
+    "N|": 2849,
+    "%6d\u2192": 3429,
+    "N:hh|": 3468,
+    "json-escaped raw": 2975,
+    "N<TAB>": 2648,
+    "%6d<TAB>": 3208
+   },
+   "issue_index.py": {
+    "raw": 2795,
+    "N:": 3357,
+    "N|": 3379,
+    "N<TAB>": 3144,
+    "%6d<TAB>": 3722,
+    "%6d\u2192": 3996,
+    "json-escaped raw": 3112,
+    "N:hh|": 4021
+   }
+  },
+  "minimax-m3.1-flash": {
+   "replace.rs": {
+    "raw": 2297,
+    "N:": 2854,
+    "N|": 2851,
+    "N<TAB>": 2650,
+    "%6d<TAB>": 3210,
+    "%6d\u2192": 3431,
+    "N:hh|": 3470,
+    "json-escaped raw": 2977
+   },
+   "issue_index.py": {
+    "raw": 2797,
+    "N:": 3359,
+    "N|": 3381,
+    "N<TAB>": 3146,
+    "%6d<TAB>": 3724,
+    "%6d\u2192": 3998,
+    "N:hh|": 4023,
+    "json-escaped raw": 3114
+   }
+  },
+  "claude-haiku-5-5": {
+   "replace.rs": {
+    "raw": 2297,
+    "N:": 2854,
+    "N|": 2851,
+    "N<TAB>": 2650,
+    "%6d\u2192": 3431,
+    "%6d<TAB>": 3210,
+    "N:hh|": 3470,
+    "json-escaped raw": 2977
+   },
+   "issue_index.py": {
+    "raw": 2797,
+    "N:": 3359,
+    "N|": 3381,
+    "N<TAB>": 3146,
+    "%6d<TAB>": 3724,
+    "%6d\u2192": 3998,
+    "N:hh|": 4023,
+    "json-escaped raw": 3114
+   }
+  },
+  "qwen-3.8-flash": {
+   "replace.rs": {
+    "N:": 2852,
+    "raw": 2295,
+    "N|": 2849,
+    "N<TAB>": 2648,
+    "%6d<TAB>": 3208,
+    "%6d\u2192": 3429,
+    "N:hh|": 3468,
+    "json-escaped raw": 2975
+   },
+   "issue_index.py": {
+    "raw": 2795,
+    "N:": 3357,
+    "N|": 3379,
+    "N<TAB>": 3144,
+    "%6d<TAB>": 3722,
+    "%6d\u2192": 3996,
+    "json-escaped raw": 3112,
+    "N:hh|": 4021
+   }
+  },
+  "gpt-6-luna": {
+   "replace.rs": {
+    "N:": 2845,
+    "raw": 2288,
+    "N|": 2842,
+    "N<TAB>": 2641,
+    "%6d\u2192": 3422,
+    "%6d<TAB>": 3201,
+    "N:hh|": 3461,
+    "json-escaped raw": 2968
+   },
+   "issue_index.py": {
+    "raw": 2788,
+    "N|": 3372,
+    "N<TAB>": 3137,
+    "%6d<TAB>": 3715,
+    "N:": 3852,
+    "%6d\u2192": 3989,
+    "N:hh|": 4014,
+    "json-escaped raw": 3105
+   }
+  },
+  "glm-5.3-flash": {
+   "replace.rs": {
+    "N:": 2854,
+    "raw": 2297,
+    "N<TAB>": 2650,
+    "N|": 2851,
+    "%6d<TAB>": 3210,
+    "%6d\u2192": 3431,
+    "N:hh|": 3470,
+    "json-escaped raw": 2977
+   },
+   "issue_index.py": {
+    "raw": 2797,
+    "N:": 3359,
+    "N|": 3381,
+    "%6d<TAB>": 3724,
+    "N<TAB>": 3146,
+    "%6d\u2192": 3998,
+    "N:hh|": 4023,
+    "json-escaped raw": 3114
+   }
+  }
+ },
+ "lines": {
+  "replace.rs": 280,
+  "issue_index.py": 289
+ },
+ "errors": []
+}

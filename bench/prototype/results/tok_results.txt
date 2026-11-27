@@ -1,0 +1,28 @@
+
+deepseek-v4.1-flash
+  replace.rs       raw=  2306  N:=+1.99/ln(+24%)  N|=+1.98/ln(+24%)  N<TAB>=+1.26/ln(+15%)  %6d<TAB>=+3.26/ln(+40%)  %6d→=+4.05/ln(+49%)  N:hh|=+4.19/ln(+51%)  json-escaped raw=+2.43/ln(+29%)
+  issue_index.py   raw=  2806  N:=+1.94/ln(+20%)  N|=+2.02/ln(+21%)  N<TAB>=+1.21/ln(+12%)  %6d<TAB>=+3.21/ln(+33%)  %6d→=+4.16/ln(+43%)  N:hh|=+4.24/ln(+44%)  json-escaped raw=+1.10/ln(+11%)
+
+mimo-2.6-flash
+  replace.rs       raw=  2295  N:=+1.99/ln(+24%)  N|=+1.98/ln(+24%)  N<TAB>=+1.26/ln(+15%)  %6d<TAB>=+3.26/ln(+40%)  %6d→=+4.05/ln(+49%)  N:hh|=+4.19/ln(+51%)  json-escaped raw=+2.43/ln(+30%)
+  issue_index.py   raw=  2795  N:=+1.94/ln(+20%)  N|=+2.02/ln(+21%)  N<TAB>=+1.21/ln(+12%)  %6d<TAB>=+3.21/ln(+33%)  %6d→=+4.16/ln(+43%)  N:hh|=+4.24/ln(+44%)  json-escaped raw=+1.10/ln(+11%)
+
+minimax-m3.1-flash
+  replace.rs       raw=  2297  N:=+1.99/ln(+24%)  N|=+1.98/ln(+24%)  N<TAB>=+1.26/ln(+15%)  %6d<TAB>=+3.26/ln(+40%)  %6d→=+4.05/ln(+49%)  N:hh|=+4.19/ln(+51%)  json-escaped raw=+2.43/ln(+30%)
+  issue_index.py   raw=  2797  N:=+1.94/ln(+20%)  N|=+2.02/ln(+21%)  N<TAB>=+1.21/ln(+12%)  %6d<TAB>=+3.21/ln(+33%)  %6d→=+4.16/ln(+43%)  N:hh|=+4.24/ln(+44%)  json-escaped raw=+1.10/ln(+11%)
+
+claude-haiku-5-5
+  replace.rs       raw=  2297  N:=+1.99/ln(+24%)  N|=+1.98/ln(+24%)  N<TAB>=+1.26/ln(+15%)  %6d<TAB>=+3.26/ln(+40%)  %6d→=+4.05/ln(+49%)  N:hh|=+4.19/ln(+51%)  json-escaped raw=+2.43/ln(+30%)
+  issue_index.py   raw=  2797  N:=+1.94/ln(+20%)  N|=+2.02/ln(+21%)  N<TAB>=+1.21/ln(+12%)  %6d<TAB>=+3.21/ln(+33%)  %6d→=+4.16/ln(+43%)  N:hh|=+4.24/ln(+44%)  json-escaped raw=+1.10/ln(+11%)
+
+qwen-3.8-flash
+  replace.rs       raw=  2295  N:=+1.99/ln(+24%)  N|=+1.98/ln(+24%)  N<TAB>=+1.26/ln(+15%)  %6d<TAB>=+3.26/ln(+40%)  %6d→=+4.05/ln(+49%)  N:hh|=+4.19/ln(+51%)  json-escaped raw=+2.43/ln(+30%)
+  issue_index.py   raw=  2795  N:=+1.94/ln(+20%)  N|=+2.02/ln(+21%)  N<TAB>=+1.21/ln(+12%)  %6d<TAB>=+3.21/ln(+33%)  %6d→=+4.16/ln(+43%)  N:hh|=+4.24/ln(+44%)  json-escaped raw=+1.10/ln(+11%)
+
+gpt-6-luna
+  replace.rs       raw=  2288  N:=+1.99/ln(+24%)  N|=+1.98/ln(+24%)  N<TAB>=+1.26/ln(+15%)  %6d<TAB>=+3.26/ln(+40%)  %6d→=+4.05/ln(+50%)  N:hh|=+4.19/ln(+51%)  json-escaped raw=+2.43/ln(+30%)
+  issue_index.py   raw=  2788  N:=+3.68/ln(+38%)  N|=+2.02/ln(+21%)  N<TAB>=+1.21/ln(+13%)  %6d<TAB>=+3.21/ln(+33%)  %6d→=+4.16/ln(+43%)  N:hh|=+4.24/ln(+44%)  json-escaped raw=+1.10/ln(+11%)
+
+glm-5.3-flash
+  replace.rs       raw=  2297  N:=+1.99/ln(+24%)  N|=+1.98/ln(+24%)  N<TAB>=+1.26/ln(+15%)  %6d<TAB>=+3.26/ln(+40%)  %6d→=+4.05/ln(+49%)  N:hh|=+4.19/ln(+51%)  json-escaped raw=+2.43/ln(+30%)
+  issue_index.py   raw=  2797  N:=+1.94/ln(+20%)  N|=+2.02/ln(+21%)  N<TAB>=+1.21/ln(+12%)  %6d<TAB>=+3.21/ln(+33%)  %6d→=+4.16/ln(+43%)  N:hh|=+4.24/ln(+44%)  json-escaped raw=+1.10/ln(+11%)

@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" width="180" height="180" role="img" aria-label="minimal code">
+<title>minimal code</title>
+<g fill="#ffffff">
+<circle cx="30" cy="30" r="8"/>
+<circle cx="50" cy="30" r="1.7"/>
+<circle cx="70" cy="30" r="1.7"/>
+<circle cx="90" cy="30" r="1.7"/>
+<circle cx="110" cy="30" r="1.7"/>
+<circle cx="130" cy="30" r="1.7"/>
+<circle cx="150" cy="30" r="1.7"/>
+<circle cx="30" cy="50" r="1.7"/>
+<circle cx="50" cy="50" r="8"/>
+<circle cx="70" cy="50" r="1.7"/>
+<circle cx="90" cy="50" r="1.7"/>
+<circle cx="110" cy="50" r="1.7"/>
+<circle cx="130" cy="50" r="1.7"/>
+<circle cx="150" cy="50" r="1.7"/>
+<circle cx="30" cy="70" r="1.7"/>
+<circle cx="50" cy="70" r="1.7"/>
+<circle cx="70" cy="70" r="8"/>
+<circle cx="90" cy="70" r="1.7"/>
+<circle cx="110" cy="70" r="1.7"/>
+<circle cx="130" cy="70" r="1.7"/>
+<circle cx="150" cy="70" r="1.7"/>
+<circle cx="30" cy="90" r="1.7"/>
+<circle cx="50" cy="90" r="1.7"/>
+<circle cx="70" cy="90" r="1.7"/>
+<circle cx="90" cy="90" r="8"/>
+<circle cx="110" cy="90" r="1.7"/>
+<circle cx="130" cy="90" r="1.7"/>
+<circle cx="150" cy="90" r="1.7"/>
+<circle cx="30" cy="110" r="1.7"/>
+<circle cx="50" cy="110" r="1.7"/>
+<circle cx="70" cy="110" r="8"/>
+<circle cx="90" cy="110" r="1.7"/>
+<circle cx="110" cy="110" r="1.7"/>
+<circle cx="130" cy="110" r="1.7"/>
+<circle cx="150" cy="110" r="1.7"/>
+<circle cx="30" cy="130" r="1.7"/>
+<circle cx="50" cy="130" r="8"/>
+<circle cx="70" cy="130" r="1.7"/>
+<circle cx="90" cy="130" r="1.7"/>
+<circle cx="110" cy="130" r="1.7"/>
+<circle cx="130" cy="130" r="1.7"/>
+<circle cx="150" cy="130" r="1.7"/>
+<circle cx="30" cy="150" r="8"/>
+<circle cx="50" cy="150" r="1.7"/>
+<circle cx="70" cy="150" r="1.7"/>
+<circle cx="90" cy="150" r="1.7"/>
+<circle cx="110" cy="150" r="8"/>
+<circle cx="130" cy="150" r="8"/>
+<circle cx="150" cy="150" r="8"/>
+</g>
+<rect x="5" y="5" width="170" height="170" rx="32" fill="none" stroke="#ffffff" stroke-width="3.6"/>
+</svg>
