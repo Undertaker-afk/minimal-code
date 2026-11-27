@@ -36,7 +36,14 @@
 14. [Roadmap & milestones](#14-roadmap--milestones)
 15. [Risks & mitigations](#15-risks--mitigations)
 16. [Experiment backlog](#16-experiment-backlog)
-17. [Appendices](#17-appendices)
+17. [Research round 2: what else a coding agent needs](#17-research-round-2-what-else-a-coding-agent-needs)
+18. [Execution: shell sessions, environment, interception](#18-execution-shell-sessions-environment-interception)
+19. [Safety without approval fatigue](#19-safety-without-approval-fatigue)
+20. [Context and knowledge](#20-context-and-knowledge)
+21. [Workflow and orchestration](#21-workflow-and-orchestration)
+22. [Integration surfaces](#22-integration-surfaces)
+23. [Storage and footprint](#23-storage-and-footprint)
+24. [Appendices](#24-appendices)
 
 ---
 
@@ -65,6 +72,33 @@ a hard guard against runaway repeated tool calls (seen in 3/504 episodes), a tok
 diff-only re-reads and read dedup (experimental), an `IND`/`DED` indentation op and literal `SUB` op (experimental,
 gated by benchmark), and a GPUI front-end that renders streamed patches live without ever putting UI state into the
 model's context.
+
+
+### Round 2 decisions (research expansion, §17–§23)
+
+Six parallel research tracks (feature census of 16 harnesses, context and integrations, execution and safety,
+workflow and UX, token efficiency in the wild, the Rust ecosystem) added these decisions:
+
+| # | Decision | Why (evidence) |
+|---|----------|----------------|
+| D11 | **`run` becomes an exec-session tool** (Codex-style): it returns at completion or after a yield window with a job id; one continuation form for stdin, polling and kill; optional PTY; background completions arrive as ~25-token events instead of polls. | Dev servers, watchers and REPLs stall synchronous shells; polls cost round trips. §18 |
+| D12 | **The bill is startup tax × turns.** Preamble (system + core tools + always-loaded context) ≤ 2.5k tokens per request, tracked and CI-gated. | Same model, same tasks: harness cost differs up to 3–4× with per-step preambles of 0.8k–16.6k tokens and pass rates within noise (indep.). §17.2 |
+| D13 | **Safety on two axes** (sandbox scope × approval policy) with deterministic layers first; per-OS sandbox tiers (Windows baseline: Job Object + restricted token + env allowlist + egress proxy); optional two-stage approval classifier. | Users rubber-stamp 93 % of prompts; sandboxing cut prompts 84 %; classifiers still miss 17 % (vendor). §19 |
+| D14 | **Claude-Code-compatible hooks** (same events, exit codes and JSON contract). | Existing hook scripts work unchanged; zero token cost. §19.5 |
+| D15 | **Checkpoints include shell side effects** (content-addressed snapshot of dirty files around write-capable commands). | Edit-only checkpoints miss shell and subagent changes. §19.8 |
+| D16 | **Project KB + session KB + scratchpads as virtual paths** (`kb://`, `scratch://`) handled by `read`/`search`/`edit`/`write` — zero new tool definitions; KB index ≤ 300 tokens. | Re-reading a note beats re-exploring after compaction or in the next session. §20.2 |
+| D17 | **Standards, not inventions:** AGENTS.md (+ compat), Agent Skills (= slash commands), MCP via `rmcp`, ACP via `agent-client-protocol`. | Converged across ≥ 13/16 harnesses. §20, §22 |
+| D18 | **One discovery index for everything deferred** (MCP tools, extra tools, skills, KB, docs); provider tool search where cache-safe, `search opts=tools` + a generic `call` elsewhere. | −85 % definition tokens with higher accuracy (vendor); −46.9 % tokens in MCP runs (vendor A/B). §20.5 |
+| D19 | **`ask` and `plan` join the core set** (`plan` off for models that don't need it); plan mode is an execution-time filter so tool definitions stay byte-stable. | Table stakes in the census; newest models track work without a todo list. §21.1–21.2 |
+| D20 | **Prune by cache-aware observation masking** (mask iff M·R > 25·(C − M), preferably when the cache is cold) **plus model-callable `checkpoint`/`rewind`**. | Masking: −52 % cost, +2.6 % solve rate vs raw, better than summarisation (indep.). §21.4 |
+| D21 | **Steering verbs** (interrupt, steer, queue, side question) and **goal mode** with a runtime-run verify command, hard budgets and a no-progress guard. | Mid-turn corrections avoid wasted turns; loops must be ended by the runtime. §21.5–21.6 |
+| D22 | **One core, three front-ends:** GPUI app, headless `mc -p --json`, ACP agent over stdio. | ≈ 50 agents in the ACP registry; Zed and JetBrains host them natively. §22 |
+| D23 | **Storage footprint:** LZ4 for hot data, zstd for archives, BLAKE3 content-addressed chunks with dedup. | Measured: 2× (code) / 7× (logs) with LZ4, 13–19× logs with zstd, 11× for file versions via dedup. §23 |
+| D24 | **Pinned Rust stack:** `gpui-pre` 0.3.14 + `gpui-component` 0.11, `rmcp` 3.12, `agent-client-protocol` 5.6, `portable-pty` + `process-wrap`, `alacritty_terminal`, `gix` + git CLI, `keyring`, `rusqlite`, `lz4_flex`/`zstd`/`blake3`. | All permissive; Codex (Apache-2.0) as reference implementation; Zed GPL code off-limits. §17.5 |
+
+New laws L14–L21 (§17.3): startup tax × turns · compress only what is never needed verbatim · mask rarely and only when
+it pays · discoverable, not loaded · interception before invention · deterministic safety first · the runtime ends loops ·
+storage is a cost too.
 
 ---
 
@@ -101,6 +135,7 @@ model's context.
 | **Round trips / task** | model requests per completed task | −25 % vs. baseline |
 | **Read tokens / task** | tokens of read/search output entering context | −35 % vs. baseline |
 | **Cache hit ratio** | `cache_read / (cache_read + cache_write + uncached input)` | ≥ 90 % in agent loops |
+| **Startup tax** | preamble tokens per request (system prompt + core tool definitions + always-loaded instructions + KB index) | ≤ 2.5k |
 
 ### 1.4 Glossary
 
@@ -684,6 +719,9 @@ uniqueness or reject; every applied edit is shown back (compactly) so the model 
 
 ### 7.0 Inventory
 
+> Round 2 update: the final inventory (core / deferred / commands / virtual paths / interceptions) and its
+> preamble budget are in §17.4; `ask`, `plan` and the discovery mechanism are specified in §20.5 and §21.2.
+
 Core tools (always loaded, ≈ 1.8k tokens of definitions in total — budget enforced in CI):
 
 | Tool | Purpose | Replaces |
@@ -993,6 +1031,9 @@ mid-conversation system note carrying the error. Saves the rest of a doomed body
 
 ### 7.5 `run` (shell) and output shaping
 
+> Round 2 update: the input model is superseded by exec sessions (§18.1) and environment hygiene (§18.2); the output-
+> shaping pipeline below stays as specified.
+
 Input `{cmd, timeout?, bg?}`. Output pipeline (each step logged in the ledger with tokens saved):
 
 1. Header: `exit 1 · 12.4s` (or `job 3 running` for `bg`).
@@ -1051,6 +1092,8 @@ the main context free of exploratory reads (L7).
 ## 8. The edit engine — Rust architecture
 
 ### 8.1 Workspace layout
+
+> Round 2 update: crate prefix stays `mc-`; the pinned third-party stack (versions, licences, reference code) is §17.5.
 
 Crate prefix `mc-` (*minimal code*).
 
@@ -1446,6 +1489,9 @@ and replayed unchanged.
 
 ## 11. Context management over long sessions
 
+> Round 2 update: cache-aware observation masking and model-callable `checkpoint`/`rewind` are in §21.4; project and
+> session knowledge bases (§20.2) carry what compaction would otherwise lose.
+
 ### 11.1 Budget thresholds
 
 | Threshold (of the model's window or a configured budget) | Action |
@@ -1680,6 +1726,21 @@ Durations assume one focused developer with an agent; adjust freely. Each milest
 - Windows/macOS/Linux file-system edge cases, large repos, crash recovery (journal replay), packaging, docs,
   telemetry opt-in for the ledger (local by default).
 
+
+### 14.1 Round 2 additions per milestone
+
+| Milestone | Adds (sections) |
+|---|---|
+| M0 | pin the Rust stack + `cargo-deny` (§17.5); storage layer skeleton: blobs, LZ4, event log (§23); startup-tax metric in the ledger (§17.3) |
+| M1 | `ask` tool, batched `read` targets, AGENTS.md loading (§20.1, §18.5, §21.2); environment hygiene (§18.2) |
+| M2 | `run` v2 exec sessions + background events (§18.1); interception layer incl. `gix` git fast path (§18.4); protected paths, rules, compound-command parsing (§19.1–19.2); hooks v1 (§19.5); checkpoints with shell side effects (§19.8); secrets redaction (§19.6) |
+| M3 | project/session KB and scratchpads (§20.2–20.3); skills = commands (§20.4); MCP client + discovery index (§20.5); `plan` tool + plan mode (§21.1–21.2) |
+| M4 | GPUI: steering verbs, sessions (resume/fork/rewind/search), notifications, worktree per session, review UI, storage panel, cost meter with cache-miss causes (§21) |
+| M5 | ACP agent + headless JSONL (§22); MCP OAuth + elicitation; `web` tool (§20.6); sandbox tier 1 on all three OSes (§19.3); provider web tools where available |
+| M6 | goal mode (§21.6); cache-aware masking + `checkpoint`/`rewind` (§21.4); approval classifier (§19.4); experiments E25–E38 |
+| M7 | custom/parallel subagents + `/review` (§21.3, §21.7); orientation map / semantic search experiments (§20.8) |
+| M8 | Windows sandbox tier 2 evaluation; `browser` tool (§18.7); DAP `debug` tool (§18.6); plugin install (§20.4) |
+
 ---
 
 ## 15. Risks & mitigations
@@ -1699,6 +1760,13 @@ Durations assume one focused developer with an agent; adjust freely. Each milest
 | tree-sitter grammar gaps | summaries/blocks unavailable | graceful fallback to windows/ranges; block ops error with guidance |
 | Overfitting to our benchmark | real-world regressions | B3 on real repos, rotating fixtures, held-out test split |
 | Prompt injection via file contents / tool output | unsafe actions | approvals for exec/network/outside-workspace; tool output never treated as instructions; no auto-run of commands found in files |
+| Approval classifier misses risky actions (17 % on real over-eager actions, vendor) | damage in `auto` mode | deterministic layers + sandbox first (L19); classifier opt-in; circuit breakers |
+| Windows sandbox immaturity (alpha tooling, TLS stacks failing inside jails, kill-on-close side effects) | broken builds or false sense of safety | tiered design; honest "jailed vs rules only" UI; test cargo/git/node inside the jail before enabling |
+| MCP and ACP spec churn (MCP 2026-07-28 removed sessions/handshake; ACP draft capabilities) | integration breakage | pinned `rmcp` / `agent-client-protocol`; capability negotiation; conformance tests |
+| GPUI snapshot churn (`gpui-pre` pins break APIs) | UI rework | exact pins, upgrade as a planned task, UI isolated in `mc-app` |
+| Persistent prompt injection through KB entries | poisoned future sessions | KB writes shown as diffs; `source: web` entries need approval; KB content treated as data |
+| Repo-provided hooks / skills are arbitrary code | code execution on clone | one trust prompt per project; hooks run outside the model sandbox but behind approval |
+| Compressed-store corruption | lost history/checkpoints | BLAKE3 checksums on read, journaled writes, refcount GC with dry-run |
 
 ---
 
@@ -1732,10 +1800,689 @@ Each experiment: hypothesis, metric, decision rule. All gated by B1/B2 (and B3 w
 | E22 | effort per phase (explore `low`, edit `medium`, debug `high`) | fewer thinking tokens at equal success | B3 |
 | E23 | auto-demotion threshold (85 % first-try) | protects weak models | B1/B2 per model |
 | E24 | "never re-read to renumber" prompt line on/off | measures whether D3 needs prompting | B2 re-read rate |
+| E25 | generic `call` dispatcher vs native tool search vs loading all tools | discovery saves definition tokens without hurting tool choice | B1/B3 with 5+ MCP servers |
+| E26 | masking rule constants; masking only at cache-cold moments | masking pays only with many remaining turns | B2 $/task, cache-write share |
+| E27 | model-callable `checkpoint`/`rewind` | exploration detours stop costing the rest of the session | B2/B3 tokens and success |
+| E28 | code mode: scripts over MCP stubs via `run` | fewer round trips for multi-call workflows | B3 on integration-heavy tasks |
+| E29 | session orientation map in the prefix | fewer exploration turns on large repos | B4 tokens to answer |
+| E30 | semantic search via an MCP indexer vs grep-only | better recall on conceptual queries | B4 |
+| E31 | project KB on/off over repeated sessions in one repo | fewer turns rediscovering quirks | turns and $ for session 2..n |
+| E32 | two-stage approval classifier | fewer prompts at an acceptable miss rate | red-team set + prompt counts |
+| E33 | exec yield window 5 / 15 / 30 s | round trips vs latency | B3 wall time and turns |
+| E34 | `plan` tool on/off per model | todo lists help weaker models only | B3 per model |
+| E35 | web fetch: prompt-guided extraction vs outline + handle | smaller fetch results without re-fetches | web-heavy tasks |
+| E36 | batched `read` targets vs parallel calls | latency without extra tokens | B2 wall time |
+| E37 | FastCDC chunk dedup vs per-file zstd deltas for checkpoints | disk vs CPU | storage benchmark |
+| E38 | warm `pwsh` process pool on Windows | hide 200+ ms start-up per command | command latency |
 
 ---
 
-## 17. Appendices
+## 17. Research round 2: what else a coding agent needs
+
+**Method.** Six research subagents (Claude Sonnet 5.5) ran in parallel on 2026-11-27, each on one track:
+**A** a feature census of 16 harnesses (Claude Code, Codex, Gemini CLI, OpenCode, Aider, Cline, Roo, Cursor, Copilot
+CLI, Zed, Amp, Goose, Crush, Factory Droid, Auggie, oh-my-pi) checked against source code and docs; **B** context,
+knowledge and integrations; **C** execution, verification and safety; **D** workflow, orchestration and UX; **E** token
+efficiency in the wild, with measured numbers; **F** the Rust implementation landscape. Primary sources were preferred;
+vendor claims are marked *(vendor)*, independent measurements *(indep.)*. The orchestrator reformulated the findings into
+this plan's design language: decisions, laws, specs with token costs, milestones. Sources: Appendix F.
+
+### 17.1 The census, condensed
+
+Adoption counts are out of 16 harnesses (✓ and "✓, unverified" counted; unknown counted as absent), so they are lower
+bounds.
+
+| Capability | Adoption | Status in the field | minimal code | Spec |
+|---|---|---|---|---|
+| shell | 16/16 | table stakes | `run` v2: exec sessions | §18.1 |
+| read with ranges | 14/16 (Codex reads via shell) | table stakes | `read` + batched targets | §7.1, §18.5 |
+| grep / glob | 13/16 (Claude Code moved them into Bash except on Windows) | table stakes, drifting into the shell | dedicated `search` stays: edit-ready anchors are the point | §7.2 |
+| edit / write | 16/16 | table stakes | LinePatch | §7.3 |
+| instruction files | 16/16 | table stakes (AGENTS.md converging) | AGENTS.md first, compat readers | §20.1 |
+| permission modes | 16/16 | table stakes | two axes: sandbox × approval | §19.1 |
+| cost display | 16/16 | table stakes | the product's identity | §21.9 |
+| MCP client | 15/16 | table stakes | `rmcp` + discovery index | §20.5 |
+| headless / CI | 14/16 | table stakes | `mc -p --json` | §22.3 |
+| compaction | 13/16 | table stakes | §11 + masking/rewind | §21.4 |
+| image input | 13/16 | table stakes | composer paste, resized | §20.7 |
+| skills / custom slash commands | 13/16 | table stakes (Agent Skills converging) | one concept | §20.4 |
+| subagents | 12/16 | table stakes | `task` + custom definitions | §21.3 |
+| ask-user tool | 11/16 | table stakes | `ask` (core) | §21.2 |
+| web fetch | 11/16 | table stakes | `web` (deferred) | §20.6 |
+| todo / plan list | 10/16 | table stakes, but newest models no longer need it | `plan` (per model) | §21.2 |
+| plan mode | 9/16 | table stakes | execution-time filter | §21.1 |
+| checkpoints / undo | 9/16 | table stakes | including shell side effects | §19.8 |
+| hooks | 8/16 | near table stakes | Claude-Code-compatible | §19.5 |
+| background processes | 8/16 | emerging → table stakes | exec sessions + events | §18.2 |
+| web search | 8/16 | common | `web` (deferred) | §20.6 |
+| code review | 7/16 | emerging | `/review` subagent | §21.7 |
+| worktrees / parallel agents | 7/16 | emerging | worktree per session | §21.10 |
+| LSP | 6/16 | differentiator | `lsp` | §7.6 |
+| long-term memory | 6/16 | emerging | project / session KB | §20.2 |
+| sandboxing | 6/16 | emerging | tiered per OS | §19.3 |
+| browser automation | ≈6/16 | differentiator | `browser` (deferred) | §18.7 |
+| goal / autopilot loops | Codex, Cursor, Copilot, Claude Code | newest | goal mode, runtime-checked | §21.6 |
+| deferred tool search | Claude Code, Codex (+ Anthropic API) | emerging, high value | one discovery index | §20.5 |
+| code mode (model writes code that calls tools) | OpenCode, Claude Code, Codex, Goose | emerging | experiment | E28 |
+| batched tool inputs | Cline SDK, Gemini, OpenCode, Codex | emerging | `;`-lists in `read`/`search` | §18.5 |
+| ACP | ≈50 agents in the registry; Zed, JetBrains clients | emerging standard | ACP agent side | §22.2 |
+| model-callable context tools (rewind, new context) | Codex, oh-my-pi | rare | `checkpoint` / `rewind` | §21.4 |
+| DAP debugger | oh-my-pi only | rare | later; printf helper first | §18.6 |
+| notebook editing | Claude Code only | rare | later | — |
+
+Things a newcomer would miss: **per-model tool routing is normal** (Gemini ships model-family tool sets, Cline has a
+model-tool router, OpenCode's `patch` is GPT-only, Copilot swaps in `apply_patch` per model) — exactly D9;
+**tool results are shaped for re-sending, not for display** (Cline's source comment: oversized output "costs
+quadratically"); **an explicit "I'm done" tool is common in autonomous modes** (`attempt_completion`,
+`submit_and_exit`, `task_complete`).
+
+### 17.2 What the evidence says about cost
+
+1. **The bill is "startup tax × turns".** On the same model and tasks, harness cost differs by < 10 % up to 3–4×,
+   with pass rates inside rerun noise; per-step preamble: Claude Code 16 581 tokens, OpenCode 7 025, mini-SWE-agent
+   829 *(indep., arXiv 2610.04433)*. A 12-configuration study found 3.5k–292k tokens per solved task, with startup tax
+   × turns explaining it at R² = 0.99 *(secondary, single run)*.
+2. **Cache reads are ≈ 87 % of a reconstructed Claude Code bill**; the ceiling for visible-token compression is ≈ 5 %
+   *(indep., PointFive, arXiv 2607.12161)*.
+3. **The compression paradox.** RTK (shell-output compressor): −2.7 % billed cost, success unchanged. A more aggressive
+   variant cut tool-output tokens 38 % but *raised* cost 6.8 %; a proxy compressor raised it 48 %, because compression
+   caused extra retrieval turns. Compressing SEARCH/REPLACE context cut patch applicability from 27/40 to 15/40
+   *(indep., same study)*. → never compress what the model must reproduce; coordinate edits (D1) sidestep this.
+4. **Masking beats summarisation.** Replacing old observations with placeholders: −52 % cost and +2.6 % solve rate vs
+   the raw agent; LLM summarisation did not beat it; a hybrid saved a further 7 % *(indep., arXiv 2508.21433)*.
+5. **Lazy tool loading:** −85 % tool-definition tokens with MCP accuracy up (Opus 4: 49 → 74 %) *(vendor)*; Cursor
+   −46.9 % tokens in runs that used MCP *(vendor A/B)*.
+6. **Programmatic tool calling:** −37 % tokens and up to 19 fewer inference passes for 20-call workflows *(vendor)*.
+7. **Stacked harness techniques:** 0.77× cost at 0.97× accuracy, but 17–29 % of tasks got *more* expensive;
+   batching cut steps 19 % yet added 19 % new input → 1.02× cost (a latency win, not a token win)
+   *(academic, arXiv 2611.12122)*. Cursor's whole-harness tuning yielded −7 % *(vendor)*.
+8. **Terse-style prompts barely help agents:** −8.5 % output tokens vs a claimed 65 % *(indep., JetBrains)*.
+9. **Agents don't paginate:** production MCP logs showed zero second-chunk requests; models fabricate content after
+   a silent truncation instead of re-reading → the first chunk must be the good chunk and carry an explicit handle.
+10. **Approval fatigue is real:** users accept 93 % of permission prompts; sandboxing cut prompts 84 % *(vendor)*. A
+    two-stage approval classifier cut false positives 8.5 % → 0.4 %, but missed 17 % of real over-eager actions
+    *(vendor, self-reported)*.
+
+### 17.3 New design laws
+
+**L14 — The bill is startup tax × turns.** Keep the per-request preamble (system prompt + tool definitions +
+always-loaded context) small and byte-stable; the ledger reports it per step.
+
+**L15 — Compress only what the model will never need verbatim.** Every compression carries a recovery handle; a
+compression that causes a re-fetch is a regression.
+
+**L16 — Mask, don't summarise — and only when it pays.** Rewrite history rarely, in big batches, preferably when the
+cache is cold anyway (rule in §21.4).
+
+**L17 — Discoverable, not loaded.** Anything not needed on most turns (MCP tools, extra tools, skills, KB entries,
+docs) sits behind one discovery index.
+
+**L18 — Interception before invention.** Before adding a tool, improve or reroute the shell command the model already
+writes (`git status` → compact porcelain, `apply_patch <<EOF` → the edit engine). Fewer tools = smaller preamble.
+
+**L19 — Deterministic safety first, models last.** Sandbox, rules and protected paths come before any classifier; a
+model-based check is never the only defence.
+
+**L20 — The runtime ends loops, not the model.** Budgets, verify commands and no-progress guards are enforced by
+the harness.
+
+**L21 — Storage is a cost too.** Everything the harness remembers is compressed and deduplicated; the user's disk is
+not free (§23).
+
+### 17.4 The final tool inventory and its preamble budget
+
+| Tier | Tools | Definition budget |
+|---|---|---|
+| **Core** (every request, byte-stable) | `read`, `search`, `edit`, `write`, `run`, `lsp`, `ask`, `task`, `plan` *(per model)* | ≤ 1.6k tokens total |
+| **Deferred** (discovery index, §20.5) | `web`, `browser`, `notebook`, MCP tools, extra/plugin tools | 0 until used |
+| **Commands** (user-invoked skills, zero model cost until used) | `/review`, `/init`, `/goal`, `/btw`, `/compact`, custom skills | 0 |
+| **Virtual paths** (reuse `read`/`search`/`edit`/`write`) | `kb://project/…`, `kb://session/…`, `scratch://…`, `out://N`, `job://N`, `skill://name` | 0 |
+| **Interceptions** (no tool at all, L18) | git read commands, `apply_patch` heredocs, test/build runners, `cat`/`grep` hints | 0 |
+
+The preamble target (system prompt + core definitions + always-loaded instructions + KB index) is **≤ 2.5k tokens per
+request** — vs 7–17k in mainstream harnesses (§17.2 #1). It is tracked as *startup tax* in the ledger and gated in CI.
+
+### 17.5 The Rust stack (Track F, pinned in M0)
+
+| Capability | Crate(s) | Version (2026-11) | Licence | Notes |
+|---|---|---|---|---|
+| UI | `gpui-pre` (Zed snapshot) + `gpui-component` | 0.3.14 / 0.11.0 | Apache-2.0 | crates.io `gpui` 0.2.2 is stale; pin exact versions; `gpui-component` already has virtual list, code input with tree-sitter highlighting, diff, dock, sidebar, chat bubbles |
+| ACP | `agent-client-protocol` (+ `-rmcp`) | 5.6.1 | Apache-2.0 | used by Zed (5.5.1) and Goose |
+| MCP | `rmcp` (client, child-process, streamable-HTTP, auth) | 3.12.0 | Apache-2.0 | used by Codex and Goose; `default-features = false` |
+| PTY / processes | `portable-pty` + `process-wrap` (+ `win32job`) | 0.9.0 / 11.0.0 / 2.1.0 | MIT / Apache-2.0 OR MIT | ConPTY; Job Objects; read Codex `utils/pty/win/` |
+| Terminal pane | `alacritty_terminal` (full pane) or `vt100` (render output only) | 0.26.0 / 0.18.1 | Apache-2.0 / MIT | Zed's terminal *view* is GPL — write our own renderer |
+| Sandbox | `landlock`, `seccompiler`; Seatbelt via `sandbox-exec`; Windows from Codex's design | 0.4.8 | MIT OR Apache-2.0 | `birdcage` is GPL — avoid |
+| Git | `gix` for reads/status/diff; `git` CLI for writes and worktree management | 0.91.0 | MIT OR Apache-2.0 | gix lacks reset/merge/rebase/stash/push |
+| Search / files | `ignore`, `grep-searcher`, `grep-regex`, `globset`, `notify` (debounced, rescan on overflow), `nucleo` | current | Unlicense/MIT, CC0, MPL-2.0 | MPL is fine unmodified |
+| Diff / hash | `similar` or `imara-diff`; `xxhash-rust`; `blake3` | current | Apache-2.0; BSL-1.0; CC0/Apache-2.0 | |
+| Syntax | `tree-sitter` 0.27 + statically linked grammars | 0.27.2 | MIT | check each grammar's licence |
+| LSP | thin JSON-RPC client over stdio (+ `lsp-types` fork or `async-lsp`) | — | MIT | `lsp-types` 0.97 is stale |
+| LLM transport | hand-rolled `reqwest` + SSE (~100 lines) | — | — | no maintained Anthropic crate; Codex/Goose hand-roll too |
+| Tokens | `tiktoken-rs` (OpenAI family); provider `usage` + `count_tokens` for Claude | 0.12.1 | MIT | |
+| Storage | `rusqlite` (bundled, FTS5), `lz4_flex`, `zstd`, `fastcdc` | current | MIT / BSD | §23 |
+| Secrets / config / logs | `keyring` (Windows Credential Manager), `toml`, `tracing` | 4.2.0 | MIT OR Apache-2.0 | |
+
+Reference code to *read* (licence-compatible): Codex `codex-rs` (Apache-2.0: `rmcp-client`, `utils/pty`, `sandboxing`,
+`linux-sandbox`, `windows-sandbox-rs`, `execpolicy`, `git-utils`, `utils/output-truncation`), oh-my-pi `crates/*` (MIT),
+Goose (Apache-2.0), `agentclientprotocol/rust-sdk`, `gpui-component` stories. Zed (GPL except `gpui`): design ideas only.
+Run `cargo-deny` from M0 (allow CC0, BSL-1.0, MPL-2.0, Unicode-3.0 explicitly).
+
+---
+
+## 18. Execution: shell sessions, environment, interception
+
+### 18.1 `run` v2 — exec sessions (replaces the input model of §7.5; its output shaping stays)
+
+One small schema covers starting, continuing and stopping a process (Codex's `exec_command` + `write_stdin`, merged):
+
+```json
+{"cmd": "cargo test -p mc-edit", "cwd": "crates/edit"}
+{"cmd": "npm run dev", "wait": 5, "notify": "ready|error"}
+{"job": 3, "stdin": "y\n", "wait": 10}
+{"job": 3, "kill": true}
+```
+
+- A **fresh process per command** with an explicit `cwd` (default: workspace root) — no hidden shell state, no
+  `cd x &&`. `tty: true` gives a PTY (ConPTY on Windows) for interactive programs; default is pipes.
+- **Yield window** `wait` (seconds, default 15): a command that finishes inside it returns in one call (most do); one
+  that doesn't returns its output so far plus `job N running`. Never block longer than **≈ 240 s**, safely under the
+  5-minute prompt-cache TTL — otherwise the next request starts cold (§2.3).
+- Output (unchanged §7.5 pipeline): `exit 1 · 12.4s` or `job 3 running · 15s`, then shaped output, with handles.
+- **No polling:** when a background job exits, or prints a line matching `notify`, the harness shows a GPUI
+  notification and appends a compact note to the next request:
+  `[job 3 exited 1 after 94s · tail: error[E0599]: no method named … · out://17]` (~25 tokens instead of N polls).
+- Limits: 16 live jobs per session; process trees killed on session end (Job Object `KILL_ON_JOB_CLOSE` /
+  process groups); Ctrl-C first, then kill.
+
+### 18.2 Environment hygiene (cheaper output before any compression)
+
+Every child starts from an allowlist (`PATH`, `HOME`/`USERPROFILE`, `TEMP`/`TMP`, `LANG`, `SystemRoot`, `ComSpec`,
+`PATHEXT`, plus project-declared variables) — secrets are never inherited — and gets `NO_COLOR=1`, `CI=1`,
+`TERM=dumb` (pipes), `GIT_PAGER=cat`, `PAGER=cat`, `GIT_EDITOR=true`, `GIT_TERMINAL_PROMPT=0`,
+`PYTHONUNBUFFERED=1`, `CARGO_TERM_COLOR=never`. Stdin is closed for pipe-mode commands so prompts fail fast instead of
+hanging. No ANSI, pagers or progress bars ever reach the shaping pipeline.
+
+### 18.3 Windows and PowerShell
+
+- Shell order: `pwsh.exe` → `powershell.exe` 5.1 → Git Bash (opt-in); the model is told which in one line.
+- Invocation: `pwsh -NoProfile -NonInteractive -EncodedCommand <base64 UTF-16LE>` (no quoting corruption), UTF-8
+  output encoding prelude, exit code from `$LASTEXITCODE`.
+- Paths shown to the model are workspace-relative with `/` separators: a `\` costs an extra escape token inside JSON
+  (§5.2), and `\\?\` prefixes are stripped.
+- Dangerous-command parsing uses the PowerShell AST (`Invoke-Expression`, `-EncodedCommand`, `iex (iwr …)`,
+  `Remove-Item -Recurse -Force` on root paths).
+- Experiment E38: a warm `pwsh` pool to hide 200+ ms start-up.
+
+### 18.4 Interception before invention (L18)
+
+| The model writes | The harness does | Why |
+|---|---|---|
+| `git status` / `git diff` / `git log -n` | answers via `gix`: `M src/a.rs (+12 −4)`, diffs as anchored hunks | far fewer tokens than raw porcelain; no process spawn on Windows |
+| `apply_patch <<'EOF' …` | routes the patch to the edit engine | Codex-trained models do this anyway |
+| `cargo test`, `pytest`, `npm test`, `tsc`, … | compressors (failures + summary; full log in `out://N`) | §7.5 |
+| `cat`/`head`/`sed -n` on a workspace file | runs it, then once per session appends `[tip: read returns editable anchors]` | soft redirect, never blocking |
+| a command it guessed wrong (`npm test` in a pnpm repo) | verify commands auto-detected per project (Cargo.toml, package.json scripts, pyproject) and listed in the system prompt | no failed guesses |
+
+The shell version is never blocked; it is improved or rerouted.
+
+### 18.5 Batched targets
+
+`read` accepts `;`-separated targets: `{"path": "src/a.rs:10-40; src/b.rs:outline; Cargo.toml"}` returns one result
+with one `[PATH#TAG]` section per target. `search` already accepts `;` paths and regex alternation. Batching is a
+latency win, roughly cost-neutral (§17.2 #7) — still worth it because round trips are what users wait for.
+
+### 18.6 Debugging
+
+- **Printf helper (v1):** debug lines carry the marker `MCDBG` in a comment; the end-of-task diff review flags any that
+  remain, and one LinePatch call removes them. Cheap and works in every language.
+- **DAP (later):** a deferred `debug` tool with one macro action — *break at → locals + top N frames* — rather than
+  28 raw actions (oh-my-pi's doc lists adapters and safe defaults worth copying). No evidence yet that debuggers beat
+  printf debugging on tokens per task.
+
+### 18.7 Browser verification (deferred `browser` tool)
+
+- CDP from Rust (`chromiumoxide`) against the installed Chrome/Edge — no Node dependency.
+- Default result: console errors + failed network requests (highest signal, smallest).
+- Snapshot: interactive elements only, `[ref] role "name"`, depth-limited, **diffed against the previous snapshot**;
+  full tree spilled to `out://N`. Target ≤ 1.5k tokens (a raw accessibility snapshot measured ≈ 10k, a viewport
+  screenshot ≈ 1.9k *(secondary)*).
+- Screenshots only on request, downscaled to ≤ 1024 px wide; never full-page on tall pages.
+- Loaded via the discovery index only when a UI task is detected.
+
+---
+
+## 19. Safety without approval fatigue
+
+### 19.1 Two axes
+
+| Axis | Values | Default |
+|---|---|---|
+| **Sandbox scope** — what is physically possible | `read-only`, `workspace-write`, `full` | `workspace-write` |
+| **Approval policy** — when to ask | `plan` (read-only tools), `ask`, `auto-edit` (edits auto; commands ask unless allowlisted), `auto` (deterministic allow + optional classifier), `full` (no prompts; only inside a sandbox) | `auto-edit` |
+
+Rules use Claude-Code-compatible `Tool(specifier)` syntax — `run(git push *)`, `edit(.mc/**)`, `web(domain:docs.rs)` —
+with allow / ask / deny lists. Deny wins in every mode; project settings can never enable `full`; "always allow"
+answers are persisted as the narrowest rule that matches.
+
+### 19.2 Deterministic layers (zero tokens, prevent catastrophic turns)
+
+- **Protected paths** even inside the workspace: `.git/` (writes only through approved git commands), `.mc/` (agent
+  settings, hooks, shared KB), CI configuration on request. The agent cannot edit its own permissions or hooks.
+- **Read-only allowlist** auto-approved: `git status|diff|log|show`, `ls`/`dir`, `cargo check|build|clippy|test`,
+  `npm|pnpm test`, `pytest`, … (per project, editable).
+- **Compound commands** are parsed (tree-sitter-bash, PowerShell AST) and split; every part must pass; wrappers (`env`,
+  `timeout`, `nohup`, `cmd /c`) are stripped first.
+- **Always ask:** recursive deletes outside the workspace or on root-like paths (`/`, `~`, `C:\`), variables inside
+  deletions (`rm -rf "$VAR"`), `git push --force`, `git reset --hard`, `git clean -fd`, `curl … | sh`, `iex`,
+  model-written `-EncodedCommand`, registry `Run` keys, `schtasks`, `sc create`, `net user`, startup-folder writes.
+- A **"recently blocked — approve to retry"** list in the UI turns a block into one click.
+
+### 19.3 OS sandbox tiers
+
+| OS | Tier 1 (default) | Tier 2 (optional) |
+|---|---|---|
+| macOS | Seatbelt profile via `sandbox-exec`: workspace + temp writable, `.git`/`.mc` read-only, network through our proxy | — |
+| Linux | bubblewrap + seccomp (Codex design); Landlock as fallback | devcontainer / container |
+| Windows | Job Object (kill-on-close, UI limits) + restricted token with write-restricted SIDs + ACEs on the workspace + env allowlist + egress through our proxy | Codex `windows-sandbox-rs` design (sandbox user, WFP filters; needs one elevated setup); Windows MXC isolation on builds ≥ 26100.9278 |
+
+- Network: default deny + allowlist (crates.io, static.crates.io, index.crates.io, registry.npmjs.org, pypi.org,
+  files.pythonhosted.org, github.com, …); first-seen domain → one prompt, then remembered; private, link-local and
+  metadata addresses (`169.254.169.254`) always blocked.
+- Known Windows caveats: Schannel-based TLS clients (`curl.exe`, `Invoke-WebRequest`, cargo's default TLS) fail inside
+  Anthropic's alpha sandbox; kill-on-close can take detached dev servers down with the job. The UI states the
+  guarantee level honestly: **jailed** vs **rules only**.
+- Pay-off: fewer prompts (−84 % at Anthropic) = fewer stalled turns.
+
+### 19.4 Optional auto-approval classifier (`auto` mode)
+
+Two stages: a fast yes/no that errs toward blocking, then reasoning only on flagged actions with a cached prompt. It
+sees **only user messages and tool-call inputs** — never tool output or assistant prose, so hostile file content can't
+argue with it. Cheap model (Haiku-class), fail closed, circuit breaker (3 consecutive or 20 total blocks → ask the
+human), opt-in, costed in the ledger. With a 17 % miss rate on real over-eager actions it is a convenience layer, not a
+defence (L19).
+
+### 19.5 Hooks (Claude-Code-compatible)
+
+- Events v1: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`; later `PreCompact`,
+  `SubagentStop`, `Notification`, `FileChanged`.
+- Contract copied exactly, so existing hook scripts run unchanged: JSON on stdin (`session_id`, `transcript_path`,
+  `cwd`, `permission_mode`, `hook_event_name`, `tool_name`, `tool_input`, `tool_use_id`); exit 0 = ok (stdout JSON
+  parsed), exit 2 = block (stderr is the reason), anything else = non-blocking error; JSON controls `decision: "block"`
+  + `reason`, `hookSpecificOutput.permissionDecision` (`allow|deny|ask`) and `additionalContext`.
+- Matchers (`run|edit`, regex) plus `if:` rule filters so hooks don't spawn on every call; 600 s timeout; fail-open by
+  default, `onFailure: "block"` for security hooks.
+- Repo-provided hooks are arbitrary code → one trust prompt per project.
+- Token cost: zero unless a hook injects `additionalContext` (ledger category *hook context*).
+
+### 19.6 Secrets
+
+Environment allowlist (§18.2); redaction in the output-shaping stage with a small high-precision set (AWS keys,
+`gh[pousr]_` tokens, JWTs, PEM private keys, `sk-` keys, high-entropy values after `KEY=`/`TOKEN=`); ask-before-read for
+`.env*`, `~/.ssh`, cloud credentials; model API keys only in the OS keychain (`keyring`). Best effort — paired with egress
+control.
+
+### 19.7 Prompt-injection posture
+
+Cut one leg of the trifecta (private data × untrusted content × outbound channel). After untrusted web or MCP content
+enters the context, the policy tightens for the rest of the turn (no shell network, no unlisted domains, approvals for
+writes outside the workspace). Fetched text is delimited and stripped of invisible/HTML-comment content (hygiene, not a
+defence). Approval dialogs show the exact command or diff — never a model-written summary. KB writes derived from web
+content need approval (persistent injection, §15).
+
+### 19.8 Checkpoints that include shell side effects
+
+- Edit-tool writes: the pre-image is already in the snapshot store (§8).
+- Before every write-capable `run` command (anything not on the read-only allowlist): record the dirty and untracked,
+  non-ignored files (via `gix` status) as content-addressed blobs — O(changed files), not O(repo). After the command,
+  diff again: the turn's checkpoint now knows which files the *shell* changed (Claude Code's checkpoints miss these, as
+  well as subagent edits).
+- Rewind restores code, conversation, or both; the user's prompt returns to the composer.
+- Not restorable, and the UI says so: files outside the workspace, databases, network effects, ignored directories
+  (optional "include ignored" toggle).
+- Storage: deduplicated chunks (§23).
+
+---
+
+## 20. Context and knowledge
+
+### 20.1 Instruction files
+
+- **Names:** `AGENTS.md` (primary; the converged standard, ≈ 60k projects) plus read-only compatibility for `CLAUDE.md`,
+  `GEMINI.md`, `.github/copilot-instructions.md` and `.cursor/rules` (identical content deduplicated).
+- **Load order:** user level (`~/.mc/AGENTS.md`) → repository root and the ancestors of the working directory, all in
+  the cached prefix; **nested files load on first touch** of a path below them, appended as a note (never by editing
+  the cached system prompt). `@import` up to 4 levels, with approval for paths outside the repo. Path-scoped rules
+  (`paths:` glob frontmatter) load only when matching files are touched.
+- **Budget:** always-loaded instructions are capped at 32 KiB (≈ 8k tokens) with a UI warning, and appear in the ledger
+  as startup tax (L14); guidance is "under 200 lines". Instruction files are context, not enforcement — anything that
+  must hold goes into permission rules or hooks.
+- **`/init`:** one cheap-model call proposes a short AGENTS.md from detected build/test/lint commands.
+
+### 20.2 Knowledge bases: project-wide and session-wide
+
+Two durable notebooks that the harness keeps **outside** the context window and the model reaches by path — the
+memory feature of other harnesses, split by lifetime:
+
+| | Project KB `kb://project/<topic>.md` | Session KB `kb://session/<topic>.md` |
+|---|---|---|
+| Lifetime | all sessions of the project | one session; survives compaction, masking and rewind |
+| Holds | non-derivable facts: build/test quirks, decisions and their reasons, gotchas, the user's preferences for this repo, external references | working memory: the task's file map, hypotheses, what was tried and failed, subagent findings, the plan (`kb://session/plan.md`) |
+| Written by | the model (shown to the user as a diff), the user (KB panel), optional background consolidation by a cheap model | the model; subagent reports land here automatically |
+| In context | **index only** — `topic — one-line summary`, ≤ 300 tokens, in the cached prefix at session start | its index is re-announced after compaction, masking or rewind |
+| Stored | app data, private (default) — or `.mc/kb/` in the repo to share with the team through git | app data |
+| Soft limits | 64 entries × 4 KB | 32 entries × 4 KB |
+
+- **Zero new tools:** `read`, `search`, `edit` and `write` work on `kb://` paths, and LinePatch tags apply as usual.
+  A user-level `kb://user/` holds cross-project preferences (optional).
+- **Entry format:** Markdown with frontmatter (`summary`, `updated`, `source: user|agent|subagent|web`, `confidence`).
+  Secrets are redacted on write, and entries sourced from web content need approval (persistent prompt injection,
+  §19.7).
+- **What not to store:** anything `search` can find in the code. Only facts that cost turns to rediscover.
+- **Cache-safety:** a KB change mid-session is announced as an appended note; the next session's prefix carries the
+  updated index.
+- **Why it saves tokens:** after compaction or a rewind the model re-reads a 1–2k-token session note instead of
+  re-exploring (often tens of thousands of tokens); across sessions, the project KB stops repeated rediscovery of build
+  quirks (several turns each); subagent reports are stored once and referenced by a one-line handle instead of being
+  copied through the parent's context.
+
+### 20.3 Scratchpads
+
+- `scratch://project/…` and `scratch://session/…`: the agent's own place for downloaded docs, intermediate data,
+  generated test inputs and raw notes. `out://N` spills and `job://N` logs live in the session scratchpad.
+- Never inside the repository (no git noise), never in the OS temp directory (cleared unpredictably), **always
+  LZ4-compressed at rest** (§23).
+- `read`/`search` stream-decompress transparently; when a `run` command references a `scratch://` path, the harness
+  materialises the files in a per-session temp directory, rewrites the path, and stores changes back compressed.
+- Retention: session scratch is archived with the session; project scratch is LRU-capped (default 256 MB compressed).
+
+### 20.4 Skills and commands — one concept
+
+- **Agent Skills format:** `SKILL.md` with `name` (≤ 64 chars) and `description` (≤ 1 024 chars), optional `scripts/`,
+  `references/`, `assets/`; discovery from `.agents/skills/`, `.claude/skills/`, `~/.mc/skills/`, and nested
+  directories on first touch.
+- **A slash command is a skill** with `disable-model-invocation: true`: user-invoked only, zero model tokens until used.
+- **Model-invocable skills** appear only as name + first sentence in the discovery index (§20.5), capped at ≈ 600
+  tokens in total, never as full bodies; the body is fetched with `read skill://<name>` when needed.
+- `` !`cmd` `` dynamic injection runs only under permission rules; skill scripts run through `run`.
+- **Plugins (v1):** "install a git repo of skills + MCP configs + hooks". No marketplace yet.
+
+### 20.5 MCP client and the discovery index
+
+**MCP client** (`rmcp`, spec 2026-07-28):
+- Transports: stdio and streamable HTTP only (SSE/WebSocket are legacy). OAuth 2.1 + PKCE with a
+  `localhost:PORT/callback` listener, CIMD client registration preferred and DCR as fallback, issuer validation,
+  tokens in the OS keychain keyed by issuer.
+- Elicitation (form and URL modes) rendered natively in GPUI; resources become `@` mention targets; prompts become
+  slash commands; sampling and roots are skipped (deprecated).
+- Names `mcp__<server>__<tool>`; deterministic tool ordering (cache-stable); per-server allow/deny and per-tool
+  `alwaysLoad`.
+- Results: inline cap ≈ 8k tokens, beyond that head + `out://N` handle (L15 — and "agents don't paginate", so the
+  first chunk must be the useful one). Startup is non-blocking; tool lists are cached with their TTL.
+
+**Discovery index (D17, L17):** one BM25 + regex index over deferred built-in tools, MCP tools, skills, KB entries and
+cached docs (`llms.txt`).
+- **Anthropic:** deferred tools use the native tool search (`defer_loading: true`) — it appends definitions instead of
+  rewriting the prefix, keeps strict schemas, and Anthropic measured −85 % definition tokens with accuracy gains.
+- **OpenAI and OpenAI-compatible providers:** the tools array must stay byte-stable (adding a tool rewrites the cached
+  prefix), so deferred tools go through `search` with `opts=tools` (returns names, one-liners or a full schema) plus one
+  generic dispatcher `call {"tool": "mcp__jira__create_issue", "args": {…}}`. Schemas only enter the context when
+  looked up; the harness validates `args` against the real schema and returns precise errors.
+- The system prompt carries one line: `Deferred tools: web, browser, notebook, mcp__* — find with search opts=tools`.
+- Default switch-over: tools beyond the core are deferred once there are ≥ 10 of them or their definitions exceed
+  ≈ 10k tokens (Anthropic's guidance for tool search).
+
+### 20.6 Web (`web`, deferred)
+
+- **Search:** `{"q": "tokio select cancel safety"}` → ≤ 5 results × (title, URL, ≤ 200-char snippet) ≈ 250 tokens.
+- **Fetch:** `{"url": "…", "prompt": "how is X configured?"}` → fetch, HTML → Markdown (scripts and navigation
+  stripped), cached 15–60 min. Above ≈ 3k tokens: the page outline + the section(s) matching `prompt` + an `out://N`
+  handle for the full text (selectors work on it).
+- **Docs first:** try `<site>/llms.txt` and `.md` variants; map dependencies from manifests (`Cargo.toml` → docs.rs at
+  the locked version); Context7 is an optional MCP server, not built in.
+- **Provider-native** web tools (Anthropic's server-side search/fetch with dynamic filtering) are preferred when the
+  model has them: no definition tokens for us and fewer round trips.
+- **Safety:** fetch only URLs that came from the user, a tool result or a search result; refuse private IPs;
+  same-origin redirects only; results are untrusted (§19.7).
+
+### 20.7 @-mentions, attachments, images
+
+- Mentions are **resolved client-side into the user message**, saving the `read` round trip: `@file` → outline if ≥ 100
+  lines, else full, always with `[path#TAG]` anchors (edit-ready); `@file:10-40`; `@dir` → listing; `@symbol` → its
+  syntactic block (tree-sitter/LSP); `@url` → bounded fetch; `@kb:topic`.
+- Images are resized on paste (≤ 1 456 px long side) and the token estimate is shown before sending (≈ w·h/784
+  tokens on Claude; 1092×1092 ≈ 1.5k).
+- Deny rules are enforced at mention time — in other harnesses, mentions bypass tool hooks.
+
+### 20.8 Codebase orientation
+
+- **Default:** grep + outlines + LSP. No head-to-head evidence shows embeddings beat agentic search at an equal token
+  budget; Cursor's own A/B gives +12.5 % answer accuracy for semantic + grep *(vendor)*.
+- **Orientation map (E29):** for large repos without one in AGENTS.md, a session-start map of the top-ranked files with
+  signatures (≤ 1.5k tokens, Aider-style ranking), placed in the cached prefix.
+- **Semantic search (E30):** through MCP indexers first; build our own local index only if the benchmark says so.
+- **Knowledge-graph artifacts** for contributors' agents (graphify output in the repo, referenced from AGENTS.md) — a
+  cheap, static orientation layer; regenerated on demand.
+
+---
+
+## 21. Workflow and orchestration
+
+### 21.1 Modes
+
+Plan mode is a value of the approval axis (§19.1): write tools are **denied at execution time** — their definitions stay
+in the request, so the cached prefix is untouched. The plan lands in `kb://session/plan.md` (or the repo's `PLAN.md`
+when asked); leaving plan mode is an approval in the UI. ACP's `session/set_mode` maps onto these modes directly.
+
+### 21.2 `ask` and `plan` (core tools)
+
+```json
+{"q": [{"text": "Keep the old API as a deprecated wrapper?", "options": ["yes", "no"]}]}
+```
+
+`ask` — at most 4 questions per call, options or free text, rendered as a GPUI modal; the result is the answer string.
+The description says: never ask what the code can answer.
+
+```json
+{"add": ["parse ops", "apply", "preview"], "doing": 1}
+{"done": [1], "doing": 2}
+```
+
+`plan` — **delta-based**; the result is one line (`plan: 1✓ 2▶ 3·`), the checklist is pinned in the transcript header,
+and it maps to ACP plan updates. A full-list rewrite (TodoWrite style) resends every item on every update; the delta form
+costs ≈ 8 tokens per update. It is **disabled for models that track work without it** — Claude Code already turns its
+todo tools off for newer models.
+
+### 21.3 Subagents
+
+- **Built-ins:** `explore` (read-only, cheap model, prefix without AGENTS.md or git state), `review` (read-only, fresh
+  context, diff-scoped), `general`.
+- **Custom definitions:** Markdown + frontmatter compatible with `.claude/agents/*.md` and `.opencode/agents/*.md`
+  (name, description, tools, model, permissions), loaded from `.mc/agents/` and those locations.
+- **Report contract:** ≤ 300 tokens plus an optional artifact in `kb://session/<agent>-<n>.md`; the parent receives the
+  report and the handle.
+- **Parallelism:** up to 4 read-only subagents per turn; agents that write work only in their own git worktree, merged
+  through diff review in the GPUI app. Subagent edits are covered by our checkpoints (§19.8).
+- **Cost honesty:** subagents isolate context but multiply tokens (multi-agent research systems ≈ 15× chat tokens;
+  coding has few independent subtasks). The system prompt says: delegate exploration that would otherwise put more than
+  ≈ 20k tokens of reads into the main context; otherwise do it yourself.
+
+### 21.4 Pruning: cache-aware masking and model-callable rewind
+
+**(a) When masking pays.** Replacing M tokens of old tool output with placeholders, at context size C, with R requests
+still to come:
+
+```text
+saving = M · r · R            (cache reads avoided)
+cost   = (C − M) · w          (worst case: the cache after the edit point is written again)
+mask iff  M · r · R  >  (C − M) · w        with r = 0.05, w = 1.25:   M · R > 25 · (C − M)
+```
+
+Example: C = 120k, M = 60k → worthwhile only if more than 25 requests remain. Hence: mask rarely, in large batches,
+oldest first, and preferably at **cache-cold moments** — after the user was idle longer than the TTL the cache has to be
+rewritten anyway, so masking is then free. Placeholder:
+`[elided: read crates/edit/src/apply.rs:1-300 #7C1E · 4.1k tok · read again if needed]`. Masked reads mark their seen
+lines as forgotten (§11.3). On Anthropic, masking is done with server-side context editing (`clear_tool_uses`), which is
+compatible with preserved thinking; on other providers the harness rewrites the history itself at those boundaries.
+
+**(b) `checkpoint` / `rewind` (model-callable, M6).** Before an exploration detour the model calls
+`checkpoint "why does the flaky test fail?"`; afterwards `rewind` with a ≤ 300-token report. The harness drops the
+messages after the checkpoint — the prefix before it stays byte-identical, so its cache survives — appends the report,
+and keeps the full detour in the session KB. Saving ≈ detour tokens × r × remaining requests for the cost of writing the
+report: a 30k-token detour with 40 requests left saves ≈ 60k token-equivalents for ≈ 1.3k. Cutting the tail is the same
+operation as a user rewind, so thinking blocks before the checkpoint stay valid (to be verified per provider).
+
+### 21.5 Steering
+
+| Verb | Key | Behaviour |
+|---|---|---|
+| Interrupt | Esc | stop the stream; background jobs keep running unless killed; interrupted calls get synthetic results so the history stays valid |
+| Steer | Enter (while running) | delivered after the current tool results — no wasted turn |
+| Queue | Tab | delivered after the turn ends |
+| Side question | `/btw` | one-shot request on the cached prefix with no tools; the answer shows in a side panel and never enters the main transcript |
+
+Notifications: OS toasts for *needs approval*, *done* and *error*, plus a taskbar badge.
+
+### 21.6 Goal mode
+
+A goal is `{objective, verify, max_usd, max_tokens, max_turns}`, for example
+`verify: "cargo test -p mc-edit"`, stored on the session. After each turn **the runtime** runs `verify` (no model call):
+pass → `achieved` (the model writes a short final summary); fail → the next turn starts with
+`[verify failed: 3 tests · out://41]`. It stops on any budget, on three identical consecutive verify failures (no
+progress), or when a continuation turn makes no tool call (spin guard). States: active, paused, achieved, unmet,
+budget-limited. Codex's goal budgets are advisory; ours are hard (L20).
+
+### 21.7 Review
+
+`/review [uncommitted | base <branch> | commit <sha>]` starts the read-only `review` subagent with a fresh context,
+optionally on a different model family. Input: the diff as anchored hunks plus outlines of the touched files. Output:
+≤ 10 findings `{severity, path#TAG:line, problem, fix}`, shown as inline comments in the diff view; one click sends
+selected findings back to the main agent. It remembers the last reviewed commit, so the next review is incremental. Cost
+scales with diff size; a lower effort level reports fewer, higher-confidence findings.
+
+### 21.8 Sessions
+
+- Storage: an append-only event log per session (SQLite, LZ4-compressed event payloads); the transcript is a projection
+  of the events.
+- **Resume** (warns that the first request rewrites a cold cache), **fork** at any turn (pointer to parent + turn,
+  copy-on-write), **rewind** (code, conversation or both; prompt restored to the composer), rename, titles by a cheap
+  model on the first turn, FTS5 search across sessions (also by branch or PR URL), export to Markdown/JSON.
+- Archived sessions move to zstd (§23).
+
+### 21.9 Models, money and visibility
+
+- **Roles:** main, explore, review, title, compact, classifier, apply (experiment) — one model id each. Switching the
+  main model mid-session shows the cache-rewrite cost first (context tokens × write price).
+- **Fallback:** an ordered list on provider error or refusal (Anthropic's server-side fallbacks where available).
+- **Meter:** context %, session $, cache-hit %, cold/warm with TTL countdown, startup tax per request, per-tool and
+  per-subagent breakdown, and the **cause of every cache miss** (tool definitions changed, history edited, TTL expired,
+  model switched).
+- **Budgets:** hard per-session and per-goal caps ($, tokens, turns) enforced by the runtime; warning at 80 %.
+
+### 21.10 Git workflow
+
+- Read-only git is auto-approved and answered through `gix` (§18.4); writes are gated.
+- Rules: never force-push, never push the default branch without asking, never `--no-verify`, never `git add -A`
+  (stage named files), never amend pushed commits; commit messages from the diff summary at task end; `Co-Authored-By`
+  trailer configurable.
+- **Worktree per session** in the desktop app: each parallel session gets `git worktree add` on its own branch; archived
+  sessions without changes are cleaned up; merging goes through the review UI.
+- PRs through `gh` via `run` (with compressors), not a dedicated tool (L18).
+
+---
+
+## 22. Integration surfaces
+
+### 22.1 One core, three front-ends
+
+```text
+                 mc-core  (agent loop · tools · snapshot store · ledger)
+                    │  event bus: thread / turn / item events
+     ┌──────────────┼──────────────────────────┐
+  mc-app (GPUI)   mc -p "task" --json        mc acp  (JSON-RPC 2.0 over stdio)
+  desktop          headless / CI / replay     → Zed, JetBrains, Neovim, Emacs, …
+```
+
+### 22.2 ACP agent
+
+- `agent-client-protocol` 5.6.x (Apache-2.0), pinned.
+- Baseline: `initialize`, `session/new`, `session/prompt`, `session/cancel`, `session/request_permission` (→ our
+  approvals), `session/load` / `session/resume` (→ our event log), `session/set_mode` (→ approval policy), config
+  options (model, mode, effort).
+- Updates: message chunks, tool calls (with our compact results), plans (→ `plan`), `usage_update` (context %,
+  cumulative $), `session_info_update` (title). Draft capabilities (subagent and compaction updates) are negotiated, not
+  assumed.
+- When the client offers `fs/*` and `terminal/*`, use them — editors can then serve unsaved buffers.
+- Why: free distribution into editors people already use. Later, the GPUI app can host other ACP agents as a client.
+
+### 22.3 Headless
+
+`mc -p "<task>" [--json] [--max-usd 2] [--bare]`. `--bare` skips discovery (instruction files, skills, MCP) for fast CI
+start-up. JSONL events: `thread.started`, `turn.started`, `item.*`,
+`turn.completed {usage: {input, cached, output, reasoning, usd}}`. Exit codes: 0 done, 1 error, 2 budget exhausted, 3
+needs approval. The same events drive the benchmark harness (§13) and session replay.
+
+---
+
+## 23. Storage and footprint
+
+### 23.1 What the harness stores
+
+| Data | Temperature | Format |
+|---|---|---|
+| Session event logs | hot while active, then cold | JSONL events, LZ4 frames; archived as zstd-19 |
+| Snapshot store and checkpoints (file versions) | hot | content-defined chunks addressed by BLAKE3, LZ4 per chunk, deduplicated |
+| Spills (`out://N`), job logs, scratchpads | hot | LZ4 |
+| Knowledge bases | warm | Markdown, LZ4 at rest |
+| Indexes (FTS, discovery, tree-sitter caches) | rebuildable | SQLite / cache directory, uncompressed, deletable at any time |
+
+### 23.2 Measured compression (this project's data)
+
+| Corpus | LZ4 | LZ4-HC | zstd-3 | zstd-19 |
+|---|---|---|---|---|
+| Rust source (`text.rs` + `replace.rs`, 21 KB) | 2.02× | 2.38× | 2.97× | 3.31× |
+| TypeScript + Python source (17 KB) | 1.92× | 2.18× | 2.79× | 3.00× |
+| PLAN.md (prose + tables, 133 KB) | 1.53× | 2.09× | 2.39× | 2.69× |
+| Session-like JSONL (504 benchmark episodes, 251 KB) | 7.21× | 11.73× | 12.83× | 19.43× |
+| 4 near-identical versions of one file (57 KB) | 1.96× as 4 separate LZ4 blobs | — | **11.3×** as one stream (window dedup) | — |
+
+**Takeaways:**
+1. LZ4 is the right default for hot data: ≈ 2× on code, ≈ 7× on logs, and native LZ4 decompresses at GB/s, so reads
+   stay instant.
+2. Cold archives should be zstd: 1.5–2.7× smaller again than LZ4.
+3. For versioned data, **deduplication beats the codec** (11× vs 2×): content-defined chunking (FastCDC) + BLAKE3
+   addressing + LZ4 per chunk, so identical chunks across versions, checkpoints and sessions are stored once.
+
+### 23.3 Layout
+
+```text
+<app data>/minimal-code/          (Windows %APPDATA%, macOS ~/Library/Application Support, Linux ~/.local/share)
+  blobs/                          content-addressed chunks (BLAKE3), LZ4 — shared by all projects
+  projects/<id>/
+    kb/                           project KB (unless shared in-repo as .mc/kb/)
+    scratch/                      project scratchpad
+    sessions/<sid>/               events.lz4, kb/, scratch/, out/
+  index.sqlite                    sessions, FTS, settings cache, blob refcounts
+```
+
+In the repository, only by choice: `AGENTS.md`, `.mc/settings.json`, `.mc/kb/` (shared KB), `.mc/agents/`,
+`.agents/skills/`.
+
+### 23.4 Retention, quotas, integrity
+
+- Defaults: 2 GB total quota, 256 MB per project scratchpad; blob garbage collection by refcount; idle sessions
+  archived to zstd after 7 days and deleted after 90 unless pinned; checkpoints older than 30 days pruned.
+- Integrity: BLAKE3 doubles as a checksum on every read; writes go through a journal so a crash never leaves a dangling
+  reference.
+- A storage panel shows the effect: e.g. "1.2 GB of history → 0.38 GB on disk; dedup saved 2.1 GB".
+
+### 23.5 Crates
+
+`lz4_flex` (pure-Rust LZ4), `zstd`, `blake3`, `fastcdc`, `rusqlite` (bundled, FTS5) — licences to be confirmed with
+`cargo-deny` in M0.
+
+---
+
+## 24. Appendices
 
 ### Appendix A — LinePatch grammar
 
@@ -2005,6 +2752,30 @@ grep 191 · hashline Lark grammar 248.
   editing https://platform.claude.com/docs/en/build-with-claude/context-editing ; tool use
   https://platform.claude.com/docs/en/agents-and-tools/tool-use/overview
 - OpenAI function calling guide (custom tools with context-free grammars / Lark).
+- Round 2 research sources (fetched 2026-11-27):
+  - Harness costs: arXiv 2610.04433 (harness cost vs preamble); PointFive, arXiv 2607.12161 and
+    https://www.pointfive.co/blog/token-reduction-is-not-cost-reduction ; Agency, arXiv 2611.12122 ; "The Complexity
+    Trap", arXiv 2508.21433 ; https://thenewstack.io/agent-harness-token-costs/ ;
+    https://blog.jetbrains.com/ai/2026/07/speak-to-ai-agents-like-cavemen-tosave-tokens/ ;
+    https://cursor.com/blog/improved-token-efficiency ; https://manus.im/blog/Context-Engineering-for-AI-Agents-Lessons-from-Building-Manus ;
+    https://github.com/rtk-ai/rtk
+  - Tool loading and code execution: https://www.anthropic.com/engineering/advanced-tool-use ,
+    https://www.anthropic.com/engineering/code-execution-with-mcp , https://blog.cloudflare.com/code-mode-mcp/ ,
+    https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool , https://claude.com/blog/context-management
+  - Standards: https://modelcontextprotocol.io/specification/2026-07-28/changelog , https://agents.md ,
+    https://agentskills.io/specification , https://agentclientprotocol.com/protocol/overview , https://zed.dev/blog/acp-registry
+  - Execution and safety: https://code.claude.com/docs/en/hooks , https://code.claude.com/docs/en/permission-modes ,
+    https://code.claude.com/docs/en/checkpointing , https://anthropic.com/engineering/claude-code-auto-mode ,
+    https://www.anthropic.com/engineering/claude-code-sandboxing , https://github.com/anthropic-experimental/sandbox-runtime ,
+    https://github.com/openai/codex (codex-rs: unified exec, sandboxing, windows-sandbox-rs) , https://geminicli.com/docs/cli/sandbox/
+  - Workflow: https://code.claude.com/docs/en/sub-agents , https://code.claude.com/docs/en/sessions ,
+    https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex , https://kiro.dev/docs/specs/ ,
+    https://www.conductor.build/docs , https://t3code.org/ , https://zed.dev/docs/ai/agent-panel ,
+    https://www.anthropic.com/research/multi-agent-research-system
+  - Context: https://code.claude.com/docs/en/memory , https://code.claude.com/docs/en/skills , https://aider.chat/docs/repomap.html ,
+    https://cursor.com/blog/semsearch , https://context7.com/docs/overview , https://developers.openai.com/codex/memories
+  - Rust stack: crates.io API for every crate in §17.5 ; https://github.com/agentclientprotocol/rust-sdk ;
+    https://github.com/modelcontextprotocol/rust-sdk ; https://github.com/longbridge/gpui-component ; https://github.com/block/goose
 
 ### Appendix G — Reproducing this plan's measurements
 

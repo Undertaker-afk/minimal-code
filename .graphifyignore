@@ -1,0 +1,9 @@
+# Third-party benchmark inputs (copied from oh-my-pi, MIT) - not project code
+bench/prototype/samples/
+# Raw benchmark data
+bench/prototype/results/
+# Binary/generated assets and licence texts
+assets/*.png
+assets/*.svg
+LICENSE-*
+graphify-out/

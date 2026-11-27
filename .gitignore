@@ -12,3 +12,8 @@ __pycache__/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Graphify: keep only the graph data and report; ignore caches, HTML, backups
+graphify-out/*
+!graphify-out/graph.json
+!graphify-out/GRAPH_REPORT.md
