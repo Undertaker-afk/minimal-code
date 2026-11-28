@@ -204,14 +204,14 @@ fn last_reference(line: &str) -> Option<Reference<'_>> {
                 index += 1 + len;
                 continue;
             }
-        } else if bytes[index] == b'(' {
-            if let Some((line_no, _col, len)) = parse_paren_loc(&line[index + 1..]) {
-                if let Some(path) = path_ending_at(line, index) {
-                    found = Some(Reference { path, line: line_no });
-                }
-                index += 1 + len;
-                continue;
+        } else if bytes[index] == b'('
+            && let Some((line_no, _col, len)) = parse_paren_loc(&line[index + 1..])
+        {
+            if let Some(path) = path_ending_at(line, index) {
+                found = Some(Reference { path, line: line_no });
             }
+            index += 1 + len;
+            continue;
         }
         index += 1;
     }
@@ -313,12 +313,10 @@ fn normalize_line(prefixes: &[String], line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     while !rest.is_empty() {
         let boundary = out.is_empty() || out.chars().next_back().is_some_and(is_boundary);
-        if boundary {
-            if let Some((consumed, replacement)) = rewrite_token(prefixes, rest) {
-                out.push_str(&replacement);
-                rest = &rest[consumed..];
-                continue;
-            }
+        if boundary && let Some((consumed, replacement)) = rewrite_token(prefixes, rest) {
+            out.push_str(&replacement);
+            rest = &rest[consumed..];
+            continue;
         }
         let ch = rest.chars().next().expect("rest is not empty");
         out.push(ch);

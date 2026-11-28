@@ -2625,6 +2625,27 @@ scales with diff size; a lower effort level reports fewer, higher-confidence fin
   desktop          headless / CI / replay     → Zed, JetBrains, Neovim, Emacs, …
 ```
 
+#### 22.1.1 First GPUI backend handoff
+
+Use `mc-runtime` as the in-process boundary for the first live desktop integration. The desktop owns window,
+composer and chat view state. A runtime session owns the agent, workspace tools, provider and conversation.
+Select the workspace root and model explicitly when opening a live chat. Keep one session per chat to prevent
+tool events or file references crossing project boundaries.
+
+Drive turns on a Tokio runtime and relay events to GPUI through its entity update mechanism. Keep provider,
+filesystem and process work off the UI thread. Begin with one prompt in flight per chat. The send action submits
+a turn, text deltas update the current assistant row, tool events update rows by call ID, and the terminal result
+releases the composer. The stop action cancels the current turn. Closing a chat detaches its event consumer and
+shuts down its runtime session. A late event from a closed session must not update a newly opened chat.
+
+Keep the initial desktop integration read-only with Plan mode until approval handling is connected. Preserve the
+runtime's execution policy across clients. Public reasoning summaries may be projected as an optional activity row.
+Private reasoning and provider replay material stay behind the runtime boundary.
+
+The first acceptance fixture opens a temporary workspace with a scripted provider, sends a prompt, reads a file,
+streams the response, and uses that result in a follow-up. A second fixture stops an active turn and verifies a
+terminal outcome. Keep persistence, editor integrations and delegated task views as subsequent milestones.
+
 ### 22.2 ACP agent
 
 - `agent-client-protocol` 5.6.x (Apache-2.0), pinned.
