@@ -125,9 +125,19 @@ pub enum Event {
     TextDelta(String),
     ThinkingDelta(String),
     ThinkingBlock(OpaqueBlock),
-    ToolCallStart { id: String, name: String },
-    ToolArgsDelta { id: String, delta: String },
-    ToolCallEnd { id: String },
+    ToolCallStart {
+        id: String,
+        name: String,
+    },
+    ToolArgsDelta {
+        id: String,
+        delta: String,
+    },
+    ToolCallEnd {
+        id: String,
+        arguments: Value,
+        recovered: bool,
+    },
     Usage(Usage),
     Stop(StopReason),
 }
@@ -171,7 +181,15 @@ pub struct SseParser {
 #[derive(Default)]
 struct AnthropicDecodeState {
     tool_ids: BTreeMap<String, String>,
+    tool_arguments: BTreeMap<String, String>,
+    pending_tool_ends: Vec<(String, Value, bool)>,
     thinking_blocks: BTreeMap<String, Value>,
+}
+
+#[derive(Default)]
+struct ToolDecodeState {
+    ids: BTreeMap<String, String>,
+    arguments: BTreeMap<String, String>,
 }
 
 impl SseParser {
@@ -259,6 +277,21 @@ impl AnthropicProvider {
             .await?;
         checked(r).await
     }
+    async fn count_tokens_request(&self, req: &Request) -> Result<u32, LlmError> {
+        let endpoint = anthropic_count_tokens_endpoint(&self.endpoint);
+        let response = self
+            .client
+            .post(endpoint)
+            .header("x-api-key", &self.api_key)
+            .header("anthropic-version", "2023-06-01")
+            .header(header::CONTENT_TYPE, "application/json")
+            .json(&anthropic_count_tokens_request(req))
+            .send()
+            .await?;
+        let response = checked(response).await?;
+        let payload: Value = response.json().await?;
+        decode_anthropic_count_tokens(&payload)
+    }
 }
 impl Provider for AnthropicProvider {
     fn caps(&self, _: &ModelId) -> &Caps {
@@ -269,6 +302,11 @@ impl Provider for AnthropicProvider {
         Box::pin(
             try_stream! { let response = this.send(&req).await?; let mut bytes = response.bytes_stream(); let mut parser = SseParser::default(); let mut state = AnthropicDecodeState::default(); while let Some(chunk) = bytes.next().await { for ev in parser.push(&chunk?)? { for out in decode_anthropic(&ev, &mut state)? { yield out; } } } for ev in parser.finish()? { for out in decode_anthropic(&ev, &mut state)? { yield out; } } },
         )
+    }
+    fn count_tokens(&self, req: &Request) -> Option<CountTokensFuture> {
+        let this = self.clone();
+        let req = req.clone();
+        Some(Box::pin(async move { this.count_tokens_request(&req).await }))
     }
 }
 
@@ -318,7 +356,7 @@ impl Provider for OpenAiResponsesProvider {
     fn stream(&self, req: Request) -> BoxStream<'static, Result<Event, LlmError>> {
         let this = self.clone();
         Box::pin(
-            try_stream! { let response = this.send(&req).await?; let mut bytes = response.bytes_stream(); let mut parser = SseParser::default(); let mut ids = BTreeMap::new(); while let Some(chunk) = bytes.next().await { for ev in parser.push(&chunk?)? { for out in decode_responses(&ev, &mut ids)? { yield out; } } } for ev in parser.finish()? { for out in decode_responses(&ev, &mut ids)? { yield out; } } },
+            try_stream! { let response = this.send(&req).await?; let mut bytes = response.bytes_stream(); let mut parser = SseParser::default(); let mut state = ToolDecodeState::default(); while let Some(chunk) = bytes.next().await { for ev in parser.push(&chunk?)? { for out in decode_responses(&ev, &mut state)? { yield out; } } } for ev in parser.finish()? { for out in decode_responses(&ev, &mut state)? { yield out; } } },
         )
     }
 }
@@ -361,13 +399,14 @@ impl OpenAiCompatibleProvider {
             }
             match builder.send().await {
                 Ok(response) if retryable(response.status()) && attempt < self.max_retries => {
+                    let delay = retry_delay(attempt + 1, response.headers().get(header::RETRY_AFTER));
                     attempt += 1;
-                    tokio_sleep(attempt).await;
+                    tokio::time::sleep(delay).await;
                 }
                 Ok(response) => return checked(response).await,
                 Err(error) if attempt < self.max_retries => {
                     attempt += 1;
-                    tokio_sleep(attempt).await;
+                    tokio::time::sleep(retry_delay(attempt, None)).await;
                     drop(error);
                 }
                 Err(error) => return Err(error.into()),
@@ -382,16 +421,29 @@ impl Provider for OpenAiCompatibleProvider {
     fn stream(&self, req: Request) -> BoxStream<'static, Result<Event, LlmError>> {
         let this = self.clone();
         Box::pin(
-            try_stream! { let response = this.send(&req).await?; let mut bytes = response.bytes_stream(); let mut parser = SseParser::default(); let mut ids = BTreeMap::new(); while let Some(chunk) = bytes.next().await { for ev in parser.push(&chunk?)? { for out in decode_compatible(&ev, &mut ids)? { yield out; } } } for ev in parser.finish()? { for out in decode_compatible(&ev, &mut ids)? { yield out; } } },
+            try_stream! { let response = this.send(&req).await?; let mut bytes = response.bytes_stream(); let mut parser = SseParser::default(); let mut state = ToolDecodeState::default(); while let Some(chunk) = bytes.next().await { for ev in parser.push(&chunk?)? { for out in decode_compatible(&ev, &mut state)? { yield out; } } } for ev in parser.finish()? { for out in decode_compatible(&ev, &mut state)? { yield out; } } },
         )
     }
 }
 
-async fn tokio_sleep(attempt: usize) {
-    tokio::time::sleep(std::time::Duration::from_millis(
-        200_u64.saturating_mul(1 << (attempt.min(5) - 1)),
-    ))
-    .await;
+fn retry_delay(attempt: usize, retry_after: Option<&header::HeaderValue>) -> std::time::Duration {
+    use rand::Rng;
+    let base_ms = 200_u64.saturating_mul(1 << attempt.saturating_sub(1).min(5));
+    let jitter_ms = rand::rng().random_range(0..=base_ms / 2);
+    let backoff = std::time::Duration::from_millis(base_ms + jitter_ms);
+    let Some(value) = retry_after.and_then(|v| v.to_str().ok()) else {
+        return backoff;
+    };
+    let server_delay = value
+        .parse::<u64>()
+        .ok()
+        .map(std::time::Duration::from_secs)
+        .or_else(|| {
+            httpdate::parse_http_date(value)
+                .ok()
+                .map(|when| when.duration_since(std::time::SystemTime::now()).unwrap_or_default())
+        });
+    server_delay.map_or(backoff, |delay| delay.max(backoff))
 }
 fn retryable(status: StatusCode) -> bool {
     status == StatusCode::REQUEST_TIMEOUT || status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
@@ -446,6 +498,64 @@ fn anthropic_request(req: &Request) -> Value {
     }).collect::<Vec<_>>();
     let out = json!({"model":req.model,"max_tokens":req.max_tokens,"stream":true,"messages":messages,"tools":tools,"tool_choice":{"type":"auto"},"thinking":{"type":"adaptive"},"output_config":{"effort":req.effort.as_deref().unwrap_or("medium")},"system":system});
     out
+}
+
+fn anthropic_count_tokens_request(req: &Request) -> Value {
+    let mut request = anthropic_request(req);
+    let object = request.as_object_mut().expect("request object");
+    object.remove("stream");
+    object.remove("thinking");
+    object.remove("output_config");
+    if let Some(tools) = object.get_mut("tools").and_then(Value::as_array_mut) {
+        for tool in tools {
+            if let Some(tool) = tool.as_object_mut() {
+                tool.remove("strict");
+                tool.remove("eager_input_streaming");
+            }
+        }
+    }
+    request
+}
+
+fn anthropic_count_tokens_endpoint(endpoint: &str) -> String {
+    endpoint
+        .strip_suffix("/messages")
+        .map(|base| format!("{base}/messages/count_tokens"))
+        .unwrap_or_else(|| format!("{}/count_tokens", endpoint.trim_end_matches('/')))
+}
+
+fn decode_anthropic_count_tokens(payload: &Value) -> Result<u32, LlmError> {
+    payload["input_tokens"]
+        .as_u64()
+        .map(|n| n as u32)
+        .ok_or_else(|| LlmError::Decode("Anthropic count_tokens response omitted input_tokens".into()))
+}
+
+fn parse_tool_arguments(raw: &str) -> Result<(Value, bool), LlmError> {
+    let value: Value =
+        serde_json::from_str(raw).map_err(|e| LlmError::Decode(format!("invalid tool arguments JSON: {e}")))?;
+    fn coerce(value: Value, recovered: &mut bool) -> Value {
+        match value {
+            Value::Array(values) => Value::Array(values.into_iter().map(|v| coerce(v, recovered)).collect()),
+            Value::Object(values) => {
+                Value::Object(values.into_iter().map(|(k, v)| (k, coerce(v, recovered))).collect())
+            }
+            Value::String(text) => match serde_json::from_str::<Value>(&text) {
+                Ok(Value::Array(values)) => {
+                    *recovered = true;
+                    coerce(Value::Array(values), recovered)
+                }
+                Ok(Value::Object(values)) => {
+                    *recovered = true;
+                    coerce(Value::Object(values), recovered)
+                }
+                _ => Value::String(text),
+            },
+            other => other,
+        }
+    }
+    let mut recovered = false;
+    Ok((coerce(value, &mut recovered), recovered))
 }
 
 fn responses_request(req: &Request) -> Value {
@@ -535,7 +645,8 @@ fn decode_anthropic(ev: &SseEvent, state: &mut AnthropicDecodeState) -> Result<V
             match b["type"].as_str().unwrap_or("") {
                 "tool_use" => {
                     let id = b["id"].as_str().unwrap_or(&i).to_owned();
-                    state.tool_ids.insert(i, id.clone());
+                    state.tool_ids.insert(i.clone(), id.clone());
+                    state.tool_arguments.insert(i.clone(), String::new());
                     out.push(Event::ToolCallStart {
                         id,
                         name: b["name"].as_str().unwrap_or("").to_owned(),
@@ -567,10 +678,14 @@ fn decode_anthropic(ev: &SseEvent, state: &mut AnthropicDecodeState) -> Result<V
                         block["signature"] = json!(format!("{current}{}", d["signature"].as_str().unwrap_or("")));
                     }
                 }
-                "input_json_delta" => out.push(Event::ToolArgsDelta {
-                    id,
-                    delta: d["partial_json"].as_str().unwrap_or("").into(),
-                }),
+                "input_json_delta" => {
+                    let delta = d["partial_json"].as_str().unwrap_or("");
+                    state.tool_arguments.entry(i).or_default().push_str(delta);
+                    out.push(Event::ToolArgsDelta {
+                        id,
+                        delta: delta.into(),
+                    });
+                }
                 _ => {}
             }
         }
@@ -580,13 +695,29 @@ fn decode_anthropic(ev: &SseEvent, state: &mut AnthropicDecodeState) -> Result<V
                 out.push(Event::ThinkingBlock(OpaqueBlock { value: block }));
             }
             if let Some(id) = state.tool_ids.remove(&i) {
-                out.push(Event::ToolCallEnd { id });
+                let raw = state.tool_arguments.remove(&i).unwrap_or_default();
+                let (arguments, recovered) = parse_tool_arguments(&raw)?;
+                state.pending_tool_ends.push((id, arguments, recovered));
             }
         }
         "message_delta" => {
             let d = &v["delta"];
             if let Some(r) = d["stop_reason"].as_str() {
-                out.push(Event::Stop(stop_reason(r)));
+                let reason = stop_reason(r);
+                if !matches!(reason, StopReason::MaxTokens | StopReason::Refusal) {
+                    out.extend(state.pending_tool_ends.drain(..).map(|(id, arguments, recovered)| {
+                        Event::ToolCallEnd {
+                            id,
+                            arguments,
+                            recovered,
+                        }
+                    }));
+                } else {
+                    state.pending_tool_ends.clear();
+                    state.tool_ids.clear();
+                    state.tool_arguments.clear();
+                }
+                out.push(Event::Stop(reason));
             }
             if let Some(u) = v.get("usage") {
                 out.push(Event::Usage(Usage {
@@ -614,7 +745,7 @@ fn decode_anthropic(ev: &SseEvent, state: &mut AnthropicDecodeState) -> Result<V
     }
     Ok(out)
 }
-fn decode_responses(ev: &SseEvent, ids: &mut BTreeMap<String, String>) -> Result<Vec<Event>, LlmError> {
+fn decode_responses(ev: &SseEvent, state: &mut ToolDecodeState) -> Result<Vec<Event>, LlmError> {
     let v: Value = serde_json::from_str(&ev.data).map_err(|e| LlmError::Decode(e.to_string()))?;
     let typ = v["type"].as_str().or(ev.event.as_deref()).unwrap_or("");
     let mut out = Vec::new();
@@ -629,7 +760,8 @@ fn decode_responses(ev: &SseEvent, ids: &mut BTreeMap<String, String>) -> Result
             if item["type"] == "function_call" {
                 let key = item["id"].as_str().unwrap_or("").to_owned();
                 let id = item["call_id"].as_str().unwrap_or(&key).to_owned();
-                ids.insert(key, id.clone());
+                state.ids.insert(key.clone(), id.clone());
+                state.arguments.insert(key, String::new());
                 out.push(Event::ToolCallStart {
                     id,
                     name: item["name"].as_str().unwrap_or("").into(),
@@ -638,22 +770,35 @@ fn decode_responses(ev: &SseEvent, ids: &mut BTreeMap<String, String>) -> Result
         }
         "response.function_call_arguments.delta" => {
             let key = v["item_id"].as_str().unwrap_or("");
-            let id = ids
+            let id = state
+                .ids
                 .get(key)
                 .cloned()
                 .or_else(|| v["call_id"].as_str().map(str::to_owned))
                 .unwrap_or_default();
+            let delta = v["delta"].as_str().unwrap_or("");
+            state.arguments.entry(key.to_owned()).or_default().push_str(delta);
             out.push(Event::ToolArgsDelta {
                 id,
-                delta: v["delta"].as_str().unwrap_or("").into(),
+                delta: delta.into(),
             });
         }
         "response.output_item.done" => {
             let item = &v["item"];
             if item["type"] == "function_call" {
                 let key = item["id"].as_str().unwrap_or("");
-                if let Some(id) = ids.remove(key) {
-                    out.push(Event::ToolCallEnd { id });
+                if let Some(id) = state.ids.remove(key) {
+                    let raw = item["arguments"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .or_else(|| state.arguments.remove(key))
+                        .unwrap_or_default();
+                    let (arguments, recovered) = parse_tool_arguments(&raw)?;
+                    out.push(Event::ToolCallEnd {
+                        id,
+                        arguments,
+                        recovered,
+                    });
                 }
             } else if item["type"] == "reasoning" {
                 out.push(Event::ThinkingBlock(OpaqueBlock { value: item.clone() }));
@@ -682,7 +827,7 @@ fn decode_responses(ev: &SseEvent, ids: &mut BTreeMap<String, String>) -> Result
     }
     Ok(out)
 }
-fn decode_compatible(ev: &SseEvent, ids: &mut BTreeMap<String, String>) -> Result<Vec<Event>, LlmError> {
+fn decode_compatible(ev: &SseEvent, state: &mut ToolDecodeState) -> Result<Vec<Event>, LlmError> {
     if ev.data == "[DONE]" {
         return Ok(vec![Event::Stop(StopReason::EndTurn)]);
     }
@@ -702,30 +847,41 @@ fn decode_compatible(ev: &SseEvent, ids: &mut BTreeMap<String, String>) -> Resul
             let call_id = call["id"].as_str().unwrap_or("");
             let f = &call["function"];
             if !call_id.is_empty() {
-                ids.insert(index.clone(), call_id.to_owned());
+                state.ids.insert(index.clone(), call_id.to_owned());
+                state.arguments.entry(index.clone()).or_default();
                 out.push(Event::ToolCallStart {
                     id: call_id.into(),
                     name: f["name"].as_str().unwrap_or("").into(),
                 });
             }
-            let id = ids.get(&index).map(String::as_str).unwrap_or(call_id);
+            let id = state.ids.get(&index).map(String::as_str).unwrap_or(call_id);
             if let Some(args) = f["arguments"].as_str() {
+                state.arguments.entry(index.clone()).or_default().push_str(args);
                 out.push(Event::ToolArgsDelta {
                     id: id.into(),
                     delta: args.into(),
                 });
             } else if let Some(args) = f["arguments"].as_object() {
+                let serialized = Value::Object(args.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).to_string();
+                state.arguments.entry(index.clone()).or_default().push_str(&serialized);
                 out.push(Event::ToolArgsDelta {
                     id: id.into(),
-                    delta: Value::Object(args.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).to_string(),
+                    delta: serialized,
                 });
             }
         }
     }
     if let Some(reason) = choice["finish_reason"].as_str() {
         if reason == "tool_calls" {
-            out.extend(ids.values().cloned().map(|id| Event::ToolCallEnd { id }));
-            ids.clear();
+            for (index, id) in std::mem::take(&mut state.ids) {
+                let raw = state.arguments.remove(&index).unwrap_or_default();
+                let (arguments, recovered) = parse_tool_arguments(&raw)?;
+                out.push(Event::ToolCallEnd {
+                    id,
+                    arguments,
+                    recovered,
+                });
+            }
         }
         out.push(Event::Stop(stop_reason(reason)));
     }
@@ -878,7 +1034,7 @@ mod tests {
     }
     #[test]
     fn responses_fixture_decodes_reasoning_and_args() {
-        let mut ids = BTreeMap::new();
+        let mut ids = ToolDecodeState::default();
         let start=SseEvent{event:None,data:r#"{"type":"response.output_item.added","item":{"type":"function_call","id":"item1","call_id":"c1","name":"edit"}}"#.into()};
         assert_eq!(
             decode_responses(&start, &mut ids).unwrap(),
@@ -910,7 +1066,7 @@ mod tests {
     #[test]
     fn compatible_fixture_decodes_string_args_usage_and_reasoning() {
         let ev=SseEvent{event:None,data:r#"{"choices":[{"delta":{"reasoning_content":"hmm","tool_calls":[{"id":"c","function":{"name":"edit","arguments":"{\"x\":1}"}}]},"finish_reason":null}],"usage":{"prompt_tokens":5,"completion_tokens":2,"completion_tokens_details":{"reasoning_tokens":1}}}"#.into()};
-        let out = decode_compatible(&ev, &mut BTreeMap::new()).unwrap();
+        let out = decode_compatible(&ev, &mut ToolDecodeState::default()).unwrap();
         assert!(out.contains(&Event::ThinkingDelta("hmm".into())));
         assert!(out.contains(&Event::ToolArgsDelta {
             id: "c".into(),
@@ -923,5 +1079,89 @@ mod tests {
             output: 2,
             reasoning: 1
         })));
+    }
+
+    #[test]
+    fn anthropic_count_tokens_fixture_uses_count_endpoint_payload() {
+        let payload = anthropic_count_tokens_request(&req());
+        assert!(payload.get("stream").is_none());
+        assert!(payload.get("thinking").is_none());
+        assert_eq!(
+            payload["tools"][0],
+            json!({"name":"z_tool","description":"desc","input_schema":{"type":"object","properties":{},"additionalProperties":false}})
+        );
+        assert_eq!(payload["model"], "m");
+        assert_eq!(
+            anthropic_count_tokens_endpoint("https://api.anthropic.com/v1/messages"),
+            "https://api.anthropic.com/v1/messages/count_tokens"
+        );
+        assert_eq!(decode_anthropic_count_tokens(&json!({"input_tokens":37})).unwrap(), 37);
+        assert!(decode_anthropic_count_tokens(&json!({})).is_err());
+    }
+
+    #[test]
+    fn tool_arguments_validate_and_recover_nested_json_containers() {
+        assert_eq!(
+            parse_tool_arguments(r#"{"nested":"[{\"x\":1}]"}"#).unwrap(),
+            (json!({"nested":[{"x":1}]}), true)
+        );
+        assert!(parse_tool_arguments("{broken").is_err());
+        assert_eq!(parse_tool_arguments("{}").unwrap(), (json!({}), false));
+    }
+
+    #[test]
+    fn compatible_tool_end_contains_validated_and_recovered_arguments() {
+        let event = SseEvent {
+            event: None,
+            data: r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"edit","arguments":"{\"nested\":\"{\\\"x\\\":1}\"}"}}]},"finish_reason":"tool_calls"}]}"#.into(),
+        };
+        let out = decode_compatible(&event, &mut ToolDecodeState::default()).unwrap();
+        assert!(out.iter().any(|event| matches!(event, Event::ToolCallEnd { id, arguments, recovered: true } if id == "c" && arguments == &json!({"nested":{"x":1}}))));
+    }
+
+    #[test]
+    fn anthropic_truncated_tool_never_emits_tool_call_end() {
+        let mut state = AnthropicDecodeState::default();
+        let start = SseEvent {
+            event: None,
+            data:
+                r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"c","name":"edit"}}"#
+                    .into(),
+        };
+        let delta = SseEvent {
+            event: None,
+            data: r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#
+                .into(),
+        };
+        let block_stop = SseEvent {
+            event: None,
+            data: r#"{"type":"content_block_stop","index":0}"#.into(),
+        };
+        let message_stop = SseEvent {
+            event: None,
+            data: r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"}}"#.into(),
+        };
+        decode_anthropic(&start, &mut state).unwrap();
+        decode_anthropic(&delta, &mut state).unwrap();
+        assert!(decode_anthropic(&block_stop, &mut state).unwrap().is_empty());
+        let out = decode_anthropic(&message_stop, &mut state).unwrap();
+        assert!(out.contains(&Event::Stop(StopReason::MaxTokens)));
+        assert!(!out.iter().any(|event| matches!(event, Event::ToolCallEnd { .. })));
+    }
+
+    #[test]
+    fn retry_policy_covers_transient_statuses_and_honors_retry_after() {
+        for status in [
+            StatusCode::REQUEST_TIMEOUT,
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::from_u16(520).unwrap(),
+            StatusCode::from_u16(529).unwrap(),
+        ] {
+            assert!(retryable(status));
+        }
+        assert!(!retryable(StatusCode::BAD_REQUEST));
+        let retry_after = header::HeaderValue::from_static("3");
+        assert!(retry_delay(1, Some(&retry_after)) >= std::time::Duration::from_secs(3));
     }
 }
