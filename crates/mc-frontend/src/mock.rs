@@ -1,13 +1,17 @@
 //! Made-up chats for reviewing the design. Loaded only with `--mock`.
 
 use crate::activity::Activity;
+use crate::approval::Approval;
+use crate::changes::ChangedFile;
 use crate::chat::{Chat, Chats, Message};
+use crate::run::{FinishReason, ToolCall, ToolState};
 
 /// The newest chat comes last; it is open when the app starts.
 pub fn chats() -> Chats {
     Chats::with(vec![
         chat(
             "Recipe app ideas",
+            None,
             vec![
                 Message::user("Any ideas for a small recipe app?"),
                 Message::assistant(
@@ -17,10 +21,12 @@ pub fn chats() -> Chats {
                      3. Scale servings\n\n\
                      The shopping list can come later.",
                 ),
+                Message::finished(FinishReason::Done),
             ],
         ),
         chat(
             "Why does my Rust project build so slowly even though it is small?",
+            Some(r"D:\Projects\rust-sandbox"),
             vec![
                 Message::user(
                     "Why does my Rust project build so slowly even though it is small? \
@@ -64,10 +70,33 @@ pub fn chats() -> Chats {
                      same.",
                 ),
                 Message::user("Got it, I will try it."),
+                Message::tool(ToolCall {
+                    id: "build-test".into(),
+                    name: "run".into(),
+                    summary: "cargo test --test parser".into(),
+                    arguments: "{\"cmd\":\"cargo test --test parser\",\"timeout_ms\":15000}".into(),
+                    output: "exit 101 · 0.2s\nerror: no test target named `parser` in default-run packages\nhelp: available test targets: commands".into(),
+                    exit_code: Some(101),
+                    state: ToolState::Failed,
+                    expanded: true,
+                }),
+                Message::finished(FinishReason::Interrupted),
+            ],
+        ),
+        chat(
+            "Command approval",
+            Some(r"D:\Projects\parser"),
+            vec![
+                Message::user("Please run the command parser tests."),
+                Message::approval(Approval::new(
+                    "cargo test --test commands -- --nocapture",
+                    r"D:\Projects\parser",
+                )),
             ],
         ),
         chat(
             "Parser crash",
+            Some(r"D:\Projects\parser"),
             vec![
                 Message::user("My parser crashes on empty input. Can you help?"),
                 Message::assistant(
@@ -173,15 +202,133 @@ pub fn chats() -> Chats {
                 ),
                 Message::user("Thanks!"),
                 Message::user("Please add that straight to my files."),
+                Message::tool(ToolCall {
+                    id: "parser-read".into(),
+                    name: "read".into(),
+                    summary: "src/parser.rs".into(),
+                    arguments: "{\"path\":\"src/parser.rs\"}".into(),
+                    output: "[src/parser.rs#7C1E]\n1:fn first_word(line: &str) -> &str {\n2:    line.split_whitespace().next().unwrap()\n3:}".into(),
+                    exit_code: None,
+                    state: ToolState::Succeeded,
+                    expanded: false,
+                }),
+                Message::tool(ToolCall {
+                    id: "parser-test".into(),
+                    name: "run".into(),
+                    summary: "cargo test".into(),
+                    arguments: "{\"cmd\":\"cargo test\"}".into(),
+                    output: "exit 0 · 0.4s\nrunning 2 tests\ntest tests::parses_help ... ok\ntest tests::parses_open ... ok\ntest result: ok. 2 passed; 0 failed".into(),
+                    exit_code: Some(0),
+                    state: ToolState::Succeeded,
+                    expanded: false,
+                }),
                 Message::activity(Activity::Thinking, "Thinking …"),
                 Message::activity(Activity::Subagent, "Subagent is checking the tests …"),
                 Message::activity(Activity::Editing, "Editing src/parser.rs …"),
                 Message::activity(Activity::Searching, "Searching the web …"),
+                Message::tool(ToolCall {
+                    id: "parser-edit".into(),
+                    name: "edit".into(),
+                    summary: "src/parser.rs".into(),
+                    arguments: "{\"input\":\"[src/parser.rs#7C1E]\\nPUT 1.=3:\\n+fn first_word(line: &str) -> Option<&str> {\\n+    line.split_whitespace().next()\\n+}\"}".into(),
+                    output: String::new(),
+                    exit_code: None,
+                    state: ToolState::Running,
+                    expanded: false,
+                }),
             ],
         ),
     ])
 }
 
-fn chat(title: &str, messages: Vec<Message>) -> Chat {
-    Chat::titled(title, messages)
+fn chat(title: &str, folder: Option<&str>, messages: Vec<Message>) -> Chat {
+    let mut chat = Chat::titled(title, messages);
+    chat.project_folder = folder.map(Into::into);
+    if matches!(title, "Parser crash" | "Command approval") {
+        chat.active_run = chat
+            .messages
+            .iter()
+            .rposition(|message| matches!(message.author, crate::chat::Author::User))
+            .map(|index| index + 1);
+    }
+    if title == "Parser crash" {
+        chat.changes = parser_changes();
+        chat.messages.push(Message::changes());
+    }
+    chat
+}
+
+fn parser_changes() -> Vec<ChangedFile> {
+    vec![
+        ChangedFile::from_patch(
+            "--- a/src/parser.rs
++++ b/src/parser.rs
+@@ -1,4 +1,4 @@
+-pub fn first_word(line: &str) -> &str {
+-    line.split_whitespace().next().unwrap()
++pub fn first_word(line: &str) -> Option<&str> {
++    line.split_whitespace().next()
+ }
+\x20
+@@ -10,9 +10,19 @@
+ }
+\x20
+-pub fn parse(line: &str) -> Option<Command<'_>> {
+-    let mut words = line.split_whitespace();
+-    let name = words.next()?;
+-    Some(match name {
+-        \"open\" => Command::Open(words.next()?),
++#[derive(Debug, PartialEq)]
++pub enum ParseError {
++    Empty,
++    MissingFileName,
++}
++
++pub fn parse(line: &str) -> Result<Command<'_>, ParseError> {
++    let line = line.trim();
++    let (name, rest) = line.split_once(' ').unwrap_or((line, \"\"));
++    if name.is_empty() {
++        return Err(ParseError::Empty);
++    }
++    Ok(match name {
++        \"open\" if rest.trim().is_empty() => return Err(ParseError::MissingFileName),
++        \"open\" => Command::Open(rest.trim()),
+         \"help\" => Command::Help,
+         other => Command::Unknown(other),
+",
+        )
+        .expect("valid mock diff"),
+        ChangedFile::from_patch(
+            "--- a/tests/commands.rs
++++ b/tests/commands.rs
+@@ -1,11 +1,20 @@
+-use parser::{Command, parse};
++use parser::{Command, ParseError, first_word, parse};
+\x20
+ #[test]
+-fn parses_help() {
+-    assert_eq!(parse(\"help\"), Some(Command::Help));
++fn empty_line_has_no_first_word() {
++    assert_eq!(first_word(\"   \"), None);
+ }
+\x20
+ #[test]
+-fn parses_open() {
+-    assert_eq!(parse(\"open a.txt\"), Some(Command::Open(\"a.txt\")));
++fn parses_commands() {
++    let cases = [
++        (\"help\", Ok(Command::Help)),
++        (\"open a.txt\", Ok(Command::Open(\"a.txt\"))),
++        (\"open my notes.txt\", Ok(Command::Open(\"my notes.txt\"))),
++        (\"open\", Err(ParseError::MissingFileName)),
++        (\"\", Err(ParseError::Empty)),
++    ];
++    for (input, expected) in cases {
++        assert_eq!(parse(input), expected, \"input: {input:?}\");
++    }
+ }
+",
+        )
+        .expect("valid mock diff"),
+    ]
 }

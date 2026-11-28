@@ -2,22 +2,32 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod activity;
+mod approval;
+mod approval_view;
+mod attachments;
+mod changes;
+mod changes_view;
 mod chat;
+mod chat_management;
 mod chat_view;
 mod composer;
 mod dot_matrix;
 mod mock;
+mod run;
+mod run_view;
+mod settings;
 mod sidebar;
 mod sidebar_size;
 mod theme;
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use chat::{Author, Chats};
+use chat::{ChatId, Chats};
 use gpui_kit::component::{
-    ActiveTheme, IconName, TitleBar, WindowExt,
+    ActiveTheme, IconName, ThemeMode, TitleBar, WindowExt,
     button::{Button, ButtonVariants},
     command::{Command, CommandItem, CommandState},
     input::{InputEvent, TextareaState},
@@ -26,16 +36,18 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sidebar::SidebarEdge;
 use sidebar_size::SidebarSize;
-use theme::{color, radius, space, text};
+use theme::{palette, radius, space, text};
 
-actions!(minimal_code, [OpenPalette, NewChat, ToggleSidebar]);
+actions!(minimal_code, [OpenPalette, OpenSettings, NewChat, ToggleSidebar]);
 
 /// The smallest window size the layout is built for: width, height.
 const MIN_WINDOW: (f32, f32) = (760., 480.);
+const PALETTE_WIDTH: f32 = 560.;
 const START_PLACEHOLDER: &str = "Describe what you want to build …";
 const CHAT_PLACEHOLDER: &str = "Reply …";
 
 struct App {
+    settings: settings::Settings,
     chats: Chats,
     prompt: Entity<TextareaState>,
     focus: FocusHandle,
@@ -71,6 +83,7 @@ impl App {
         let messages_scroll = ScrollHandle::new();
         messages_scroll.scroll_to_bottom();
         let mut app = Self {
+            settings: settings::Settings::default(),
             chats,
             prompt,
             focus: cx.focus_handle(),
@@ -103,23 +116,66 @@ impl App {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Steering is not connected yet. Keep the draft while mock work runs.
+        if self.chats.active().is_some_and(|chat| chat.is_running()) {
+            return;
+        }
         let text = self.prompt.read(cx).value();
-        if self.chats.send(&text) {
+        let files = self
+            .chats
+            .draft()
+            .attachments
+            .iter()
+            .map(|path| attachments::file_name(path))
+            .collect();
+        if self.chats.send(&text, files) {
             self.prompt.update(cx, |state, cx| state.set_value("", window, cx));
             self.messages_scroll.scroll_to_bottom();
             self.focus_prompt(window, cx);
         }
     }
 
-    /// Opens the start page. A draft in the input field is kept, as when
-    /// switching between chats, so no typed text is lost.
+    fn save_draft(&mut self, cx: &Context<Self>) {
+        let text = self.prompt.read(cx).value().to_string();
+        let target = self.chats.active_id();
+        if let Some(draft) = self.chats.draft_mut(target) {
+            draft.text = text;
+        }
+    }
+
+    fn stop_run(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chats.active_mut()
+            && chat.stop()
+        {
+            cx.notify();
+        }
+    }
+
+    fn restore_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.chats.draft().text.clone();
+        self.prompt.update(cx, |state, cx| state.set_value(text, window, cx));
+    }
+
+    /// Opens the start page with its own draft.
     fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_draft(cx);
         self.chats.start_new();
+        self.restore_draft(window, cx);
         self.focus_prompt(window, cx);
     }
 
-    fn open_chat(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.chats.select(index);
+    fn new_chat_in_project(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.chats.new_project_folder = Some(folder);
+        self.new_chat(window, cx);
+    }
+
+    fn open_chat(&mut self, id: ChatId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chats.get(id).is_none() {
+            return;
+        }
+        self.save_draft(cx);
+        self.chats.select(id);
+        self.restore_draft(window, cx);
         self.messages_scroll.scroll_to_bottom();
         self.focus_prompt(window, cx);
     }
@@ -133,6 +189,17 @@ impl App {
         self.sidebar_size.visible_width(f32::from(window.viewport_size().width))
     }
 
+    /// Where the Ctrl+K menu goes: its shift from the window's middle (where the
+    /// dialog centers itself) to the page's middle, and its width, never wider
+    /// than the page column.
+    fn palette_frame(&self, window: &Window) -> (f32, f32) {
+        let window_width = f32::from(window.viewport_size().width);
+        // The page panel runs from the sidebar (or its gap) to S2 before the right edge.
+        let left = self.sidebar_width(window).max(space::S2);
+        let column = window_width - space::S2 - left - 2. * space::S6;
+        ((left - space::S2) / 2., PALETTE_WIDTH.min(column))
+    }
+
     /// The Ctrl+K menu: start a new chat, or search the chats and open one.
     /// Esc closes it.
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -141,14 +208,18 @@ impl App {
         }
         let state = cx.new(|cx| CommandState::new(window, cx));
         // Newest first, like the sidebar.
-        let titles: Vec<(usize, SharedString)> = self
+        let (chat_ids, items): (Vec<_>, Vec<_>) = self
             .chats
             .list()
             .iter()
-            .enumerate()
             .rev()
-            .map(|(index, chat)| (index, chat.title.clone().into()))
-            .collect();
+            .map(|chat| {
+                let item = CommandItem::new()
+                    .label(chat.title.clone())
+                    .keywords(chat.search_terms().map(SharedString::from));
+                (chat.id(), item)
+            })
+            .unzip();
         let app = cx.entity();
         let needs_focus = Cell::new(true);
 
@@ -157,37 +228,45 @@ impl App {
             if needs_focus.replace(false) {
                 state.update(cx, |state, cx| state.focus(window, cx));
             }
+            let (shift, width) = app.read(cx).palette_frame(window);
             let app = app.clone();
-            // Row 0 is "new chat", the chats follow.
-            let indices: Vec<usize> = titles.iter().map(|(index, _)| *index).collect();
+            // The two commands come first, then the chats.
+            let chat_ids = chat_ids.clone();
             let command = Command::new(&state)
                 .placeholder("Search chats or choose a command …")
                 .item(CommandItem::new().label("New chat").icon(IconName::Plus))
-                .items(titles.iter().map(|(_, title)| CommandItem::new().label(title.clone())))
+                .item(CommandItem::new().label("Settings").icon(IconName::Settings))
+                .items(items.clone())
                 .on_confirm(move |path, window, cx| {
                     window.close_dialog(cx);
-                    app.update(cx, |this, cx| match path.row.checked_sub(1) {
-                        None => this.new_chat(window, cx),
-                        Some(row) => {
-                            if let Some(&index) = indices.get(row) {
-                                this.open_chat(index, window, cx);
+                    app.update(cx, |this, cx| match path.row {
+                        0 => this.new_chat(window, cx),
+                        1 => {
+                            // Open after the palette has finished closing.
+                            let app = cx.entity();
+                            window.defer(cx, move |window, cx| {
+                                app.update(cx, |this, cx| this.open_settings(window, cx));
+                            });
+                        }
+                        row => {
+                            let row = row - 2;
+                            if let Some(&id) = chat_ids.get(row) {
+                                this.open_chat(id, window, cx);
                             }
                         }
                     });
                 })
                 .on_cancel(|window, cx| window.close_dialog(cx));
-            dialog.close_button(false).w(px(560.)).child(command)
+            // Centered over the page instead of the window; the builder runs on
+            // every redraw, so this follows window and sidebar size changes.
+            dialog.close_button(false).w(px(width)).ml(px(shift)).child(command)
         });
     }
 
     /// Asks for the next animation frame, but only while the open chat shows an
     /// activity and the window is active.
     fn animate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let has_activity = self.chats.active().is_some_and(|chat| {
-            chat.messages
-                .iter()
-                .any(|message| matches!(message.author, Author::Activity(_)))
-        });
+        let has_activity = self.chats.active().is_some_and(|chat| chat.is_running());
         if has_activity && window.is_window_active() && self.next_frame.is_none() {
             self.next_frame = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(33)).await;
@@ -202,15 +281,19 @@ impl App {
 
     /// The window's own title bar: the sidebar button and the open chat's title.
     fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = palette(cx);
         let (icon, tooltip) = if self.sidebar_size.is_open() {
             (IconName::PanelLeftClose, "Hide sidebar (Ctrl+B)")
         } else {
             (IconName::PanelLeftOpen, "Show sidebar (Ctrl+B)")
         };
         let title = self.chats.active().map(|chat| chat.title.clone());
+        let folder = self.chats.active().and_then(|chat| chat.project_folder.as_ref());
         TitleBar::new().child(
             div()
                 .flex()
+                .flex_1()
+                .min_w_0()
                 .items_center()
                 .gap(px(space::S2))
                 .pl(px(space::S2))
@@ -219,15 +302,34 @@ impl App {
                         .ghost()
                         .icon(icon)
                         .tooltip(tooltip)
+                        // The title bar is a window drag area. Without this, Windows
+                        // treats a click here as the start of a window move.
+                        .occlude()
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                 )
-                .children(title.map(|title| div().text_size(px(text::SM)).text_color(color::TEXT_MUTED).child(title))),
+                .children(title.map(|title| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(text::SM))
+                        .text_color(colors.text_muted)
+                        .child(title)
+                }))
+                .children(folder.map(|path| {
+                    Button::new("chat-project-folder")
+                        .ghost()
+                        .icon(IconName::Folder)
+                        .label(attachments::file_name(path))
+                        .tooltip(path.to_string_lossy().into_owned())
+                        .occlude()
+                })),
         )
     }
 }
 
 impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = palette(cx);
         self.animate(window, cx);
         let sidebar_width = self.sidebar_width(window);
         let page = match self.chats.active() {
@@ -240,7 +342,7 @@ impl Render for App {
             .flex_1()
             .min_h_0()
             .when(self.sidebar_size.is_open(), |this| {
-                this.child(self.resizable_sidebar(sidebar_width, cx))
+                this.child(self.resizable_sidebar(sidebar_width, window, cx))
             })
             // The page is a panel set into the darker frame.
             .child(
@@ -255,9 +357,9 @@ impl Render for App {
                         div()
                             .size_full()
                             .overflow_hidden()
-                            .bg(color::BACKGROUND)
+                            .bg(colors.background)
                             .border_1()
-                            .border_color(color::BORDER)
+                            .border_color(colors.border)
                             .rounded(px(radius::MD))
                             .child(page),
                     ),
@@ -269,6 +371,7 @@ impl Render for App {
             .size_full()
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| this.new_chat(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             // The whole window follows the drag, also after the sidebar is gone.
@@ -279,10 +382,10 @@ impl Render for App {
                 );
                 cx.notify();
             }))
-            .bg(color::SURFACE)
+            .bg(colors.surface)
             .font_family(cx.theme().font_family.clone())
             .text_size(px(text::BASE))
-            .text_color(color::TEXT)
+            .text_color(colors.text)
             .child(self.title_bar(cx))
             .child(body)
     }
@@ -291,9 +394,20 @@ impl Render for App {
 fn main() {
     application().with_assets(assets::Assets).run(|cx| {
         init(cx);
-        theme::install(cx);
+        let has_option = |option: &str, value: &str| {
+            std::env::args()
+                .zip(std::env::args().skip(1))
+                .any(|(arg, next)| arg == option && next == value)
+        };
+        let mode = if has_option("--theme", "light") {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        };
+        theme::install(mode, cx);
         cx.bind_keys([
             KeyBinding::new("ctrl-k", OpenPalette, None),
+            KeyBinding::new("ctrl-,", OpenSettings, None),
             KeyBinding::new("ctrl-n", NewChat, None),
             KeyBinding::new("ctrl-b", ToggleSidebar, None),
         ]);
@@ -308,6 +422,8 @@ fn main() {
 
         // `--mock` fills the app with made-up chats to review the design.
         let mock = std::env::args().any(|arg| arg == "--mock");
+        let show_settings = has_option("--show", "settings");
+        let show_diff = mock && has_option("--show", "diff");
         let options = WindowOptions {
             window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
             ..TitleBar::window_options()
@@ -315,7 +431,23 @@ fn main() {
         open_window(options, cx, move |window, cx| {
             window.set_window_title("minimal code");
             let chats = if mock { mock::chats() } else { Chats::default() };
-            cx.new(|cx| App::new(chats, window, cx))
+            let app = cx.new(|cx| App::new(chats, window, cx));
+            if show_settings {
+                let app = app.clone();
+                window.defer(cx, move |window, cx| {
+                    app.update(cx, |this, cx| this.open_settings(window, cx));
+                });
+            } else if show_diff {
+                let app = app.clone();
+                window.defer(cx, move |window, cx| {
+                    app.update(cx, |this, cx| {
+                        if let Some(id) = this.chats.active_id() {
+                            this.open_changes(id, 0, window, cx);
+                        }
+                    });
+                });
+            }
+            app
         })
         .expect("failed to open window");
     });

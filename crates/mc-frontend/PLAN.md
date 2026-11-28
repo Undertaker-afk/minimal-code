@@ -6,6 +6,9 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 
 - Normal (im Repo-Ordner): `cargo run --release -p mc-frontend`
 - Mit Beispiel-Chats zum Design-Prüfen: `cargo run --release -p mc-frontend -- --mock`
+- Einstellungsdialog direkt öffnen: `cargo run --release -p mc-frontend -- --mock --show settings`
+- Helles Design beim Start: `cargo run --release -p mc-frontend -- --theme light --mock --show settings`
+- Diff direkt öffnen: `cargo run --release -p mc-frontend -- --mock --show diff`
 - Tests: `cargo test -p mc-frontend`
 - Ohne `--release` reagiert die App sehr träge.
 
@@ -13,20 +16,79 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 
 | Datei | Inhalt |
 | --- | --- |
-| `theme.rs` | Design-Tokens: Farben, Rundungen, Abstände, Schriftgrößen, Schriften |
+| `theme.rs` | Design-Tokens: umschaltbare Farbpaletten, Rundungen, Abstände, Schriftgrößen, Schriften |
 | `main.rs` | App-Zustand, Titelleiste, Tastenkürzel, Strg+K-Menü, Fenster |
-| `sidebar.rs` | Seitenleiste mit Logo, Neuer Chat, Suchen, Letzte Chats |
+| `sidebar.rs` | Seitenleiste mit Logo, Aktionen und einklappbaren Projektgruppen |
 | `sidebar_size.rs` | Breite und Ausblenden der Seitenleiste |
+| `settings.rs` | Durchsuchbarer Einstellungsdialog für Design und Anbieter, nur im Arbeitsspeicher |
 | `chat_view.rs` | Startseite und Chatansicht |
-| `composer.rs` | Eingabefeld |
-| `chat.rs` | Chats und Nachrichten (nur im Speicher) |
+| `composer.rs` | Eingabefeld; Senden wird während eines aktiven Mock-Laufs zu Stopp |
+| `attachments.rs` | Dateien anhängen (nur die Pfade, noch kein Versand) |
+| `chat.rs` | Chats und Nachrichten mit stabilen Chat-IDs und Entwürfen (nur im Speicher) |
+| `chat_management.rs` | Dialoge zum Umbenennen und Löschen |
+| `run.rs` | Lokale Werkzeugaufrufe und Abschlussgründe nach den Backend-Begriffen; begrenzte Ausgabe, keine Backend-Abhängigkeit |
+| `run_view.rs` | Aufklappbare Werkzeugzeilen, scrollbare Argumente/Ausgabe in JetBrains Mono, Exit-Code und Laufabschluss; Fortsetzen noch deaktiviert |
+| `approval.rs` | Lokale Befehlsfreigabe pro Anfrage; einmalige Entscheidung, Stopp bleibt nicht freigegeben |
+| `approval_view.rs` | Freigabekarte mit vollständigem Befehl und Arbeitsordner, horizontal scrollbar; Deny/Allow ohne Freigabe per Tastatur, nur Mock-Zustand |
+| `changes.rs` | Lokale Dateiänderungen mit vollständigen Zeilenzählern; begrenzte Patch-Vorschau und Test für Zeilen-/Byte-Limits |
+| `changes_view.rs` | Changes-Karte im Verlauf; virtualisierte Unified-Diff-Ansicht aus GPUI Component mit Zeilennummern, Graustufen, horizontalem Scrollen und deaktiviertem Undo |
 | `activity.rs` | Kleine Punkt-Animationen: Denken, Subagent, Bearbeiten, Suchen |
 | `dot_matrix.rs` | Animierter Hintergrund der Startseite, Logo, Milchglas |
 | `mock.rs` | Beispiel-Chats, nur mit `--mock` |
 
+Mit `--mock` öffnet „Parser crash“ einen aktiven Lauf mit Werkzeugaufrufen;
+Stopp beendet ihn nur lokal. Der Build-Chat zeigt einen fehlgeschlagenen Befehl
+mit Exit-Code und einen gestoppten Lauf, der Rezept-Chat einen fertigen Lauf.
+Ohne `--mock` erzeugt Senden weiterhin nur die eigene Nachricht.
+Der Mock-Chat „Command approval“ zeigt eine offene Befehlsfreigabe. Deny/Allow
+ändern nur den lokalen Zustand; Stopp schließt die Anfrage ohne Freigabe.
+Es gibt keine dauerhafte Freigabe und keine Ausführung. Der vollständige Befehl
+und Arbeitsordner bleiben ohne Textbegrenzung lesbar, lange Zeilen sind scrollbar.
+Werkzeugdetails sind zunächst zugeklappt (Fehler dürfen offen sein); lange
+Ausgaben werden für die Anzeige begrenzt und als „truncated“ markiert.
+
+Im Mock-Chat „Parser crash“ listet die Changes-Karte `src/parser.rs` und
+`tests/commands.rs` mit hinzugefügten/entfernten Zeilen. Ein Klick öffnet den
+Unified-Diff am gewählten Dateikopf. JetBrains Mono, Plus-/Minuszeichen und
+gedämpfte grüne bzw. rote Zeilen machen Änderungen lesbar; lange Zeilen
+scrollen horizontal. Pro Datei werden höchstens 400 Patch-Zeilen / 48.000 Bytes
+geparst und angezeigt; gekürzte Ansichten tragen einen „truncated“-Hinweis,
+die Karte behält die vollständigen Zähler. Undo bleibt mit Backend-Hinweis
+deaktiviert. Ohne `--mock` bleiben Änderungen leer, auch bei `--show diff`.
+
+## Chat-Verwaltung
+
+Die linke Seitenleiste gruppiert Chats nach vollständigem Projektpfad. Die
+Chats stehen nach Erstellungsdatum absteigend. Der neueste Chat jeder Gruppe
+bestimmt die Reihenfolge der Gruppen. Chats ohne
+Ordner stehen unter „No project“. Ein Klick auf den Gruppenkopf klappt ihn
+ein oder aus. Öffnen und Erstellen klappen die betroffene Gruppe auf. Das Plus
+am Projektkopf öffnet die Startseite mit diesem Ordner. Die Mock-Chats sind
+auf zwei Projekte und „No project“ verteilt.
+
+Im Zeilenmenü und per Rechtsklick lassen sich Chats umbenennen oder löschen.
+Beim Umbenennen speichert Enter. Esc bricht ab und leere Namen werden abgewiesen.
+Löschen erfordert einen Klick zur Bestätigung. Enter löscht nie. Beim Löschen
+des geöffneten Chats erscheint die Startseite mit ihrem Entwurf. Datei-Auswahl,
+Freigaben und Werkzeugdetails verwenden stabile Chat-IDs, auch wenn sich die
+Reihenfolge der verbleibenden Einträge nach dem Löschen verschiebt.
+
+Strg+K durchsucht vollständige Titel sowie Nachrichten von Nutzer und Assistent
+und zeigt pro Treffer den zugehörigen Chat an.
+
+## Einstellungen
+
+Der Einstellungsdialog sucht nach Kategorien und Einstellungsnamen. Unter
+„Appearance“ wechselt das Design sofort zwischen Dark und Light. Unter
+„Providers“ übernimmt erst „Save“ die geprüfte URL, den optionalen
+API-Schlüssel und den Modellnamen. Der Entwurf bleibt beim Kategorienwechsel
+erhalten. Esc und das X schließen den Dialog und verwerfen ungespeicherte
+Provider-Änderungen. Es gibt keine Speicherung auf der Festplatte und keine
+Backend-Verbindung.
+
 ## Designregeln
 
-- Nur Dark Mode, schwarz-weiß, kein Akzent.
+- Dark (Standard) und Light, jeweils schwarz-weiß ohne Akzent. In Diffs markieren Grün und Rot hinzugefügte und entfernte Zeilen, Vorzeichen und Zähler. Die Farben sind auf die Diff-Ansicht und die Zähler der Changes-Karte begrenzt.
 - Werte nur aus `theme.rs`, keine losen Zahlen für Farben, Ecken, Abstände.
 - Der Rahmen (Titelleiste, Seitenleiste) ist dunkler als die Seite und tritt zurück.
 - Alle Texte in der App sind Englisch.
@@ -40,8 +102,8 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 
 ## Tastenkürzel
 
-Ctrl+N neuer Chat · Ctrl+K suchen · Ctrl+B Seitenleiste · Enter senden ·
-Shift+Enter neue Zeile · Esc schließt das Menü
+Ctrl+N neuer Chat · Ctrl+K suchen/Befehle · Ctrl+, Einstellungen · Ctrl+B Seitenleiste · Enter senden ·
+Shift+Enter neue Zeile · Esc schließt das Menü oder die Einstellungen
 
 ## Nächste Schritte
 
@@ -49,7 +111,7 @@ Shift+Enter neue Zeile · Esc schließt das Menü
 2. Steuern während die KI arbeitet: Esc, Enter, Tab, `/btw` (§21.5).
 3. `ask` als Pop-up, `plan` als Checkliste (§21.2).
 4. Sitzungen speichern, fortsetzen, verzweigen (§21.8).
-5. Diff-Ansicht, Freigaben, Worktree pro Sitzung (§21.7, §21.10).
+5. Backend-Anbindung der Diffs, Freigaben und Undo; Worktree pro Sitzung (§21.7, §21.10).
 
 Offener Punkt: Der Original-Plan nennt `tree-sitter` für Syntax. Die Anzeige
 im Chat nutzt `syntect` (möglichst jede Sprache); der Agenten-Kern kann bei

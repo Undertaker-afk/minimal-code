@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 
+use crate::theme::palette;
+
 fn paint_dot(window: &mut Window, x: Pixels, y: Pixels, diameter: Pixels, color: Hsla) {
     let bounds = Bounds::new(point(x, y), size(diameter, diameter));
     window.paint_quad(fill(bounds, color).corner_radii(diameter / 2.));
@@ -50,14 +52,14 @@ fn grid(frame: Frame) -> impl Iterator<Item = (Bounds<Pixels>, f32)> {
 /// Draws the background dots that lie behind a pane of frosted glass, blurred.
 /// Call it after the pane's own fill. GPUI cannot blur what lies behind an
 /// element, but its shadows are true blurred shapes.
-pub fn paint_frost(window: &mut Window, pane: Bounds<Pixels>, frame: Frame) {
+pub fn paint_frost(window: &mut Window, pane: Bounds<Pixels>, frame: Frame, ink: Hsla) {
     let inside = pane.dilate(px(-FROST_INSET));
     for (dot, level) in grid(frame) {
         if !inside.contains(&dot.center()) {
             continue;
         }
         let blurred = BoxShadow {
-            color: hsla(0., 0., 1., 0.05 + 0.28 * level * level),
+            color: ink.opacity(0.05 + 0.28 * level * level),
             offset: point(px(0.), px(0.)),
             blur_radius: px(FROST_BLUR),
             spread_radius: px(1.),
@@ -108,21 +110,21 @@ impl Render for DotField {
 
         let depth = self.started.elapsed().as_secs_f32() * SPEED;
         let shared = self.frame.clone();
+        let ink = palette(cx).text;
         canvas(
             move |bounds, _, _| {
                 let frame = Frame { bounds, depth };
                 shared.set(frame);
                 frame
             },
-            |_, frame, window, _| {
+            move |_, frame, window, _| {
                 for (dot, level) in grid(frame) {
-                    // White at low opacity: strictly black and white.
                     paint_dot(
                         window,
                         dot.origin.x,
                         dot.origin.y,
                         dot.size.width,
-                        hsla(0., 0., 1., 0.07 + 0.30 * level),
+                        ink.opacity(0.07 + 0.30 * level),
                     );
                 }
             },
