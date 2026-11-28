@@ -75,7 +75,7 @@ pub(crate) fn sniff(label: &str, bytes: &[u8]) -> Result<ImageInfo, AttachmentEr
         });
     }
 
-    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == WEBP_MAGIC {
+    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && bytes[8..12] == WEBP_MAGIC {
         if bytes.len() < 20 {
             return Err(malformed("WebP", "truncated chunk header"));
         }
