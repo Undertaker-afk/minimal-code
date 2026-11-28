@@ -4589,6 +4589,7 @@ dependencies = [
  "mc-text",
  "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

@@ -5,6 +5,7 @@ use mc_tokens::Usage;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::budget::BudgetKind;
+use crate::tool::CommandResult;
 
 /// Where the loop sends events. Unbounded so a slow UI can never stall the model stream; a dropped receiver is
 /// ignored.
@@ -98,6 +99,8 @@ pub enum AgentEvent {
         text: String,
         is_error: bool,
         origin: ResultOrigin,
+        /// Typed facts for developer command tools; `None` for other tools and guarded results.
+        command: Option<CommandResult>,
     },
     /// Provider usage for one request.
     Usage {
