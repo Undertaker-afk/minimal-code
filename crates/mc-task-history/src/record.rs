@@ -285,7 +285,7 @@ pub struct HistoryRecord {
 
 impl HistoryRecord {
     /// Payload identity used for idempotency. `seq` is not part of it.
-    pub(crate) fn same_payload(&self, draft: &Draft) -> bool {
+    pub fn same_payload(&self, draft: &Draft) -> bool {
         self.event_key == draft.event_key
             && self.task_id == draft.task_id
             && self.attempt_id == draft.attempt_id
@@ -306,7 +306,8 @@ impl HistoryRecord {
     }
 }
 
-pub(crate) fn prepare(draft: Draft) -> Result<Draft> {
+/// Validate and normalize a [`Draft`] before persistence.
+pub fn prepare(draft: Draft) -> Result<Draft> {
     if draft.recorded_at_ms > i64::MAX as u64 {
         return Err(Error::InvalidField {
             field: "recorded_at_ms",

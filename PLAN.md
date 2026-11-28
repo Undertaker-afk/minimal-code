@@ -2731,6 +2731,10 @@ uncommitted change. Keep the contracts platform neutral and expose them through 
    A run cut off mid-flight comes back `failed`, with its prompt queued and the queue held.
    Deferred: queued attachments, mid-run (per-turn) snapshots, persisting uncommitted changes across resume, and
    incremental snapshot deltas instead of full clones.
+   *Storage (done, `mc-runtime`):* `SqliteChatStore` (`CHATS_MODULE`, `chats` + append-only `chats_transcript` keyed by
+   `(chat_id, seq)` with `run_id` and `turn`) implements `SessionSnapshotStore` plus workspace-filtered/paged `list`,
+   `rename`, `set_archived`, `set_model`, cascade `delete`, and `reopen`; `SqliteHistoryStore` implements
+   `mc_task_history::HistoryStore` on `mc_db::history::MODULE` with restart-recovery tests for both paths.
 7. **Attachments and task interaction.** Add typed text/file/image inputs with size and capability checks.
    Follow with structured questions and replies, checklist events, and live task history events for delegated
    and background runs.

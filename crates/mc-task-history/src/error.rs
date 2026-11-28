@@ -31,6 +31,8 @@ pub enum Error {
     AttemptClosed { phase: Phase },
     /// `usage` or `annotation` tried to change a field that only a `transition` may change.
     Frozen { field: &'static str },
+    /// Underlying persistence backend failure (e.g. SQLite I/O or lock error).
+    Storage(String),
 }
 
 /// Result alias for this crate.
@@ -50,6 +52,7 @@ impl fmt::Display for Error {
             Error::AttemptStillOpen { phase } => write!(f, "attempt is still {phase}"),
             Error::AttemptClosed { phase } => write!(f, "attempt is {phase}; retry with a new attempt id"),
             Error::Frozen { field } => write!(f, "{field} is frozen on this record kind"),
+            Error::Storage(detail) => write!(f, "storage error: {detail}"),
         }
     }
 }
