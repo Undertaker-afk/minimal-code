@@ -1,0 +1,20 @@
+[package]
+name = "mc-undo"
+description = "Conflict-aware workspace undo for edit/write before/after snapshots (PLAN.md §22.1.2, §27.9)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mc-core = { path = "../mc-core" }
+mc-fs = { path = "../mc-fs" }
+mc-store = { path = "../mc-store" }
+thiserror = "2.0.21"
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true
