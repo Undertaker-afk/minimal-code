@@ -9,7 +9,6 @@ mod dot_matrix;
 mod mock;
 mod sidebar;
 mod sidebar_size;
-mod status;
 mod theme;
 
 use std::cell::Cell;
@@ -50,14 +49,10 @@ struct App {
     /// Drives the activity animations of the open chat.
     started: Instant,
     next_frame: Option<Task<()>>,
-    /// The folder the agent works in.
-    workspace: String,
-    /// Provider numbers; only mock chats have them so far.
-    usage: Option<status::Usage>,
 }
 
 impl App {
-    fn new(chats: Chats, usage: Option<status::Usage>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(chats: Chats, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let prompt = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
@@ -86,10 +81,6 @@ impl App {
             composer_height: Rc::new(Cell::new(120.)),
             started: Instant::now(),
             next_frame: None,
-            workspace: std::env::current_dir()
-                .map(|dir| dir.display().to_string())
-                .unwrap_or_default(),
-            usage,
         };
         app.focus_prompt(window, cx);
         app
@@ -323,12 +314,8 @@ fn main() {
         };
         open_window(options, cx, move |window, cx| {
             window.set_window_title("minimal code");
-            let (chats, usage) = if mock {
-                (mock::chats(), Some(mock::usage()))
-            } else {
-                (Chats::default(), None)
-            };
-            cx.new(|cx| App::new(chats, usage, window, cx))
+            let chats = if mock { mock::chats() } else { Chats::default() };
+            cx.new(|cx| App::new(chats, window, cx))
         })
         .expect("failed to open window");
     });

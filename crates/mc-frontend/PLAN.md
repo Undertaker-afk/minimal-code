@@ -5,7 +5,7 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 ## Starten
 
 - Normal (im Repo-Ordner): `cargo run --release -p mc-frontend`
-- Mit Beispiel-Chats und Beispielzahlen zum Design-Prüfen: `cargo run --release -p mc-frontend -- --mock`
+- Mit Beispiel-Chats zum Design-Prüfen: `cargo run --release -p mc-frontend -- --mock`
 - Tests: `cargo test -p mc-frontend`
 - Ohne `--release` reagiert die App sehr träge.
 
@@ -19,11 +19,10 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 | `sidebar_size.rs` | Breite und Ausblenden der Seitenleiste |
 | `chat_view.rs` | Startseite und Chatansicht |
 | `composer.rs` | Eingabefeld |
-| `status.rs` | Statusanzeige über dem Eingabefeld |
 | `chat.rs` | Chats und Nachrichten (nur im Speicher) |
 | `activity.rs` | Kleine Punkt-Animationen: Denken, Subagent, Bearbeiten, Suchen |
 | `dot_matrix.rs` | Animierter Hintergrund der Startseite, Logo, Milchglas |
-| `mock.rs` | Beispiel-Chats und Beispielzahlen, nur mit `--mock` |
+| `mock.rs` | Beispiel-Chats, nur mit `--mock` |
 
 ## Designregeln
 
@@ -41,17 +40,16 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 
 ## Tastenkürzel
 
-Ctrl+N neuer Chat · Ctrl+K suchen · Strg+B Seitenleiste · Enter senden ·
+Ctrl+N neuer Chat · Ctrl+K suchen · Ctrl+B Seitenleiste · Enter senden ·
 Shift+Enter neue Zeile · Esc schließt das Menü
 
 ## Nächste Schritte
 
 1. Agenten-Kern anbinden: Ereignisse für Text, Werkzeuge, Verbrauch, Freigaben.
-2. Statusanzeige mit echten Zahlen füllen.
-3. Steuern während die KI arbeitet: Esc, Enter, Tab, `/btw` (§21.5).
-4. `ask` als Pop-up, `plan` als Checkliste (§21.2).
-5. Sitzungen speichern, fortsetzen, verzweigen (§21.8).
-6. Diff-Ansicht, Freigaben, Worktree pro Sitzung (§21.7, §21.10).
+2. Steuern während die KI arbeitet: Esc, Enter, Tab, `/btw` (§21.5).
+3. `ask` als Pop-up, `plan` als Checkliste (§21.2).
+4. Sitzungen speichern, fortsetzen, verzweigen (§21.8).
+5. Diff-Ansicht, Freigaben, Worktree pro Sitzung (§21.7, §21.10).
 
 Offener Punkt: Der Original-Plan nennt `tree-sitter` für Syntax. Die Anzeige
 im Chat nutzt `syntect` (möglichst jede Sprache); der Agenten-Kern kann bei

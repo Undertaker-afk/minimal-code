@@ -7,7 +7,6 @@ use crate::App;
 use crate::activity;
 use crate::chat::{Author, Chat, Message};
 use crate::composer::{COLUMN_WIDTH, FLOAT_GAP};
-use crate::status;
 use crate::theme::{color, control, float_shadow, radius, space, text};
 
 const HEADLINE: &str = "What do you want to build today?";
@@ -88,18 +87,8 @@ impl App {
                 ),
             );
 
-        let panel = status::panel(status::Status {
-            workspace: &self.workspace,
-            session: self.started.elapsed(),
-            prompts: chat
-                .messages
-                .iter()
-                .filter(|message| message.author == Author::User)
-                .count(),
-            usage: self.usage.as_ref(),
-        });
-        // The status panel and the input field float together over the
-        // messages; their height is measured so the messages leave room.
+        // The input field floats over the messages; its height is measured so
+        // the messages leave room.
         let height = self.composer_height.clone();
         let scroll = self.messages_scroll.clone();
         let scrolled_up = is_scrolled_up(&scroll);
@@ -152,7 +141,6 @@ impl App {
                     // Clicks on the floating parts must not select text behind them.
                     .occlude()
                     .child(measure)
-                    .child(panel)
                     .child(self.composer(window, cx)),
             );
 
