@@ -33,7 +33,7 @@ not listed here.
 | `mc-edit` | `mc-core`, `mc-fs`, `mc-patch`, `mc-store`, `mc-syntax`, `mc-text` | Edit engine: resolve → remap → validate → stage → apply; results/messages |
 | `mc-agent` | `mc-core`, `mc-llm`, `mc-tokens` | Tool trait, registry, loop, scheduler, budgets, guards, steering, transcript |
 | `mc-tools` | `mc-core`, `mc-agent`, `mc-exec`, `mc-fs`, `mc-shape`, `mc-search`, `mc-store`, `mc-syntax`, `mc-text` | Plain tool functions (`read`, `search`, `write`, `run`, diagnostics, outlines) |
-| `mc-runtime` | `mc-agent`, `mc-edit`, `mc-fs`, `mc-llm`, `mc-store`, `mc-tokens`, `mc-tools` | Shared host: tool registry, provider setup, `AgentHost`, UI-safe `Session` |
+| `mc-runtime` | `mc-agent`, `mc-edit`, `mc-fs`, `mc-llm`, `mc-store`, `mc-tokens`, `mc-tools`, `mc-undo` | Shared host: tool registry, provider setup, `AgentHost`, UI-safe `Session` |
 | `mc-tui` | `mc-fs`, `mc-agent`, `mc-tokens` | Ratatui/crossterm terminal front-end and shared composer helpers |
 | `mc-cli` | `mc-tui`, `mc-agent`, `mc-fs`, `mc-runtime` | Headless `mc` binary (one-shot, REPL, JSONL, `--tui`) |
 | `mc-frontend` | — (only `gpui-kit`) | GPUI desktop app; currently renders mock state |

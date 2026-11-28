@@ -24,6 +24,7 @@ pub mod session;
 pub mod settings;
 pub mod snapshot;
 pub mod tools;
+mod undo;
 
 pub use approval::{ApprovalDecision, ApprovalError, ApprovalId, ApprovalOutcome, ApprovalRequest};
 pub use catalog::{
@@ -55,8 +56,8 @@ pub use mc_settings::{
 pub use probe::{ProbeFailure, ProbeOutcome, ProbeReport, ProbeTarget, probe_connection, probe_saved_provider};
 pub use provider::{ProviderFactory, default_provider_factory, provider, provider_with};
 pub use session::{
-    INTERRUPTED_BY_RESTART, Mode, RunId, Session, SessionError, SessionEvent, SessionEvents, SessionInfo,
-    SessionOptions,
+    ConflictReason, INTERRUPTED_BY_RESTART, Mode, RunId, Session, SessionError, SessionEvent, SessionEvents,
+    SessionInfo, SessionOptions, UndoConflict, UndoFailure, UndoReport, UndoneAction, UndoneChange,
 };
 pub use settings::{CREDENTIAL_SERVICE, CredentialStatus, RuntimeSettings, RuntimeSettingsError};
 pub use snapshot::{

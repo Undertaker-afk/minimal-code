@@ -92,6 +92,7 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 
 - [X] Implement one-shot live approval requests and responses, with cancellation and late-response tests ([approvals](crates/mc-runtime/src/approval.rs)).
 - [X] Emit uncommitted edit/write diffs and provide version-checked Undo with conflict reporting ([changes](crates/mc-changes), [undo](crates/mc-undo)).
+- [X] Emit `ChangesUpdated` and restore files from the session with `undo_call` / `undo_path` ([session undo](crates/mc-runtime/src/undo.rs)).
 - [X] Expose command exit code, elapsed time and truncation as typed runtime data ([run](crates/mc-tools/src/run.rs)).
 - [X] Connect runtime provider setup to TOML settings and add OS credential resolve/save/delete ([settings](crates/mc-runtime/src/settings.rs), [credentials](crates/mc-settings/src/credential_store.rs)).
 - [X] Map provider kinds and external model metadata to runtime protocol and model configuration ([catalog](crates/mc-runtime/src/catalog.rs)).
@@ -339,9 +340,9 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 
 ### [27.9 Selective undo](PLAN.md#279-selective-undo)
 
-- [ ] Deliver the end-to-end contract. List changed files and restore selected revisions through the same protection checks as edits.
-- [ ] Verify the boundary condition. A later user edit blocks automatic restoration for that file.
-- [ ] Run the acceptance fixture. Undo two of three changes and verify unselected and externally modified files survive.
+- [X] Deliver the end-to-end contract. List changed files and restore selected revisions through the same protection checks as edits.
+- [X] Verify the boundary condition. A later user edit blocks automatic restoration for that file.
+- [X] Run the acceptance fixture. Undo two of three changes and verify unselected and externally modified files survive.
 - [ ] Record the observed result, revision and supported entry point as completion evidence.
 
 ### [27.10 Formatter integration](PLAN.md#2710-formatter-integration)

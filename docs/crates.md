@@ -222,7 +222,8 @@ not an exhaustive API dump. Dependency direction and the layering rule are in [a
   ([src/lib.rs](../crates/mc-runtime/src/lib.rs)).
 - **Public surface:** `AgentHost`, `HostConfig`, `ModelSwitch`, `load_registry`; `ProviderFactory`,
   `default_provider_factory`, `provider`; `WorkspaceTool`, `ApprovedCommands`, `workspace_registry`; `Session`,
-  `SessionEvents`, `SessionEvent`, `SessionError`, `SessionInfo`, `Mode`, `RunId`.
+  `SessionEvents`, `SessionEvent` (including `ChangesUpdated`), `SessionError`, `SessionInfo`, `Mode`, `RunId`,
+  `undo_call`, `undo_path`, `UndoReport`, `UndoFailure`.
 - **Division of labour:** `host.rs` validates the model, reads `AGENTS.md`/`CLAUDE.md` and builds the agent;
   `provider.rs` resolves endpoints from environment or the OpenCode config; `tools.rs` registers `run` (opt-in),
   `read`, `search`, `edit`, `write`; `session.rs` is the UI-safe facade.
