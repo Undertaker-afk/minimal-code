@@ -54,7 +54,7 @@ one to one.
 | Steer, cancel | `steer`, `cancel`, `try_cancel`; `SteerUndelivered{text}` | |
 | Queue | `queue, queued, move_queued, remove_queued, clear_queue, hold_queue, release_queue`; `QueueChanged`, `QueuedPromptStarted` | |
 | Approvals | `ApprovalRequested{id, run, call_id, command, cwd}`, `respond_approval`, `ApprovalResolved{outcome}` | `Allowed / Denied / Cancelled`; late and duplicate replies are rejected |
-| Changes | `uncommitted_changes()`, `rollback_uncommitted(call_id)`, `rollback_uncommitted_path` | `UncommittedChange` holds the call id, kind, paths, before/after snapshots and a bounded unified diff. **Pull only, no event.** The rollback calls only remove the record from the list and **do not restore files**. `mc-undo` has the restore engine with conflict checks (`undo_call`), but `mc-runtime` does not use it yet |
+| Changes | `uncommitted_changes()`, `SessionEvent::ChangesUpdated`, `undo_call`, `undo_path`; `rollback_uncommitted*` drops records only | `ChangesUpdated.changes` is the full projection after a successful edit/write and after an undo. `undo_call` / `undo_path` restore files through `mc-undo` and return `UndoReport` or `UndoFailure`. A conflict names the path and restores nothing. Rollback still does not touch files |
 | Mode and model | `set_mode(Plan/Build)`, `set_model(id)`, `models()`; `ModeChanged`, `ModelChanged` | Plan mode is read-only at dispatch |
 | Usage and cost | `AgentEvent::Usage{turn, usage, usd}`, `BudgetWarning`, `Guard`, `TurnDone`; `SessionInfo{usage, usd, turns}` | |
 | Chats | `SqliteChatStore::{create, get, list, rename, set_archived, set_model, delete, reopen, transcript}` | `ChatRecord` holds the workspace, title, model, mode and totals |
@@ -79,8 +79,8 @@ one to one.
 | Resume a stopped run | 🟡 button disabled | 🟡 `Interrupted` + `release_queue`; no "continue" verb | **BE**: add `Session::continue_run()` or document "send 'continue'"; FE wires the button |
 | Command approval | 🟡 mock | ✅ | FE: `Decision::Stopped` ↔ `ApprovalOutcome::Cancelled`; attach to the tool row via `call_id` |
 | Editable command before approving; per-project allowlist (§12.6) | ❌ | ❌ | **BE**: `respond_approval` with an edited command and an "always allow" scope that persists to project settings; then FE |
-| Changes card and diff | 🟡 mock patches | 🟡 pull only | **BE**: emit a `ChangesUpdated` event after edit/write; FE: feed `UncommittedChange.diff` into `ChangedFile::from_patch` |
-| Undo per call or per file | 🟡 disabled | ❌ only the record is dropped; files stay changed | **BE**: `Session::undo(call_id / path)` through `mc-undo::undo_call` with a typed conflict report (the file changed since the edit), then drop the record; FE: wire the button |
+| Changes card and diff | 🟡 mock patches | ✅ `ChangesUpdated` | FE: feed `changes` (the full projection) into `ChangedFile::from_patch` |
+| Undo per call or per file | 🟡 disabled | ✅ `undo_call` / `undo_path` | FE: wire the button; show `UndoFailure::Conflict` on its path. Do not call `rollback_uncommitted` |
 | Per-hunk accept/reject (§12.6) | ❌ | ❌ | BE then FE (later) |
 | Streaming edit preview (§12.3 `PatchEvent`) | ❌ | ❌ `mc-patch` has the parser but `AgentEvent` does not carry it | **BE**: emit `PatchEvent`s from `ToolArgsDelta` of `edit`; FE: ghost lines in the diff view |
 | Chats persisted across restarts | ❌ memory only | ✅ `SqliteChatStore` | FE: replace `Chats` storage; IDs: `ChatId(usize)` → `chat_id: String` |
@@ -126,9 +126,9 @@ one to one.
 4. **Attachments.** Turn draft paths into `UserInput` and submit them. Show `AttachmentError` and missing vision
    support on the chip before sending. Add image paste and drag and drop.
 5. **Approvals.** Call `respond_approval`. Show `Cancelled` like today's Stopped state.
-6. **Changes and Undo.** On `ToolResult` of edit/write (later on `ChangesUpdated`), read `uncommitted_changes()` and
-   build `ChangedFile::from_patch(diff)`. Enable Undo per file and per call once B2's `Session::undo` exists. Do not
-   wire Undo to `rollback_uncommitted`, because that leaves the files unchanged.
+6. **Changes and Undo.** On `ChangesUpdated`, replace the change list with `changes` (the full projection) and
+   build `ChangedFile::from_patch`. Undo per call calls `undo_call`; undo per file calls `undo_path`. Show
+   `UndoFailure::Conflict` on the path it names. Do not wire Undo to `rollback_uncommitted`.
 7. **Persistent chats.** Back the sidebar with `SqliteChatStore::list` (grouped by `workspace`). Wire rename,
    delete and archive. On reopen, render from `transcript()` and resume with `resume_from_store`.
 8. **Settings.** Load and save through `RuntimeSettings`. A provider list with kind, endpoint and key status
@@ -144,7 +144,7 @@ one to one.
 | # | Item | Proposed API | Unblocks |
 |---|---|---|---|
 | B1 | Desktop bridge helper | `mc_runtime::desktop::SessionHandle`: owns a tokio runtime thread, `open(chat_id, HostConfig)`, typed events; plus a `reduce` example and a recorded-event fixture for FE tests | FE 1–2 without each UI re-solving threading |
-| B2 | Changes as events + real undo | `SessionEvent::ChangesUpdated{run, call_id, changes: Vec<UncommittedChange>}`; `Session::undo(call_id)` / `undo_path(call_id, path)` that restores files through `mc-undo` and returns `UndoReport` or a typed conflict. Today's `rollback_uncommitted` does not touch files, although TODO.md ticks Undo as done | FE 6 |
+| B2 | Changes as events + real undo | `SessionEvent::ChangesUpdated{run, call_id, changes: Vec<UncommittedChange>}`; `Session::undo_call(call_id)` / `undo_path(call_id, path)` that restores files through `mc-undo` and returns `UndoReport` or a typed conflict. Today's `rollback_uncommitted` does not touch files, although TODO.md ticks Undo as done. *Implemented:* `ChangesUpdated.changes` is the full projection after each successful edit/write and after `undo_call` / `undo_path`. Conflicts and in-flight runs restore nothing and keep the record. | FE 6 |
 | B3 | Continue verb | `Session::continue_run()`: resumes after Interrupted/Budget/Truncated/NeedsUser/Error without new user text | Resume button |
 | B4 | Approval scope and edit | `respond_approval(id, Allow{edited_command: Option<String>, remember: Once/Session/Project})`; project allowlist persisted via `RuntimeSettings` | §12.6 |
 | B5 | `ask` tool + questions | `SessionEvent::QuestionAsked{id, run, call_id, questions}`, `Session::answer_question(id, answers)`; cancel and shutdown resolve it like approvals | §21.2, last §22.1.2 item |
@@ -169,8 +169,10 @@ one to one.
 ## 8. Contract notes for the frontend maintainer
 
 - **Threading:** `Session` is a handle around an `Arc`. Its control methods (`prompt`, `submit`, `steer`, `cancel`,
-  `queue*`, `respond_approval`, `set_mode`) are synchronous and return immediately. `open`, `resume*`,
-  `set_model`, `flush_snapshots` and `shutdown` are async and need the tokio runtime; do not block the UI on them.
+  `queue*`, `respond_approval`, `set_mode`) are synchronous and return immediately. `undo_call` and `undo_path`
+  are synchronous too, but they perform workspace file IO on the caller thread and hold the session lock until
+  they return; call them off the UI thread. `open`, `resume*`, `set_model`, `flush_snapshots` and `shutdown`
+  are async and need the tokio runtime; do not block the UI on them.
 - **IDs:** a chat's identity is `ChatRecord.chat_id` (String). Keep `ChatId(usize)` only as a view key, or replace
   it. A tool row is keyed by the tool call id. Approvals are keyed by `ApprovalId` and attach to the row through
   `call_id`.

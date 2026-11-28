@@ -25,6 +25,7 @@ mc-store = { path = "../mc-store" }
 mc-task-history = { path = "../mc-task-history" }
 mc-tokens = { path = "../mc-tokens" }
 mc-tools = { path = "../mc-tools" }
+mc-undo = { path = "../mc-undo" }
 async-trait = "0.1.89"
 futures-util = "0.3.31"
 reqwest = { version = "0.12.12", default-features = false, features = ["json", "rustls-tls"] }

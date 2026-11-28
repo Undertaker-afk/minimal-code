@@ -23,6 +23,9 @@
 //! * **Resume** ([`Session::resume`]): rebuilds a session from a [`SessionSnapshot`] with the same session, run and
 //!   turn IDs. With a [`SessionSnapshotStore`] attached, the session saves a snapshot at every run start and end and
 //!   after queue, mode and model changes, from a background task.
+//! * **Undo** ([`Session::undo_call`], [`Session::undo_path`]): restores workspace files for one call or one path
+//!   through `mc-undo`, then drops those records. Refused while a run is in flight. A conflict leaves every file
+//!   and every record as they were.
 
 use std::{
     collections::VecDeque,
@@ -58,6 +61,8 @@ use crate::{
     },
     title::{TitleGenerator, title_from_prompt},
 };
+
+pub use crate::undo::{ConflictReason, UndoConflict, UndoFailure, UndoReport, UndoneAction, UndoneChange};
 
 /// Identifies one prompt; increases by one per accepted prompt, starting at 1. Stable across resume.
 pub type RunId = u64;
@@ -146,6 +151,19 @@ pub enum SessionEvent {
     ChatTitled {
         chat_id: String,
         title: String,
+    },
+    /// The uncommitted-change projection changed.
+    ///
+    /// Emitted immediately after a successful `edit` or `write` [`AgentEvent::ToolResult`], and after
+    /// [`Session::undo_call`] / [`Session::undo_path`] restores files. `changes` is the full live projection
+    /// in apply order, not only the records of `call_id`: a front-end replaces its change list from this
+    /// vector. `call_id` is the tool call that just landed, or the call that was undone. `run` is the run
+    /// that executed the tool or, for an undo while the session is idle, the most recent run id (`0` when
+    /// no prompt has been accepted). A failed tool and a refused undo emit nothing.
+    ChangesUpdated {
+        run: RunId,
+        call_id: String,
+        changes: Vec<UncommittedChange>,
     },
     /// The session was closed; no further events follow (except possibly the tail of an in-flight run when the
     /// session was dropped rather than [`Session::shutdown`]).
@@ -903,14 +921,62 @@ impl Session {
     }
 
     /// Drops one call from [`uncommitted_changes`](Self::uncommitted_changes).
-    /// Does not modify workspace files.
+    /// Does not read or write workspace files.
+    ///
+    /// This is not undo. [`undo_call`](Self::undo_call) restores the files and only then drops the record.
     pub fn rollback_uncommitted(&self, call_id: &str) -> Vec<UncommittedChange> {
         self.shared.host.rollback_uncommitted(call_id)
     }
 
-    /// Drops one path from a call in the projection. Does not modify workspace files.
+    /// Drops one path from a call in the projection. Does not read or write workspace files.
+    ///
+    /// This is not undo. [`undo_path`](Self::undo_path) restores that file and only then drops its record.
     pub fn rollback_uncommitted_path(&self, call_id: &str, relative_path: &str) -> Option<UncommittedChange> {
         self.shared.host.rollback_uncommitted_path(call_id, relative_path)
+    }
+
+    /// Restores every file of `call_id` to its pre-edit bytes, then drops that call's records.
+    ///
+    /// Refused with [`UndoFailure::RunInFlight`] while a prompt is running, and with
+    /// [`UndoFailure::Conflict`] when any selected file on disk no longer matches the recorded
+    /// post-edit bytes. A conflict restores nothing and leaves the projection unchanged.
+    /// The call performs workspace file IO on the caller thread and holds the session lock until
+    /// it returns, so a new prompt cannot start underneath it.
+    ///
+    /// On success the event stream carries [`SessionEvent::ChangesUpdated`] with the projection
+    /// that remains. `run` on that event is the most recent run id.
+    pub fn undo_call(&self, call_id: &str) -> Result<UndoReport, UndoFailure> {
+        self.undo(call_id, None)
+    }
+
+    /// Restores the one file of `call_id` whose old or new path is `relative_path`.
+    ///
+    /// `relative_path` is workspace-relative. `\` and `/` name the same record. Other files of the
+    /// call stay on disk and in the projection. The conflict and in-flight rules match
+    /// [`undo_call`](Self::undo_call): a conflict names `path` and restores nothing.
+    pub fn undo_path(&self, call_id: &str, relative_path: &str) -> Result<UndoReport, UndoFailure> {
+        self.undo(call_id, Some(relative_path))
+    }
+
+    fn undo(&self, call_id: &str, path: Option<&str>) -> Result<UndoReport, UndoFailure> {
+        // Held across the restore. Dropping it at the last statement keeps a prompt from starting
+        // while files are in motion (a guard's lifetime would otherwise end at its last read).
+        let guard = self.shared.lock();
+        if guard.closed {
+            return Err(UndoFailure::Closed);
+        }
+        if let Some(run) = guard.running {
+            return Err(UndoFailure::RunInFlight { run });
+        }
+        let run = guard.next_run;
+        let report = self.shared.host.undo_recorded(call_id, path)?;
+        self.shared.send(SessionEvent::ChangesUpdated {
+            run,
+            call_id: call_id.to_owned(),
+            changes: self.shared.host.uncommitted_changes(),
+        });
+        drop(guard);
+        Ok(report)
     }
 
     /// Every configured model id, sorted.
@@ -1374,6 +1440,20 @@ impl Drop for RunGuard {
     }
 }
 
+/// Call id of a successful `edit` or `write`. The changelog already holds the new records:
+/// the tool records them before it returns this result.
+fn successful_edit_or_write(event: &AgentEvent) -> Option<String> {
+    match event {
+        AgentEvent::ToolResult {
+            id,
+            name,
+            is_error: false,
+            ..
+        } if name == "edit" || name == "write" => Some(id.clone()),
+        _ => None,
+    }
+}
+
 async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: RunId) {
     let mut guard = RunGuard {
         shared: Arc::clone(&shared),
@@ -1397,7 +1477,15 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
                 // Held back until the agent is stored again, so a front-end that reacts to it can prompt at once.
                 finished = Some(event);
             } else {
+                let changed = successful_edit_or_write(&event);
                 shared.send(SessionEvent::Agent { run, event });
+                if let Some(call_id) = changed {
+                    shared.send(SessionEvent::ChangesUpdated {
+                        run,
+                        call_id,
+                        changes: shared.host.uncommitted_changes(),
+                    });
+                }
             }
         }
         finished

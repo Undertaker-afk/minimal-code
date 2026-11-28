@@ -4562,6 +4562,7 @@ dependencies = [
  "mc-task-history",
  "mc-tokens",
  "mc-tools",
+ "mc-undo",
  "reqwest",
  "serde",
  "serde_json",

@@ -141,14 +141,28 @@ impl AgentHost {
         capture::lock(&self.changes).project()
     }
 
-    /// Drops one call from the projection. Does not modify workspace files.
+    /// Drops one call from the projection. Does not read or write workspace files.
+    ///
+    /// This is not undo. Restoring bytes is [`crate::Session::undo_call`].
     pub fn rollback_uncommitted(&self, call_id: &str) -> Vec<UncommittedChange> {
         capture::lock(&self.changes).rollback_call(call_id)
     }
 
-    /// Drops one path from a call's projection. Does not modify workspace files.
+    /// Drops one path from a call's projection. Does not read or write workspace files.
+    ///
+    /// This is not undo. Restoring one file is [`crate::Session::undo_path`].
     pub fn rollback_uncommitted_path(&self, call_id: &str, relative_path: &str) -> Option<UncommittedChange> {
         capture::lock(&self.changes).rollback_path(call_id, relative_path)
+    }
+
+    /// Restores one call, or one of its paths, then drops those records.
+    /// The session holds its state lock for the duration.
+    pub(crate) fn undo_recorded(
+        &self,
+        call_id: &str,
+        path: Option<&str>,
+    ) -> Result<crate::undo::UndoReport, crate::undo::UndoFailure> {
+        crate::undo::restore(&self.changes, &self.root, call_id, path)
     }
 
     pub fn root(&self) -> &Path {
