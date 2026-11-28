@@ -317,14 +317,20 @@ not an exhaustive API dump. Dependency direction and the layering rule are in [a
   clean), not merged at baseline. Check [Cargo.toml](../Cargo.toml) before treating it as present.
 - **Purpose:** task-event history queries and idempotent appends. **No SQL of its own, no SQLite open**: `mc-db` owns
   owner `history`, `history_records`, `mc_db::history::MODULE` and `next_seq`.
-- **Public surface:** `HistoryStore`, in-memory `MemoryHistory`, `Draft`, `Appended { record, duplicate }`, `Page
-  { records, applied_limit, next_seq }`, `Query`, `TaskQuery`, `Order::{SeqAsc, SeqDesc}`, `Error`, and the contract
-  harness `mc_task_history::contract::check(&mut dyn HistoryStore)`.
+- **Public surface:** `HistoryStore`, in-memory `MemoryHistory::{new, with_capacity}` (`DEFAULT_CAPACITY` 10_000),
+  `Draft`, `HistoryRecord`, `Appended { record, duplicate }`, `Page { records, applied_limit, next_seq }`, `Query`,
+  `TaskQuery`, `Order::{SeqAsc, SeqDesc}`, `Error`, ids `SessionId`/`TaskId`/`AttemptId`/`EventKey`/`Seq`,
+  rules `check_append`/`can_follow`/`open_reserved_tokens`; public modules `columns` (with `columns::ALL`) and
+  `contract` (`contract::check`). Constants: `QUERY_CONTRACT_VERSION = 1`, `SCHEMA_OWNER = "history"`, `TABLE =
+  "history_records"`. Private modules are re-exported at the crate root.
 - **Behaviour:** `append(session, draft)` treats the same `event_key` with an identical payload as a duplicate and
   returns the original seq **without calling `next_seq`**; a different payload is `Error::IdempotencyConflict`.
-  `query` and `tasks` require a session; filters are `task_id`, `attempt_id`, `phases`, `kinds`, `roles` (`None` =
-  all, `Some(empty)` = none); cursor `after` is an exclusive seq and `limit` must be 1..=100 (`0`/`101` →
-  `Error::PageLimit`). `tasks()` selects `MAX(seq)` per `task_id` then applies the same keyset pagination.
+  Reads are `query(&Query)`, `tasks(&TaskQuery)` and `get(&SessionId, Seq)`. `Query::new(session)` defaults to
+  `limit` 50 (`DEFAULT_PAGE`) and `SeqAsc`; `TaskQuery::new(session)` defaults to `SeqDesc`. Filters are `task_id`,
+  `attempt_id`, `phases`, `kinds`, `roles` (`None` = all, `Some(empty)` = none); cursor `after` is an exclusive seq
+  and `limit` must be 1..=100 (`PAGE_MIN`/`PAGE_MAX`; `0`/`101` → `Error::PageLimit`). `tasks()` selects `MAX(seq)`
+  per `task_id` then applies the same keyset pagination. Ids allow 1..=64 ASCII alphanumerics plus `. _ - :`;
+  `Seq::from_raw` rejects 0 and values above `i64::MAX`. `contract::check` needs room for at least 12 new rows.
 - **Spellings:** kind `transition|usage|annotation`; phase `queued|starting|running|waiting_input|waiting_approval|
   cancelling|succeeded|failed|cancelled|interrupted`; role `explore|review|implement`; sandbox `off|pending|
   enforced|unavailable`; checks `none|pending|passed|failed`. `attempt_id` is text; a retry keeps `task_id` and uses a

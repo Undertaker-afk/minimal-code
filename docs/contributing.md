@@ -73,10 +73,16 @@ verified baseline tree, so check the current `Cargo.toml` before relying on them
   `mc-db` deliberately has no platform/env logic, and settings do not live in SQLite.
 - **History (`mc-task-history`, owner-reported API, local commit `2ce20cd`)** — owns idempotency (`event_key` plus
   identical payload returns the original seq; a different payload is `Error::IdempotencyConflict`), keyset queries
-  (`query`/`tasks`, session required, exclusive `after`, `limit` 1..=100, `Order::SeqAsc`/`SeqDesc`) and the
-  latest-task projection (`MAX(seq)` per task). It ships no SQL and never opens SQLite: `mc-db` owns the `history`
-  schema, table and `next_seq`. Implementations should be validated with
-  `mc_task_history::contract::check(&mut dyn HistoryStore)`, and `MemoryHistory` is the in-memory reference.
+  (`query`/`tasks`/`get`, session required, exclusive `after`, `limit` 1..=100, `Order::SeqAsc`/`SeqDesc`) and the
+  latest-task projection (`MAX(seq)` per task). It depends on no crate, ships no SQL and never opens SQLite:
+  `mc-db` owns `minimal.db`, the `history` schema module, `history_records` (PK `(session_id, seq)`, unique
+  `history_records_event_key`, indexes on task/phase), `history_seq` and `mc_db::history::next_seq`. The future
+  adapter, inside one `Database::transaction`, looks up `(session_id, event_key)` first: identical payload returns
+  the existing row without calling `next_seq`; a different payload is a conflict that writes nothing; a new key
+  calls `check_append`, then `next_seq`, then `INSERT`. `seq` starts at 1 per session and is never reused, queries
+  never cross sessions, `attempt_id` is text, and retention `DELETE` stays with `mc-db`. Validation is app-level,
+  not SQL CHECKs: empty title rejected, spent <= reserved tokens and usd micros, counters and recorded-at fit in
+  `i64`. Validate any implementation with `mc_task_history::contract::check`; `MemoryHistory` is the reference.
 
 Naming rule for future schema owners: name objects `<owner>` or `<owner>_*`; the `mc_` prefix is reserved for
 `mc-db`.
