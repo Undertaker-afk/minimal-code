@@ -1,5 +1,6 @@
 use std::{
     env,
+    path::Path,
     path::PathBuf,
     process::ExitCode,
     sync::{
@@ -17,7 +18,7 @@ use mc_fs::WorkspaceFs;
 use mc_llm::{AnthropicProvider, OpenAiCompatibleProvider, OpenAiResponsesProvider, Provider};
 use mc_store::{CallId, Store};
 use mc_tokens::{ModelRegistry, ModelSpec};
-use mc_tools::{SyntaxOutline, ToolContext, read, search, write};
+use mc_tools::{RunApproval, RunTool, SyntaxOutline, ToolContext, read, search, write};
 use serde_json::{Value, json};
 
 #[derive(Debug)]
@@ -28,6 +29,7 @@ struct Args {
     models: PathBuf,
     max_usd: Option<f64>,
     bare: bool,
+    run_commands: Vec<String>,
 }
 
 fn args() -> Result<Args, String> {
@@ -37,6 +39,7 @@ fn args() -> Result<Args, String> {
     let mut models = PathBuf::from("models.toml");
     let mut max_usd = None;
     let mut bare = false;
+    let mut run_commands = Vec::new();
     let mut it = env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -53,9 +56,16 @@ fn args() -> Result<Args, String> {
                 )
             }
             "--bare" => bare = true,
+            "--allow-run" => {
+                let command = it.next().ok_or("--allow-run requires an exact command")?;
+                if command.trim().is_empty() {
+                    return Err("--allow-run requires a non-empty command".into());
+                }
+                run_commands.push(command);
+            }
             "-h" | "--help" => {
                 return Err(
-                    "usage: mc -p <task> [--json] [--model ID] [--models FILE] [--max-usd USD] [--bare]".into(),
+                    "usage: mc -p <task> [--json] [--model ID] [--models FILE] [--max-usd USD] [--bare] [--allow-run COMMAND]...".into(),
                 );
             }
             x if x.starts_with('-') => return Err(format!("unknown option: {x}")),
@@ -73,6 +83,7 @@ fn args() -> Result<Args, String> {
         models,
         max_usd,
         bare,
+        run_commands,
     })
 }
 
@@ -141,6 +152,14 @@ fn opencode_provider(name: &str) -> Option<(Option<String>, Option<String>)> {
         options.get("baseURL").and_then(Value::as_str).map(str::to_owned),
         options.get("apiKey").and_then(Value::as_str).map(str::to_owned),
     ))
+}
+
+struct ApprovedCommands(Vec<String>);
+
+impl RunApproval for ApprovedCommands {
+    fn approve(&self, command: &str, _cwd: &Path) -> bool {
+        self.0.iter().any(|approved| approved == command)
+    }
 }
 
 struct WorkspaceTool {
@@ -269,12 +288,19 @@ async fn run(args: Args) -> Result<u8, String> {
         max_usd: args.max_usd,
         ..Budget::default()
     };
-    let fs = WorkspaceFs::new(env::current_dir().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let root = env::current_dir().map_err(|e| e.to_string())?;
+    let fs = WorkspaceFs::new(&root).map_err(|e| e.to_string())?;
     let mut tools_ctx = ToolContext::new(fs, Store::default());
     tools_ctx.outlines = Some(Box::new(SyntaxOutline::new()));
     let tools_ctx = Arc::new(Mutex::new(tools_ctx));
     let next_call = Arc::new(AtomicU64::new(0));
     let mut tools = ToolRegistry::new();
+    if !args.run_commands.is_empty() {
+        let run = RunTool::new(&root)
+            .map_err(|e| e.to_string())?
+            .with_approval(Arc::new(ApprovedCommands(args.run_commands)));
+        tools.register(Arc::new(run)).map_err(|e| e.to_string())?;
+    }
     for name in ["read", "search", "edit", "write"] {
         tools
             .register(Arc::new(WorkspaceTool {

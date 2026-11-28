@@ -67,7 +67,11 @@ impl Tool for RunTool {
         let Some(command) = args.get("cmd").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else {
             return ToolResult::error("run needs a non-empty cmd string");
         };
-        if !self.approval.approve(command, &self.root) {
+        let job = command
+            .strip_prefix("wait ")
+            .and_then(|id| id.trim().parse::<u64>().ok())
+            .map(JobId);
+        if job.is_none() && !self.approval.approve(command, &self.root) {
             return ToolResult::error("command needs user approval before it can run");
         }
         let timeout = args
@@ -78,11 +82,8 @@ impl Tool for RunTool {
         let background = args.get("bg").and_then(Value::as_bool).unwrap_or(false);
         let started = Instant::now();
         let wait = Duration::from_millis(if background { timeout.min(1_000) } else { timeout });
-        let outcome = if let Some(id) = command
-            .strip_prefix("wait ")
-            .and_then(|id| id.trim().parse::<u64>().ok())
-        {
-            match self.session.wait(JobId(id), Some(wait)) {
+        let outcome = if let Some(id) = job {
+            match self.session.wait(id, Some(wait)) {
                 Ok(outcome) => outcome,
                 Err(error) => return ToolResult::error(format!("run failed: {error}")),
             }
