@@ -2686,6 +2686,35 @@ Keep the receiver alive across turns. The event queue is currently unbounded, so
 and batch text redraws rather than letting events accumulate while a chat is in the background.
 The offline API acceptance fixtures are in `crates/mc-runtime/tests/session.rs`.
 
+#### 22.1.2 Backend requirements from desktop integration
+
+The next desktop milestone is one live Build turn with an approved command, a structured result, and a reviewable
+uncommitted change. Keep the contracts platform neutral and expose them through `mc-runtime`.
+
+1. **Runtime approvals.** Emit a typed request with session and run identity, request ID, tool, exact command or
+   target, and working directory. Resolve it once through the session. Denial, cancellation, or session closure
+   releases the waiting call without executing it. Reject late and duplicate responses. Keep Plan mode read-only.
+2. **Changes and Undo.** Emit call ID, workspace-relative paths, change kind and a bounded unified diff for
+   committed tool edits during a run. Share display types with `mc-review` where compatible and label the
+   uncommitted source separately. Undo checks the current file against the recorded post-edit version and reports
+   conflicts before restoring anything. Scope the first slice to edit and write. Track shell side effects separately
+   once shell checkpoints exist.
+3. **Command results.** Add typed exit code, elapsed time and truncation status alongside the rendered output.
+   Distinguish cancellation, jobs still running and errors before process launch from a completed exit code.
+4. **Settings and credentials.** Wire `HostConfig` into `mc-settings`. The backend owns the platform credential
+   resolver and save/delete operations. The desktop owns credential entry and presents success or failure without
+   storing secret values in preferences or displaying them in events. Desktop theme rendering can ignore accent color.
+5. **Provider and model metadata.** Map provider kind explicitly to the protocol adapter, including Ollama and
+   compatible custom endpoints. Merge a model catalog such as Models.dev with explicit local overrides for context,
+   price, tokenizer and edit format. Show unavailable metadata as unknown. A user-triggered connection probe reports
+   authentication, endpoint and protocol failures separately.
+6. **Conversation controls and storage.** Surface steer, queue and resume on the session with explicit run state.
+   Persist chat metadata and transcript separately from task history, including reopen, list, title and delete.
+   Connect `HistoryStore` to SQLite and test restart recovery for both paths.
+7. **Attachments and task interaction.** Add typed text/file/image inputs with size and capability checks.
+   Follow with structured questions and replies, checklist events, and live task history events for delegated
+   and background runs.
+
 ### 22.2 ACP agent
 
 - `agent-client-protocol` 5.6.x (Apache-2.0), pinned.

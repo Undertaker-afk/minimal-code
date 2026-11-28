@@ -20,3 +20,6 @@ graphify-out/*
 
 # Rust build output
 target/
+
+/forward.ps1
+/foreward.ps1
