@@ -93,6 +93,8 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 - [X] Build the GPUI frontend crate with a sidebar, chat view and composer ([frontend](crates/mc-frontend/src/main.rs)).
 - [X] Provide activity indicators using mock data ([activity](crates/mc-frontend/src/activity.rs)).
 - [ ] Connect GPUI to live core events, model selection, permissions and session state.
+- [X] Extract shared provider and workspace setup and expose a session with prompt, live events, mode, model, cancellation and shutdown ([runtime](crates/mc-runtime/src/session.rs)).
+- [X] Exercise the session from a UI-style consumer with scripted providers ([session fixtures](crates/mc-runtime/tests/session.rs)).
 - [ ] Add task history, diff review and local integration controls.
 - [X] Provide prototype edit and token measurement scripts ([benchmarks](bench/prototype/README.md)).
 - [X] Define workspace formatting, clippy, tests and dependency checks in [CI](.github/workflows/ci.yml).

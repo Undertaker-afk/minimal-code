@@ -2665,6 +2665,27 @@ Keep the first integration to text prompts and workspace reads. The current mock
 dedicated backend events before use in live chats. Preserve attachment paths in the draft and report unsupported
 attachments before submitting.
 
+**Runtime API.** Add `mc-runtime = { path = "../mc-runtime" }` to the desktop crate. Pass an absolute models
+file path and the selected project's root. Retain the Tokio runtime for the lifetime of all live chats.
+Run the following setup off the UI thread, then store the session with its chat ID and consume the event
+receiver in a GPUI task. Apply events through an entity update.
+
+```rust
+use mc_runtime::{HostConfig, Mode, Session};
+
+let config = HostConfig::from_models_file(project_root, models_path, selected_model)?;
+let (session, mut events) = Session::open(config, tokio_handle).await?;
+session.set_mode(Mode::Plan)?;
+let run = session.prompt("Read README.md and summarize it.")?;
+// Forward events.recv().await to the chat projection keyed by chat ID and run ID.
+// Stop calls session.cancel(). Closing the chat awaits session.shutdown().
+```
+
+Handle `SessionError::Busy` by retaining the draft. A `Finished` event means the session is idle again.
+Keep the receiver alive across turns. The event queue is currently unbounded, so drain it continuously
+and batch text redraws rather than letting events accumulate while a chat is in the background.
+The offline API acceptance fixtures are in `crates/mc-runtime/tests/session.rs`.
+
 ### 22.2 ACP agent
 
 - `agent-client-protocol` 5.6.x (Apache-2.0), pinned.
