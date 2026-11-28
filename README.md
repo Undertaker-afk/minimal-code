@@ -121,6 +121,12 @@ Design phase: the plan and the prototype measurements are done, and implementati
 
 The full roadmap, with acceptance criteria for each milestone, is in [PLAN.md §14](PLAN.md#14-roadmap--milestones).
 
+## Activity
+
+<p align="center">
+  <a href="https://gitgraph.tnt-flo.fyi/Undertaker-afk/minimal-code"><img src="https://gitgraph.tnt-flo.fyi/Undertaker-afk/minimal-code.svg" alt="Git graph" width="840"></a>
+</p>
+
 ## Repository
 
 ```text
