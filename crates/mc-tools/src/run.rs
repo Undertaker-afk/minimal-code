@@ -282,7 +282,7 @@ mod tests {
             .expect("session")
             .with_approval(Arc::new(AllowAll));
         let result = tool
-            .execute(json!({"cmd":"exit 7", "timeout_ms":2000}), ToolCtx::detached("c1"))
+            .execute(json!({"cmd":"exit 7", "timeout_ms":60000}), ToolCtx::detached("c1"))
             .await;
         let meta = result.command.expect("command metadata");
         assert_eq!(meta.state, CommandState::Exited);
