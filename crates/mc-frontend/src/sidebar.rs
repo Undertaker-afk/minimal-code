@@ -2,7 +2,7 @@
 
 use gpui_kit::component::{
     Icon, IconName,
-    button::{Button, ButtonVariants},
+    button::{Button, ButtonCustomVariant, ButtonVariants},
     kbd::Kbd,
     menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
     scroll::ScrollableElement,
@@ -109,6 +109,8 @@ impl App {
         let path = group.folder.map(|path| path.to_string_lossy().into_owned());
         let folder = group.folder.map(ToOwned::to_owned);
         let group_id = SharedString::from(format!("project-{folder:?}"));
+        let row_id = SharedString::from(format!("{group_id}-row"));
+        let colors = palette(cx);
         let new_chat = folder.clone().map(|folder| {
             Button::new(SharedString::from(format!("{group_id}-new")))
                 .ghost()
@@ -121,7 +123,11 @@ impl App {
                 }))
         });
         let toggle = Button::new(group_id)
-            .ghost()
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .hover(transparent_black())
+                    .active(transparent_black()),
+            )
             .h(px(control::ROW))
             .flex_1()
             .min_w_0()
@@ -156,7 +162,16 @@ impl App {
             .flex_col()
             .flex_shrink_0()
             .min_w_0()
-            .child(div().flex().items_center().child(toggle).children(new_chat))
+            .child(
+                div()
+                    .id(row_id)
+                    .flex()
+                    .items_center()
+                    .rounded(px(radius::SM))
+                    .hover(|style| style.bg(colors.hover))
+                    .child(toggle)
+                    .children(new_chat),
+            )
             .when(!group.collapsed, |this| {
                 this.children(group.chats.into_iter().map(|chat| self.chat_row(chat, cx)))
             })
@@ -173,16 +188,23 @@ impl App {
             .flex()
             .min_w_0()
             .items_center()
-            .pl(px(space::S3))
             .rounded(px(radius::SM))
+            // The row highlights as a whole, on hover as large as the open chat.
+            .hover(|style| style.bg(colors.hover))
             .when(active, |this| this.bg(colors.hover))
             .child(
                 Button::new(("open-chat", id.0))
-                    .ghost()
+                    // No highlight of its own, which would be smaller than the row.
+                    .custom(
+                        ButtonCustomVariant::new(cx)
+                            .hover(transparent_black())
+                            .active(transparent_black()),
+                    )
                     .h(px(control::ROW))
                     .flex_1()
                     .min_w_0()
-                    .px(px(space::S2))
+                    .pl(px(space::S3 + space::S2))
+                    .pr(px(space::S2))
                     .accessibility_label(chat.title.clone())
                     .tooltip(chat.title.clone())
                     .child(
