@@ -93,7 +93,7 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 - [ ] Implement one-shot live approval requests and responses, with cancellation and late-response tests.
 - [ ] Emit uncommitted edit/write diffs and provide version-checked Undo with conflict reporting.
 - [ ] Expose command exit code, elapsed time and truncation as typed runtime data.
-- [ ] Connect runtime provider setup to TOML settings and add OS credential resolve/save/delete.
+- [X] Connect runtime provider setup to TOML settings and add OS credential resolve/save/delete ([settings](crates/mc-runtime/src/settings.rs), [credentials](crates/mc-settings/src/credential_store.rs)).
 - [ ] Map provider kinds and external model metadata to runtime protocol and model configuration.
 - [ ] Add an explicit provider connection probe with typed diagnostics.
 - [ ] Expose steer, queue and resume through the session facade.

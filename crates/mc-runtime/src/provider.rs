@@ -3,6 +3,7 @@
 use std::{env, path::PathBuf, sync::Arc};
 
 use mc_llm::{AnthropicProvider, OpenAiCompatibleProvider, OpenAiResponsesProvider, Provider};
+use mc_settings::SecretString;
 use mc_tokens::ModelSpec;
 use serde_json::Value;
 
@@ -17,17 +18,28 @@ pub fn default_provider_factory() -> ProviderFactory {
 
 /// Creates the HTTP provider for `spec` from `MC_*` / provider-specific variables or `opencode.json`.
 pub fn provider(spec: &ModelSpec) -> Result<Arc<dyn Provider>, String> {
+    provider_with(spec, None, None)
+}
+
+/// Like [`provider`], but an explicit endpoint and API key (from settings and the credential store) take
+/// precedence over the environment and the OpenCode config, which still fill in whatever is `None`.
+pub fn provider_with(
+    spec: &ModelSpec,
+    endpoint_override: Option<String>,
+    key_override: Option<SecretString>,
+) -> Result<Arc<dyn Provider>, String> {
     let opencode = opencode_provider(&spec.provider);
     let endpoint_env = match spec.provider.as_str() {
         "anthropic" => "MC_ANTHROPIC_BASE_URL",
         "openai" => "MC_OPENAI_BASE_URL",
         _ => "MC_BASE_URL",
     };
-    let endpoint = env::var(endpoint_env)
-        .ok()
+    let endpoint = endpoint_override
+        .or_else(|| env::var(endpoint_env).ok())
         .or_else(|| opencode.as_ref().and_then(|p| p.0.clone()));
-    let key = env::var("MC_API_KEY")
-        .ok()
+    let key = key_override
+        .map(|key| key.expose().to_owned())
+        .or_else(|| env::var("MC_API_KEY").ok())
         .or_else(|| match spec.provider.as_str() {
             "anthropic" => env::var("ANTHROPIC_API_KEY").ok(),
             "openai" => env::var("OPENAI_API_KEY").ok(),

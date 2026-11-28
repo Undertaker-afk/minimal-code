@@ -17,17 +17,24 @@
 //! silently clobbering newer changes.
 
 mod credential;
+mod credential_store;
 mod error;
 mod paths;
 mod project;
+mod secret;
 mod session;
 mod settings;
 mod store;
 
 pub use credential::{CredentialRef, CredentialResolver, EnvCredentialResolver};
+pub use credential_store::{
+    CredentialBackend, CredentialError, CredentialSource, CredentialStore, MemoryCredentialBackend,
+    OsCredentialBackend, fallback_env_name,
+};
 pub use error::{Result, SettingsError};
 pub use paths::Paths;
 pub use project::ProjectDefaults;
+pub use secret::{REDACTED, SecretString};
 pub use session::{EffectiveSettings, SessionOverrides};
 pub use settings::{
     DEFAULT_REVISION, GeneralSettings, ModelDefaults, PermissionSettings, ProviderDefinition, ProviderKind, Settings,

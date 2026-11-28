@@ -2704,6 +2704,12 @@ uncommitted change. Keep the contracts platform neutral and expose them through 
 4. **Settings and credentials.** Wire `HostConfig` into `mc-settings`. The backend owns the platform credential
    resolver and save/delete operations. The desktop owns credential entry and presents success or failure without
    storing secret values in preferences or displaying them in events. Desktop theme rendering can ignore accent color.
+   *Implemented:* `mc_runtime::RuntimeSettings` (user, project `.mc/config.toml` and session layers; `host_config`,
+   `HostConfig::from_settings`, `save_credential`, `delete_credential`, `resolve_credential`, `credential_status`,
+   `set_provider_api_key`). `mc_settings::CredentialStore` resolves `env` references and `store` references (OS
+   keychain through `keyring`, feature `os-keyring`; env fallback `MC_API_KEY_<ACCOUNT>`) and returns the typed
+   `CredentialError::StoreUnavailable` when no secure store exists. `SecretString` redacts `Debug` and `Display` and
+   has no `Serialize`. Open: `allow_write` and `allow_network` grants are not enforced through `HostConfig` yet.
 5. **Provider and model metadata.** Map provider kind explicitly to the protocol adapter, including Ollama and
    compatible custom endpoints. Merge a model catalog such as Models.dev with explicit local overrides for context,
    price, tokenizer and edit format. Show unavailable metadata as unknown. A user-triggered connection probe reports
