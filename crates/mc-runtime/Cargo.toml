@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = ["os-keyring"]
+# Real OS credential store (Windows Credential Manager, macOS Keychain, Linux Secret Service).
+os-keyring = ["mc-settings/os-keyring"]
+
 [dependencies]
 mc-agent = { path = "../mc-agent" }
 mc-changes = { path = "../mc-changes" }
@@ -13,11 +18,13 @@ mc-core = { path = "../mc-core" }
 mc-edit = { path = "../mc-edit" }
 mc-fs = { path = "../mc-fs" }
 mc-llm = { path = "../mc-llm" }
+mc-settings = { path = "../mc-settings" }
 mc-store = { path = "../mc-store" }
 mc-tokens = { path = "../mc-tokens" }
 mc-tools = { path = "../mc-tools" }
 async-trait = "0.1.89"
 serde_json = "1.0.138"
+thiserror = "2.0.17"
 tokio = { version = "1.43.0", features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]

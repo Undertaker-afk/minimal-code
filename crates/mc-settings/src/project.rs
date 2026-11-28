@@ -31,6 +31,11 @@ pub struct ProjectDefaults {
 }
 
 impl ProjectDefaults {
+    /// `<project root>/.mc/config.toml`.
+    pub fn path_for(project_root: &Path) -> std::path::PathBuf {
+        project_root.join(".mc").join("config.toml")
+    }
+
     /// Read and validate a project config; a missing file yields empty defaults.
     pub fn load(path: &Path) -> Result<Self> {
         let bytes = match fs::read(path) {
