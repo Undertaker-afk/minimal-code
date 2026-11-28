@@ -16,6 +16,8 @@ use crate::proc::{self, Process, Readers};
 use crate::shell::{self, ShellInfo, ShellOptions};
 use crate::{DEFAULT_WAIT, JobId, MAX_CAPTURE_BYTES, MAX_LIVE_JOBS, MAX_WAIT};
 
+const MAX_CAPTURE_LINES: usize = 65_536;
+
 /// Session-wide settings. Extra environment entries are the "project-declared" set.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -76,7 +78,7 @@ struct ExitInfo {
 }
 
 struct Shared {
-    lines: Vec<OutputLine>,
+    lines: std::collections::VecDeque<OutputLine>,
     /// Index of the first line not yet returned to the caller.
     cursor: usize,
     /// Sum of `line.bytes.len()` over `lines`, so capping needs no rescan.
@@ -187,7 +189,7 @@ impl Session {
         let id = JobId(self.alloc_id());
         let shared = Arc::new((
             Mutex::new(Shared {
-                lines: Vec::new(),
+                lines: std::collections::VecDeque::new(),
                 cursor: 0,
                 captured_bytes: 0,
                 exit: None,
@@ -405,14 +407,14 @@ fn finish_from(guard: &mut Shared) -> Outcome {
 }
 
 fn take_unread(guard: &mut Shared) -> Output {
-    let lines = guard.lines[guard.cursor..].to_vec();
+    let lines = guard.lines.range(guard.cursor..).cloned().collect();
     guard.cursor = guard.lines.len();
     Output { lines }
 }
 
 fn peek_unread(guard: &Shared) -> Output {
     Output {
-        lines: guard.lines[guard.cursor..].to_vec(),
+        lines: guard.lines.range(guard.cursor..).cloned().collect(),
     }
 }
 
@@ -421,7 +423,7 @@ fn peek_unread(guard: &Shared) -> Output {
 fn append_lines(guard: &mut Shared, lines: impl IntoIterator<Item = OutputLine>, cap: usize) {
     for line in lines {
         guard.captured_bytes = guard.captured_bytes.saturating_add(line.bytes.len());
-        guard.lines.push(line);
+        guard.lines.push_back(line);
     }
     trim_capture(guard, cap);
 }
@@ -431,22 +433,12 @@ fn append_lines(guard: &mut Shared, lines: impl IntoIterator<Item = OutputLine>,
 /// `cursor` indexes the unread suffix, so it moves back by the number of lines
 /// removed, saturating at zero when already-read lines are evicted too.
 fn trim_capture(guard: &mut Shared, cap: usize) {
-    if guard.captured_bytes <= cap {
-        return;
-    }
-    let mut freed = 0;
-    let mut drop = 0;
-    for line in &guard.lines {
-        if guard.captured_bytes.saturating_sub(freed) <= cap {
+    while guard.captured_bytes > cap || guard.lines.len() > MAX_CAPTURE_LINES {
+        let Some(line) = guard.lines.pop_front() else {
             break;
-        }
-        freed = freed.saturating_add(line.bytes.len());
-        drop += 1;
-    }
-    if drop > 0 {
-        guard.lines.drain(..drop);
-        guard.captured_bytes = guard.captured_bytes.saturating_sub(freed);
-        guard.cursor = guard.cursor.saturating_sub(drop);
+        };
+        guard.captured_bytes -= line.bytes.len();
+        guard.cursor = guard.cursor.saturating_sub(1);
     }
 }
 
@@ -691,7 +683,7 @@ mod tests {
     }
 
     fn shared_with(lines: &[&[u8]], cursor: usize) -> Shared {
-        let lines: Vec<OutputLine> = lines
+        let lines: std::collections::VecDeque<OutputLine> = lines
             .iter()
             .map(|bytes| OutputLine {
                 at_ms: 0,
