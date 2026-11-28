@@ -1,0 +1,15 @@
+[package]
+name = "mc-changes"
+description = "Typed uncommitted edit and write changes: exact file snapshots and bounded unified diffs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+imara-diff = { version = "0.2.0", features = ["unified_diff"] }
+mc-core = { path = "../mc-core" }
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
+
+[lints]
+workspace = true

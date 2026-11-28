@@ -170,6 +170,14 @@ fn compact_fs(err: &FsError) -> String {
     }
 }
 
+/// The path argument of a `write` call, before the workspace resolves it.
+pub fn write_request_path(args: &str) -> Option<String> {
+    parse_write(args)
+        .ok()
+        .map(|(path, _)| path)
+        .filter(|path| !path.is_empty())
+}
+
 fn parse_write(args: &str) -> Result<(String, String), String> {
     let trimmed = args.trim_start();
     if let Some(rest) = trimmed.strip_prefix("*** Write File:") {

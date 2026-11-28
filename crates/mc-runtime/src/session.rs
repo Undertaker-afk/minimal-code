@@ -18,6 +18,7 @@ use std::{
 };
 
 use mc_agent::{Agent, AgentEvent, AgentHandle};
+use mc_changes::UncommittedChange;
 use mc_tokens::Usage;
 use tokio::{
     runtime::Handle,
@@ -290,6 +291,25 @@ impl Session {
     /// The workspace root this session operates on.
     pub fn root(&self) -> &std::path::Path {
         self.shared.host.root()
+    }
+
+    /// Successful `edit` and `write` effects since the session opened, in apply order.
+    ///
+    /// Failed calls and `run` are absent. The patch on each record is bounded; `before`
+    /// and `after` are the exact bytes `mc-undo` restores.
+    pub fn uncommitted_changes(&self) -> Vec<UncommittedChange> {
+        self.shared.host.uncommitted_changes()
+    }
+
+    /// Drops one call from [`uncommitted_changes`](Self::uncommitted_changes).
+    /// Does not modify workspace files.
+    pub fn rollback_uncommitted(&self, call_id: &str) -> Vec<UncommittedChange> {
+        self.shared.host.rollback_uncommitted(call_id)
+    }
+
+    /// Drops one path from a call in the projection. Does not modify workspace files.
+    pub fn rollback_uncommitted_path(&self, call_id: &str, relative_path: &str) -> Option<UncommittedChange> {
+        self.shared.host.rollback_uncommitted_path(call_id, relative_path)
     }
 
     /// Every configured model id, sorted.

@@ -25,7 +25,7 @@ pub use outline_syntax::SyntaxOutline;
 pub use read::read;
 pub use run::{RunApproval, RunTool, integrate_run_output};
 pub use search::search;
-pub use write::write;
+pub use write::{write, write_request_path};
 
 /// Default numbered-read window (PLAN.md §7.1.1).
 pub const READ_WINDOW: u32 = 300;

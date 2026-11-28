@@ -15,7 +15,12 @@ pub mod session;
 pub mod tools;
 
 pub use approval::{ApprovalDecision, ApprovalError, ApprovalId, ApprovalOutcome, ApprovalRequest};
+mod capture;
+
 pub use host::{AgentHost, HostConfig, ModelSwitch, load_registry};
+pub use mc_changes::{
+    CaptureError, ChangeKind, ChangeLimits, ChangeLog, FileSnapshot, PatchTruncationReason, UncommittedChange,
+};
 pub use provider::{ProviderFactory, default_provider_factory, provider};
 pub use session::{Mode, RunId, Session, SessionError, SessionEvent, SessionEvents, SessionInfo};
-pub use tools::{ApprovedCommands, WorkspaceTool, workspace_registry, workspace_registry_with};
+pub use tools::{ApprovedCommands, Workspace, WorkspaceTool, workspace_registry, workspace_registry_with};

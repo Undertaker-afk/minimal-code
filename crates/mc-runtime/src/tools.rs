@@ -10,11 +10,14 @@ use std::{
 
 use async_trait::async_trait;
 use mc_agent::{Tool, ToolCtx, ToolRegistry, ToolResult};
+use mc_changes::{ChangeLog, UncommittedChange};
 use mc_edit::{EditCtx, PatchInput, apply as apply_patch};
 use mc_fs::WorkspaceFs;
 use mc_store::{CallId, Store};
-use mc_tools::{RunApproval, RunTool, SyntaxOutline, ToolContext, read, search, write};
+use mc_tools::{RunApproval, RunTool, SyntaxOutline, ToolContext, read, search, write, write_request_path};
 use serde_json::{Value, json};
+
+use crate::capture;
 
 /// Exact shell commands the user approved up front. Anything else is refused.
 pub struct ApprovedCommands(pub Vec<String>);
@@ -31,11 +34,92 @@ pub struct WorkspaceTool {
     name: &'static str,
     ctx: Arc<Mutex<ToolContext>>,
     next_call: Arc<AtomicU64>,
+    changes: Arc<Mutex<ChangeLog>>,
 }
 
 impl WorkspaceTool {
-    pub fn new(name: &'static str, ctx: Arc<Mutex<ToolContext>>, next_call: Arc<AtomicU64>) -> Self {
-        Self { name, ctx, next_call }
+    pub fn new(
+        name: &'static str,
+        ctx: Arc<Mutex<ToolContext>>,
+        next_call: Arc<AtomicU64>,
+        changes: Arc<Mutex<ChangeLog>>,
+    ) -> Self {
+        Self {
+            name,
+            ctx,
+            next_call,
+            changes,
+        }
+    }
+}
+
+/// Production tools plus the uncommitted-change projection they write.
+pub struct Workspace {
+    registry: ToolRegistry,
+    changes: Arc<Mutex<ChangeLog>>,
+}
+
+impl Workspace {
+    pub fn open(root: &Path, run_commands: Vec<String>) -> Result<Self, String> {
+        Self::with_log(root, run_commands, Arc::new(Mutex::new(ChangeLog::new())))
+    }
+
+    pub fn with_log(root: &Path, run_commands: Vec<String>, changes: Arc<Mutex<ChangeLog>>) -> Result<Self, String> {
+        let approval =
+            (!run_commands.is_empty()).then(|| Arc::new(ApprovedCommands(run_commands)) as Arc<dyn RunApproval>);
+        Self::with_approval_log(root, approval, changes)
+    }
+
+    /// Explicit approval policy for `run`; `None` leaves the tool unregistered.
+    pub fn with_approval_log(
+        root: &Path,
+        approval: Option<Arc<dyn RunApproval>>,
+        changes: Arc<Mutex<ChangeLog>>,
+    ) -> Result<Self, String> {
+        let fs = WorkspaceFs::new(root).map_err(|error| error.to_string())?;
+        let mut tools_ctx = ToolContext::new(fs, Store::default());
+        tools_ctx.outlines = Some(Box::new(SyntaxOutline::new()));
+        let tools_ctx = Arc::new(Mutex::new(tools_ctx));
+        let next_call = Arc::new(AtomicU64::new(0));
+        let mut tools = ToolRegistry::new();
+        if let Some(approval) = approval {
+            let run = RunTool::new(root)
+                .map_err(|error| error.to_string())?
+                .with_approval(approval)
+                .with_workspace(tools_ctx.clone());
+            tools.register(Arc::new(run)).map_err(|error| error.to_string())?;
+        }
+        for name in ["read", "search", "edit", "write"] {
+            tools
+                .register(Arc::new(WorkspaceTool::new(
+                    name,
+                    tools_ctx.clone(),
+                    next_call.clone(),
+                    Arc::clone(&changes),
+                )))
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(Self {
+            registry: tools,
+            changes,
+        })
+    }
+
+    pub fn into_registry(self) -> ToolRegistry {
+        self.registry
+    }
+
+    pub fn tool(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        self.registry.get(name).cloned()
+    }
+
+    pub fn uncommitted_changes(&self) -> Vec<UncommittedChange> {
+        capture::lock(&self.changes).project()
+    }
+
+    /// Drops one call from the projection. Does not modify workspace files.
+    pub fn rollback_call(&self, call_id: &str) -> Vec<UncommittedChange> {
+        capture::lock(&self.changes).rollback_call(call_id)
     }
 }
 
@@ -85,7 +169,15 @@ impl Tool for WorkspaceTool {
             "write" => {
                 ctx.turn = call.turn;
                 ctx.call_id = call_id;
-                write(&mut ctx, &arg_json)
+                let prepared =
+                    write_request_path(&arg_json).and_then(|raw| capture::prepare_write(&ctx.fs, &ctx.store, &raw));
+                let output = write(&mut ctx, &arg_json);
+                if !output.is_error
+                    && let Some(prepared) = prepared.as_ref()
+                {
+                    capture::record_write(&ctx.store, &self.changes, &call.call_id, prepared);
+                }
+                output
             }
             _ => {
                 let mc_tools::ToolContext { fs, store, .. } = &mut *ctx;
@@ -93,6 +185,11 @@ impl Tool for WorkspaceTool {
                 let input = args.get("input").and_then(Value::as_str).unwrap_or("");
                 let result = apply_patch(&mut edit, PatchInput::Text(input));
                 let is_error = !result.is_ok();
+                if result.is_ok() {
+                    for file in &result.written {
+                        capture::record_edit(&self.changes, &call.call_id, file);
+                    }
+                }
                 mc_tools::ToolOutput {
                     text: result.text,
                     is_error,
@@ -113,31 +210,12 @@ impl Tool for WorkspaceTool {
 /// `run_commands` are the exact shell commands the `run` tool may execute; the tool is only registered when the
 /// list is not empty. Registration order (and therefore the tool fingerprint) matches the CLI.
 pub fn workspace_registry(root: &Path, run_commands: Vec<String>) -> Result<ToolRegistry, String> {
-    let approval = (!run_commands.is_empty()).then(|| Arc::new(ApprovedCommands(run_commands)) as Arc<dyn RunApproval>);
-    workspace_registry_with(root, approval)
+    Ok(Workspace::open(root, run_commands)?.into_registry())
 }
 
 /// Like [`workspace_registry`] with an explicit approval policy for `run`; `None` leaves the tool unregistered.
 pub fn workspace_registry_with(root: &Path, approval: Option<Arc<dyn RunApproval>>) -> Result<ToolRegistry, String> {
-    let fs = WorkspaceFs::new(root).map_err(|e| e.to_string())?;
-    let mut tools_ctx = ToolContext::new(fs, Store::default());
-    tools_ctx.outlines = Some(Box::new(SyntaxOutline::new()));
-    let tools_ctx = Arc::new(Mutex::new(tools_ctx));
-    let next_call = Arc::new(AtomicU64::new(0));
-    let mut tools = ToolRegistry::new();
-    if let Some(approval) = approval {
-        let run = RunTool::new(root)
-            .map_err(|e| e.to_string())?
-            .with_approval(approval)
-            .with_workspace(tools_ctx.clone());
-        tools.register(Arc::new(run)).map_err(|e| e.to_string())?;
-    }
-    for name in ["read", "search", "edit", "write"] {
-        tools
-            .register(Arc::new(WorkspaceTool::new(name, tools_ctx.clone(), next_call.clone())))
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(tools)
+    Ok(Workspace::with_approval_log(root, approval, Arc::new(Mutex::new(ChangeLog::new())))?.into_registry())
 }
 
 #[cfg(test)]
