@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     budget::{Budget, BudgetState},
     control::{AgentHandle, Control},
-    event::{AgentEvent, EventSink, FinishReason, InjectKind, ResultOrigin, RunSummary},
+    event::{AgentEvent, EventSink, FinishReason, InjectKind, ResultOrigin, RunSummary, TokenCount, ToolTokens},
     guard::{
         self, Disposition, MAX_CALLS_PER_MESSAGE, ParsedCall, RepeatGuard, RepeatVerdict, RepetitionConfig,
         RepetitionWatchdog, StreamKind, WatchdogFactory, loop_hint,
@@ -105,6 +105,9 @@ impl AgentConfig {
         } else {
             WireFormat::Responses
         };
+        // The registry is the source of truth for the model's tokenizer (§9.6). With one, per-tool counts are
+        // exact; without one they stay `Unknown` on the event while the ledger keeps its bytes/4 estimate.
+        cfg.tokenizer = Some(spec.tokenizer_kind()?.build()?);
         Ok(cfg)
     }
 }
@@ -660,6 +663,7 @@ impl Agent {
         if parsed.is_empty() {
             return;
         }
+        let counter = Counter(self.cfg.tokenizer.clone());
         let results = parsed
             .iter()
             .map(|c| {
@@ -672,6 +676,7 @@ impl Agent {
                         is_error: true,
                         origin: ResultOrigin::Interrupted,
                         command: None,
+                        tokens: Some(tool_tokens(&counter, &c.args, INTERRUPTED_NOT_RUN)),
                     },
                 );
                 CallResult {
@@ -715,7 +720,7 @@ impl Agent {
                     }
                     _ => cap_dropped += 1,
                 }
-                slots[i] = Some(self.answer(call, text, is_error, ResultOrigin::Guard, tx));
+                slots[i] = Some(self.answer(call, text, is_error, ResultOrigin::Guard, &counter, tx));
                 continue;
             }
             if let Some(err) = &call.parse_error {
@@ -801,6 +806,7 @@ impl Agent {
                         is_error: result.is_error,
                         origin: ResultOrigin::Tool,
                         command: result.command.clone(),
+                        tokens: Some(tool_tokens(counter, &job.args, &result.text)),
                     },
                 );
                 result
@@ -830,7 +836,7 @@ impl Agent {
                 Outcome::Interrupted { started } => {
                     interrupted += 1;
                     let text = if started { INTERRUPTED } else { INTERRUPTED_NOT_RUN };
-                    self.answer(call, text.into(), true, ResultOrigin::Interrupted, tx)
+                    self.answer(call, text.into(), true, ResultOrigin::Interrupted, &counter, tx)
                 }
             });
         }
@@ -845,7 +851,7 @@ impl Agent {
     fn reject(&self, call: &ParsedCall, text: String, turn: u32, counter: &Counter, tx: &EventSink) -> CallResult {
         let failed = ToolResult::error(text.clone());
         record_call(&*self.ledger, turn, &call.name, &call.args, &failed, counter);
-        self.answer(call, text, true, ResultOrigin::Rejected, tx)
+        self.answer(call, text, true, ResultOrigin::Rejected, counter, tx)
     }
 
     fn answer(
@@ -854,6 +860,7 @@ impl Agent {
         text: String,
         is_error: bool,
         origin: ResultOrigin,
+        counter: &Counter,
         tx: &EventSink,
     ) -> CallResult {
         emit(
@@ -865,6 +872,7 @@ impl Agent {
                 is_error,
                 origin,
                 command: None,
+                tokens: Some(tool_tokens(counter, &call.args, &text)),
             },
         );
         CallResult {
@@ -888,7 +896,7 @@ impl Agent {
         }
         let usd = self.cfg.price.map(|p| p.cost_usd(&usage));
         self.state.record(&usage, usd);
-        let denom = usage.total_input();
+        let ratio = usage.cache_hit_ratio();
         self.ledger
             .record(LedgerEvent::Request(mc_tokens::ledger::RequestEvent {
                 turn,
@@ -897,7 +905,7 @@ impl Agent {
                 usd,
                 latency_ms: Some(latency_ms),
                 startup_tax: Some(self.preamble_tokens),
-                cache_hit_ratio: (denom > 0).then(|| usage.cache_read as f64 / denom as f64),
+                cache_hit_ratio: (usage.total_input() > 0).then_some(ratio),
             }));
         emit(tx, AgentEvent::Usage { turn, usage, usd });
         self.emit_warnings(tx);
@@ -986,6 +994,21 @@ impl Counter {
             None => (text.len() as u32).div_ceil(4),
         }
     }
+
+    /// Counts for the event stream. Without a tokenizer the count is explicitly `Unknown` rather than a guess;
+    /// the ledger still carries the bytes/4 estimate from [`Self::count`].
+    fn token_count(&self, text: &str) -> TokenCount {
+        match &self.0 {
+            Some(t) => TokenCount::known(t.count(text)),
+            None => TokenCount::Unknown,
+        }
+    }
+}
+
+/// Builds the counts emitted on a `ToolResult`. The same `Counter` feeds the ledger rows, so the two agree
+/// whenever a tokenizer is configured.
+fn tool_tokens(counter: &Counter, args: &Value, text: &str) -> ToolTokens {
+    ToolTokens::new(counter.token_count(&canonical_string(args)), counter.token_count(text))
 }
 
 // ---- stream bookkeeping ---------------------------------------------------------------------------------------

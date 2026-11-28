@@ -100,6 +100,7 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 - [X] Persist and restore chats and wire `HistoryStore` to SQLite ([chat store](crates/mc-runtime/src/chat_store.rs), [history store](crates/mc-runtime/src/history_store.rs)).
 - [X] Validate and submit bounded file and image attachments ([attachment types](crates/mc-attach/src/lib.rs), [session submission](crates/mc-runtime/src/session.rs)).
 - [ ] Expose questions, checklist updates and live task history through session events.
+- [X] Expose per-tool token counts, cache-hit ratios with best-effort miss causes and expensive-result hints ([agent events](crates/mc-agent/src/event.rs), [session](crates/mc-runtime/src/session.rs), [token ledger](crates/mc-tokens/src/ledger.rs)).
 
 - [X] Build the GPUI frontend crate with a sidebar, chat view and composer ([frontend](crates/mc-frontend/src/main.rs)).
 - [X] Provide activity indicators using mock data ([activity](crates/mc-frontend/src/activity.rs)).

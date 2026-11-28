@@ -23,7 +23,10 @@ pub mod transcript;
 pub use agent::{Agent, AgentConfig, AgentError, RestoredTotals};
 pub use budget::{Budget, BudgetKind, BudgetState};
 pub use control::AgentHandle;
-pub use event::{AgentEvent, EventSink, FinishReason, InjectKind, ResultOrigin, RunSummary};
+pub use event::{
+    AgentEvent, EXPENSIVE_RESULT_TOKENS, EventSink, FinishReason, InjectKind, ResultOrigin, RunSummary, TokenCount,
+    ToolTokens,
+};
 pub use guard::{
     MAX_CALLS_PER_MESSAGE, RepeatGuard, RepetitionConfig, RepetitionWatchdog, StreamKind, StreamWatchdog,
     WatchdogFactory,

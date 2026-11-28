@@ -153,6 +153,7 @@ one to one.
 | B8 | Chat search and titles | `SqliteChatStore::search(query)` (FTS5); title model role + `ChatTitled{chat_id, title}` | Ctrl+K over stored chats, sidebar titles |
 | B9 | `/v1` endpoint fix | Strip or detect a trailing `/v1` on `ApiRoot`; the probe reports it | Correct setup for tnt-flo-style URLs |
 | B10 | Token visibility | Token count per `ToolResult`; cache-hit % and miss cause in `Usage` | §12.5 meter |
+| | *Implemented:* `AgentEvent::ToolResult { tokens: Option<ToolTokens { call, result }> }` (`Known`/`Unknown`, `is_expensive()`); `SessionInfo.cache: CacheStats` (turn/session ratios + `CacheMissCause`) | | |
 | B11 | Streaming edit preview | Run the `mc-patch` streaming parser on `ToolArgsDelta` of `edit` and emit `AgentEvent::Patch(PatchEvent)` | §12.3 |
 | B12 | Live task history | Subagent runner on `mc-task-mailbox` + `TaskEvent`s from `mc-task-history` | §21.3, subagent rows |
 | B13 | Deferred session items | Attachments in queued prompts; per-turn snapshots; keep uncommitted changes across resume; enforce `allow_write`/`allow_network`; decide on `os-keyring` for the desktop build | Robust restart |

@@ -449,6 +449,7 @@ fn from_registry_takes_price_limits_and_wire() {
 provider = "anthropic"
 max_output = 128000
 price = { input = 4.0, output = 20.0, cache_write = 5.0, cache_read = 0.20 }
+tokenizer = "claude"
 effort = "medium"
 prompt_variant = "full"
 
@@ -463,8 +464,10 @@ provider = "tnt-flo"
     assert_eq!(cfg.effort.as_deref(), Some("medium"));
     assert_eq!(cfg.wire, WireFormat::Anthropic);
     assert!(cfg.system_prompt.contains("be nice"));
+    assert_eq!(cfg.tokenizer.as_ref().unwrap().name(), "claude");
     let luna = AgentConfig::from_registry(&reg, "gpt-6-luna", None).unwrap();
     assert_eq!(luna.wire, WireFormat::Responses);
+    assert_eq!(luna.tokenizer.as_ref().unwrap().name(), "o200k_base");
     assert!(AgentConfig::from_registry(&reg, "missing", None).is_err());
 }
 
