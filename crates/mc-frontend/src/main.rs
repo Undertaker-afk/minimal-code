@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod activity;
+mod approval;
+mod approval_view;
 mod attachments;
 mod chat;
 mod chat_view;

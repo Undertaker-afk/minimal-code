@@ -1,6 +1,7 @@
 //! The chats of this session. They live in memory only.
 
 use crate::activity::Activity;
+use crate::approval::{Approval, Decision};
 use crate::run::{FinishReason, ToolCall, ToolState};
 use std::path::PathBuf;
 
@@ -30,6 +31,7 @@ pub enum Author {
     /// A line that shows what the agent is doing right now.
     Activity(Activity),
     Tool(ToolCall),
+    Approval(Approval),
     Finished(FinishReason),
 }
 
@@ -41,6 +43,14 @@ pub struct Message {
 }
 
 impl Message {
+    pub fn approval(request: Approval) -> Self {
+        Self {
+            author: Author::Approval(request),
+            text: String::new(),
+            files: Vec::new(),
+        }
+    }
+
     pub fn tool(call: ToolCall) -> Self {
         Self {
             author: Author::Tool(call),
@@ -116,6 +126,9 @@ impl Chat {
             return false;
         };
         for message in &mut self.messages[start..] {
+            if let Author::Approval(request) = &mut message.author {
+                request.answer(Decision::Stopped);
+            }
             if let Author::Tool(call) = &mut message.author
                 && call.state == ToolState::Running
             {

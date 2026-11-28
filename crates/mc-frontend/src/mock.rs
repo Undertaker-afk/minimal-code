@@ -1,6 +1,7 @@
 //! Made-up chats for reviewing the design. Loaded only with `--mock`.
 
 use crate::activity::Activity;
+use crate::approval::Approval;
 use crate::chat::{Chat, Chats, Message};
 use crate::run::{FinishReason, ToolCall, ToolState};
 
@@ -77,6 +78,16 @@ pub fn chats() -> Chats {
                     expanded: true,
                 }),
                 Message::finished(FinishReason::Interrupted),
+            ],
+        ),
+        chat(
+            "Command approval",
+            vec![
+                Message::user("Please run the command parser tests."),
+                Message::approval(Approval::new(
+                    "cargo test --test commands -- --nocapture",
+                    r"D:\Projects\parser",
+                )),
             ],
         ),
         chat(
@@ -228,7 +239,7 @@ pub fn chats() -> Chats {
 fn chat(title: &str, messages: Vec<Message>) -> Chat {
     let mut chat = Chat::titled(title, messages);
     chat.project_folder = Some(r"D:\Projects\parser".into());
-    if title == "Parser crash" {
+    if matches!(title, "Parser crash" | "Command approval") {
         chat.active_run = chat
             .messages
             .iter()

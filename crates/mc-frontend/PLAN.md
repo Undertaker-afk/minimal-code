@@ -25,6 +25,8 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 | `chat.rs` | Chats und Nachrichten (nur im Speicher) |
 | `run.rs` | Lokale Werkzeugaufrufe und Abschlussgründe nach den Backend-Begriffen; begrenzte Ausgabe, keine Backend-Abhängigkeit |
 | `run_view.rs` | Aufklappbare Werkzeugzeilen, scrollbare Argumente/Ausgabe in JetBrains Mono, Exit-Code und Laufabschluss; Fortsetzen noch deaktiviert |
+| `approval.rs` | Lokale Befehlsfreigabe pro Anfrage; einmalige Entscheidung, Stopp bleibt nicht freigegeben |
+| `approval_view.rs` | Freigabekarte mit vollständigem Befehl und Arbeitsordner, horizontal scrollbar; Deny/Allow ohne Freigabe per Tastatur, nur Mock-Zustand |
 | `activity.rs` | Kleine Punkt-Animationen: Denken, Subagent, Bearbeiten, Suchen |
 | `dot_matrix.rs` | Animierter Hintergrund der Startseite, Logo, Milchglas |
 | `mock.rs` | Beispiel-Chats, nur mit `--mock` |
@@ -33,6 +35,10 @@ Mit `--mock` öffnet „Parser crash“ einen aktiven Lauf mit Werkzeugaufrufen;
 Stopp beendet ihn nur lokal. Der Build-Chat zeigt einen fehlgeschlagenen Befehl
 mit Exit-Code und einen gestoppten Lauf, der Rezept-Chat einen fertigen Lauf.
 Ohne `--mock` erzeugt Senden weiterhin nur die eigene Nachricht.
+Der Mock-Chat „Command approval“ zeigt eine offene Befehlsfreigabe. Deny/Allow
+ändern nur den lokalen Zustand; Stopp schließt die Anfrage ohne Freigabe.
+Es gibt keine dauerhafte Freigabe und keine Ausführung. Der vollständige Befehl
+und Arbeitsordner bleiben ohne Textbegrenzung lesbar, lange Zeilen sind scrollbar.
 Werkzeugdetails sind zunächst zugeklappt (Fehler dürfen offen sein); lange
 Ausgaben werden für die Anzeige begrenzt und als „truncated“ markiert.
 
@@ -61,7 +67,7 @@ Shift+Enter neue Zeile · Esc schließt das Menü oder verwirft den Einstellungs
 2. Steuern während die KI arbeitet: Esc, Enter, Tab, `/btw` (§21.5).
 3. `ask` als Pop-up, `plan` als Checkliste (§21.2).
 4. Sitzungen speichern, fortsetzen, verzweigen (§21.8).
-5. Diff-Ansicht, Freigaben, Worktree pro Sitzung (§21.7, §21.10).
+5. Diff-Ansicht, Backend-Anbindung der Freigaben, Worktree pro Sitzung (§21.7, §21.10).
 
 Offener Punkt: Der Original-Plan nennt `tree-sitter` für Syntax. Die Anzeige
 im Chat nutzt `syntect` (möglichst jede Sprache); der Agenten-Kern kann bei
