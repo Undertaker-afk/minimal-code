@@ -59,16 +59,20 @@ verified baseline tree, so check the current `Cargo.toml` before relying on them
   and the `history` schema module. Public entry points: `Database::open(path, modules)`, `open_in_memory(modules)`,
   `transaction(|tx| ...)`, `connection()`, `applied_migrations()`, `close()`; `Migration`, `SchemaModule`,
   `DbError`, `mc_db::rusqlite`, and `mc_db::history::{MODULE, next_seq}`. See `crates/mc-db/src/lib.rs` once merged.
-- **Settings (`mc-settings`, owner-reported API pending final local commit)** — owns app paths and typed `config.toml`
-  preferences per [PLAN §23.3](../PLAN.md#233-layout). `Paths::{platform(), new(data_root, config_root)}` exposes
-  `data_dir`, `config_dir`, `config_file` (`<config>/minimal-code/config.toml`), `database_file`
-  (`<data>/minimal-code/minimal.db`), `artifacts_dir`, `blobs_dir`, `projects_dir` and `project_dir(id)`; this is the
-  shared path API the CLI/TUI/GPUI and `mc-db` should consume. `Settings` carries revision, general settings, model
-  defaults, provider definitions (credential **references** only), theme, keybindings and permissions.
-  `CredentialRef` supports env/keychain references only — raw secrets cannot be deserialized; resolution is via
-  `CredentialResolver`. `ProjectDefaults` is a restricted subset (`deny_unknown_fields`, no permissions, providers
-  or credential activation). `SessionOverrides` + `EffectiveSettings` implement session > project > user precedence.
-  `SettingsStore::{load, save(expected_revision), update}` uses validated atomic replacement and returns
+- **Settings (`mc-settings`, local commit `91a7edb`, 36/36 tests green, clippy clean, not pushed)** — owns app paths
+  and typed `config.toml` preferences per [PLAN §23.3](../PLAN.md#233-layout). Exact API:
+  `Paths::platform() -> Self`, `Paths::new(data_base, config_base) -> Self` (appends `minimal-code`),
+  `Paths::app_dirs(data_dir, config_dir) -> Self`, `data_dir()/config_dir() -> &Path`, and `config_file()`,
+  `database_file()`, `artifacts_dir()`, `blobs_dir()`, `projects_dir()`, `project_dir(id)` → `PathBuf` plus
+  `project_dir_checked(id) -> Result<PathBuf>`. This is the shared path API for CLI/TUI/GPUI; callers pass
+  `Paths::database_file()` to `Database::open` (which takes `impl AsRef<Path>`), so there is no dependency cycle.
+  `Settings { revision, general, models, providers, theme, keybindings, permissions }` has `validate()` and
+  `to_toml()`; `CredentialRef::{env, store, validate, resolve_with, resolve_env}` with `CredentialResolver` +
+  `EnvCredentialResolver` handles references only — raw secrets cannot be deserialized. `ProjectDefaults` is
+  restricted (`load`, `validate`, `deny_unknown_fields`, no providers/permissions/credential activation).
+  `EffectiveSettings::resolve(user, project, session)` implements session > project > user precedence and exposes
+  `credential()`. `SettingsStore::new(path)`, `load()`, `save(&settings, expected_revision)` and
+  `update(expected_revision, |s| ...)` use validated atomic replacement and return
   `SettingsError::RevisionConflict { expected, actual }` for stale writers; readers never see partial TOML.
   `mc-db` deliberately has no platform/env logic, and settings do not live in SQLite.
 - **History (`mc-task-history`, owner-reported API, local commit `2ce20cd`)** — owns idempotency (`event_key` plus

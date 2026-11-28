@@ -297,19 +297,23 @@ not an exhaustive API dump. Dependency direction and the layering rule are in [a
 
 ### `mc-settings`
 
-- **Status:** owner-reported API **pending final local commit**; not in the verified baseline. Check
-  [Cargo.toml](../Cargo.toml) before treating it as present. Per [PLAN §23.3](../PLAN.md#233-layout).
+- **Status:** owner-reported API at local commit `91a7edb` (`cargo test -p mc-settings` 36/36 green,
+  clippy `-D warnings` clean, `cargo check --workspace --all-targets` green), not merged at baseline and not pushed.
+  Check [Cargo.toml](../Cargo.toml) before treating it as present. Per [PLAN §23.3](../PLAN.md#233-layout).
 - **Purpose:** shared app paths and typed user preferences, independent of SQLite.
-- **Public surface:** `Paths::{platform(), new(data_root, config_root)}` with `data_dir`, `config_dir`,
-  `config_file`, `database_file`, `artifacts_dir`, `blobs_dir`, `projects_dir`, `project_dir(id)`;
-  `Settings` (revision, general, model defaults, provider definitions as credential references, theme, keybindings,
-  permissions); `CredentialRef` (env/keychain references only) + `CredentialResolver`; `ProjectDefaults`
-  (`deny_unknown_fields`, restricted subset); `SessionOverrides` + `EffectiveSettings` (session > project > user);
-  `SettingsStore::{load, save, update}` and `SettingsError::RevisionConflict { expected, actual }`.
+- **Public surface:** `Paths::platform() -> Self`, `Paths::new(data_base, config_base) -> Self` (appends
+  `minimal-code`), `Paths::app_dirs(data_dir, config_dir) -> Self`, `data_dir()/config_dir() -> &Path`, and
+  `config_file()`, `database_file()`, `artifacts_dir()`, `blobs_dir()`, `projects_dir()`, `project_dir(id)` →
+  `PathBuf`, `project_dir_checked(id) -> Result<PathBuf>`. `Settings { revision, general, models, providers, theme,
+  keybindings, permissions }` with `validate()`/`to_toml()`. `CredentialRef::{env, store, validate, resolve_with,
+  resolve_env}` + `CredentialResolver`/`EnvCredentialResolver`. `ProjectDefaults::{load, validate}`
+  (`deny_unknown_fields`). `SessionOverrides` + `EffectiveSettings::resolve(user, project, session)` and
+  `EffectiveSettings::credential()`. `SettingsStore::{new, load, save, update}` and
+  `SettingsError::RevisionConflict { expected, actual }`.
 - **Guarantees:** raw secrets cannot be deserialized into `Settings`; writes use validated atomic replacement with
   expected-revision checks, so readers never observe partial TOML and stale writers get a conflict.
-- **Boundary:** `mc-db` has no platform/env logic and receives `Paths::database_file()` from callers; settings stay in
-  `config.toml`, not in SQLite.
+- **Boundary:** `mc-db` takes `impl AsRef<Path>` and has no platform/env logic; callers pass
+  `Paths::database_file()`, so there is no dependency cycle. Settings stay in `config.toml`, not in SQLite.
 
 ### `mc-task-history`
 
