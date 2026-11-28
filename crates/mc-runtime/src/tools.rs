@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 /// Exact shell commands the user approved up front. Anything else is refused.
 pub struct ApprovedCommands(pub Vec<String>);
 
+#[async_trait]
 impl RunApproval for ApprovedCommands {
     fn approve(&self, command: &str, _cwd: &Path) -> bool {
         self.0.iter().any(|approved| approved == command)
@@ -112,16 +113,22 @@ impl Tool for WorkspaceTool {
 /// `run_commands` are the exact shell commands the `run` tool may execute; the tool is only registered when the
 /// list is not empty. Registration order (and therefore the tool fingerprint) matches the CLI.
 pub fn workspace_registry(root: &Path, run_commands: Vec<String>) -> Result<ToolRegistry, String> {
+    let approval = (!run_commands.is_empty()).then(|| Arc::new(ApprovedCommands(run_commands)) as Arc<dyn RunApproval>);
+    workspace_registry_with(root, approval)
+}
+
+/// Like [`workspace_registry`] with an explicit approval policy for `run`; `None` leaves the tool unregistered.
+pub fn workspace_registry_with(root: &Path, approval: Option<Arc<dyn RunApproval>>) -> Result<ToolRegistry, String> {
     let fs = WorkspaceFs::new(root).map_err(|e| e.to_string())?;
     let mut tools_ctx = ToolContext::new(fs, Store::default());
     tools_ctx.outlines = Some(Box::new(SyntaxOutline::new()));
     let tools_ctx = Arc::new(Mutex::new(tools_ctx));
     let next_call = Arc::new(AtomicU64::new(0));
     let mut tools = ToolRegistry::new();
-    if !run_commands.is_empty() {
+    if let Some(approval) = approval {
         let run = RunTool::new(root)
             .map_err(|e| e.to_string())?
-            .with_approval(Arc::new(ApprovedCommands(run_commands)))
+            .with_approval(approval)
             .with_workspace(tools_ctx.clone());
         tools.register(Arc::new(run)).map_err(|e| e.to_string())?;
     }

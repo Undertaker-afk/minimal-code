@@ -8,10 +8,11 @@ use std::{
 use mc_agent::{Agent, AgentConfig, Budget, NullLedger};
 use mc_llm::Provider;
 use mc_tokens::{ModelRegistry, ModelSpec};
+use mc_tools::RunApproval;
 
 use crate::{
     provider::{ProviderFactory, default_provider_factory},
-    tools::workspace_registry,
+    tools::{workspace_registry, workspace_registry_with},
 };
 
 /// Project instruction files, first match wins (relative to the workspace root).
@@ -36,6 +37,10 @@ pub struct HostConfig {
     pub max_usd: Option<f64>,
     /// Exact shell commands the `run` tool may execute. Empty = the tool is not registered.
     pub run_commands: Vec<String>,
+    /// Session hosts only: register `run` even without an allowlist and ask the user, through
+    /// [`SessionEvent::ApprovalRequested`](crate::SessionEvent::ApprovalRequested), before any command that is not
+    /// in `run_commands` (PLAN.md §22.1.2). Off by default: the CLI keeps its allowlist-only behaviour.
+    pub approve_commands: bool,
     /// How providers are created. Defaults to [`default_provider_factory`].
     pub providers: ProviderFactory,
 }
@@ -49,6 +54,7 @@ impl HostConfig {
             bare: false,
             max_usd: None,
             run_commands: Vec::new(),
+            approve_commands: false,
             providers: default_provider_factory(),
         }
     }
@@ -137,6 +143,12 @@ impl AgentHost {
 
     /// Builds the provider (may read files and the environment) and the tools, then the [`Agent`].
     pub fn build_agent(&self) -> Result<Agent, String> {
+        self.build_agent_with(None)
+    }
+
+    /// Like [`build_agent`](Self::build_agent) with an explicit `run` approval policy that replaces the
+    /// `run_commands` allowlist (the policy is responsible for honouring it).
+    pub fn build_agent_with(&self, approval: Option<Arc<dyn RunApproval>>) -> Result<Agent, String> {
         let provider = (self.providers)(self.spec())?;
         let mut cfg = AgentConfig::from_registry(&self.registry, &self.model, self.instructions.clone())
             .map_err(|e| e.to_string())?;
@@ -144,7 +156,10 @@ impl AgentHost {
             max_usd: self.max_usd,
             ..Budget::default()
         };
-        let tools = workspace_registry(&self.root, self.run_commands.clone())?;
+        let tools = match approval {
+            Some(approval) => workspace_registry_with(&self.root, Some(approval))?,
+            None => workspace_registry(&self.root, self.run_commands.clone())?,
+        };
         Agent::new(provider, tools, cfg, Arc::new(NullLedger)).map_err(|e| e.to_string())
     }
 

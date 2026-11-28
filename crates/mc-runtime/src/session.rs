@@ -25,7 +25,12 @@ use tokio::{
     task::JoinHandle,
 };
 
-use crate::host::{AgentHost, HostConfig};
+use mc_tools::RunApproval;
+
+use crate::{
+    approval::{ApprovalDecision, ApprovalError, ApprovalId, ApprovalOutcome, ApprovalRequest, Approvals},
+    host::{AgentHost, HostConfig},
+};
 
 /// Identifies one prompt; increases by one per accepted prompt, starting at 1.
 pub type RunId = u64;
@@ -58,6 +63,16 @@ pub enum SessionEvent {
     Agent {
         run: RunId,
         event: AgentEvent,
+    },
+    /// A `run` command outside the allowlist is waiting for the user. The tool stays blocked until
+    /// [`Session::respond_approval`] answers it, the run is cancelled or the session closes (PLAN.md §22.1.2).
+    ApprovalRequested(ApprovalRequest),
+    /// The request `id` of `run` is settled: answered, or denied because of a cancel, run end or shutdown. Clear
+    /// its prompt; any later reply for it is rejected.
+    ApprovalResolved {
+        run: RunId,
+        id: ApprovalId,
+        outcome: ApprovalOutcome,
     },
     ModeChanged(Mode),
     ModelChanged {
@@ -152,6 +167,7 @@ struct Shared {
     handle: AgentHandle,
     rt: Handle,
     events: UnboundedSender<SessionEvent>,
+    approvals: Arc<Approvals>,
     state: Mutex<State>,
 }
 
@@ -200,26 +216,53 @@ impl Session {
     /// Opens a workspace: loads instructions, builds the provider and tools and the agent, all on the runtime's
     /// blocking pool, so the caller's thread never blocks. Returns the session and its event stream.
     pub async fn open(config: HostConfig, rt: Handle) -> Result<(Self, SessionEvents), String> {
+        let (events, rx, approvals, policy) = Self::channel(&config);
         let built = rt
             .spawn_blocking(move || {
                 let host = AgentHost::new(config)?;
-                let agent = host.build_agent()?;
+                let agent = host.build_agent_with(policy)?;
                 Ok::<_, String>((host, agent))
             })
             .await
             .map_err(|e| format!("open workspace: {e}"))??;
-        Ok(Self::from_parts(built.0, built.1, rt))
+        Ok(Self::from_parts(built.0, built.1, rt, events, rx, approvals))
     }
 
     /// Blocking variant of [`open`](Self::open) for hosts that open before their UI starts.
     pub fn open_blocking(config: HostConfig, rt: Handle) -> Result<(Self, SessionEvents), String> {
+        let (events, rx, approvals, policy) = Self::channel(&config);
         let host = AgentHost::new(config)?;
-        let agent = host.build_agent()?;
-        Ok(Self::from_parts(host, agent, rt))
+        let agent = host.build_agent_with(policy)?;
+        Ok(Self::from_parts(host, agent, rt, events, rx, approvals))
     }
 
-    fn from_parts(host: AgentHost, agent: Agent, rt: Handle) -> (Self, SessionEvents) {
+    /// The event stream, the approval registry feeding it, and the `run` policy to build the agent with
+    /// (`None` keeps the allowlist-only behaviour).
+    #[allow(clippy::type_complexity)]
+    fn channel(
+        config: &HostConfig,
+    ) -> (
+        UnboundedSender<SessionEvent>,
+        UnboundedReceiver<SessionEvent>,
+        Arc<Approvals>,
+        Option<Arc<dyn RunApproval>>,
+    ) {
         let (events, rx) = mpsc::unbounded_channel();
+        let approvals = Arc::new(Approvals::new(events.clone(), config.run_commands.clone()));
+        let policy = config
+            .approve_commands
+            .then(|| Arc::clone(&approvals) as Arc<dyn RunApproval>);
+        (events, rx, approvals, policy)
+    }
+
+    fn from_parts(
+        host: AgentHost,
+        agent: Agent,
+        rt: Handle,
+        events: UnboundedSender<SessionEvent>,
+        rx: UnboundedReceiver<SessionEvent>,
+        approvals: Arc<Approvals>,
+    ) -> (Self, SessionEvents) {
         let state = State {
             model: agent.config().model.clone(),
             usage: agent.usage(),
@@ -238,6 +281,7 @@ impl Session {
             handle,
             rt,
             events,
+            approvals,
             state: Mutex::new(state),
         });
         (Self { shared }, SessionEvents { rx })
@@ -282,6 +326,7 @@ impl Session {
         s.next_run += 1;
         let run = s.next_run;
         s.running = Some(run);
+        self.shared.approvals.begin_run(run);
         self.shared.send(SessionEvent::RunStarted { run });
         // Spawned while the lock is held: the task cannot finish (it needs the lock) before its handle is stored.
         s.task = Some(
@@ -299,7 +344,20 @@ impl Session {
             return false;
         };
         self.shared.cancel_run(run);
+        self.shared.approvals.cancel_run(run);
         true
+    }
+
+    /// Answers the pending approval `approval` of `run` (from [`SessionEvent::ApprovalRequested`]). The first
+    /// reply wins: a repeat is [`ApprovalError::AlreadyAnswered`]; one that is late, names another run or follows a
+    /// cancel is [`ApprovalError::Stale`]. Rejected replies change nothing. Never blocks.
+    pub fn respond_approval(
+        &self,
+        run: RunId,
+        approval: ApprovalId,
+        decision: ApprovalDecision,
+    ) -> Result<(), ApprovalError> {
+        self.shared.approvals.respond(run, approval, decision)
     }
 
     /// Switches between Build and Plan. Only while idle, like the CLI.
@@ -371,6 +429,7 @@ impl Session {
             s.closed = true;
             (s.running, s.task.take())
         };
+        self.shared.approvals.close();
         if let Some(run) = run {
             self.shared.cancel_run(run);
         }
@@ -389,6 +448,7 @@ impl Drop for Session {
             s.closed = true;
             (s.running, was_closed)
         };
+        self.shared.approvals.close();
         if let Some(run) = run {
             self.shared.cancel_run(run);
         }
@@ -416,6 +476,7 @@ impl Drop for RunGuard {
             s.running = None;
             s.closed = true;
         }
+        self.shared.approvals.close();
         self.shared.send(SessionEvent::Agent {
             run: self.run,
             event: AgentEvent::Error {
@@ -451,6 +512,7 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, text: String, run: RunI
         finished
     };
     let ((), finished) = tokio::join!(execute, forward);
+    shared.approvals.end_run(run);
     {
         let mut s = shared.lock();
         s.turns = agent.turns();

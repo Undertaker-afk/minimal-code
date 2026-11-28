@@ -17,11 +17,19 @@ const MAX_TIMEOUT_MS: u64 = 240_000;
 const DISPLAY_LINES: usize = 200;
 
 /// Explicit policy hook. An approval UI can implement this; the default denies all commands.
+#[async_trait]
 pub trait RunApproval: Send + Sync {
     fn approve(&self, command: &str, cwd: &Path) -> bool;
+
+    /// Per-call form the tool actually awaits; an interactive host overrides it to wait for the user. Must resolve
+    /// (deny) when `call.cancel` fires. Defaults to the synchronous [`approve`](Self::approve).
+    async fn approve_call(&self, command: &str, cwd: &Path, _call: &ToolCtx) -> bool {
+        self.approve(command, cwd)
+    }
 }
 
 struct DenyCommands;
+#[async_trait]
 impl RunApproval for DenyCommands {
     fn approve(&self, _command: &str, _cwd: &Path) -> bool {
         false
@@ -78,7 +86,7 @@ impl Tool for RunTool {
         },"required":["cmd"],"additionalProperties":false})
     }
 
-    async fn execute(&self, args: Value, _ctx: ToolCtx) -> ToolResult {
+    async fn execute(&self, args: Value, ctx: ToolCtx) -> ToolResult {
         let Some(command) = args.get("cmd").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else {
             return ToolResult::error("run needs a non-empty cmd string");
         };
@@ -86,7 +94,7 @@ impl Tool for RunTool {
             .strip_prefix("wait ")
             .and_then(|id| id.trim().parse::<u64>().ok())
             .map(JobId);
-        if job.is_none() && !self.approval.approve(command, &self.root) {
+        if job.is_none() && !self.approval.approve_call(command, &self.root, &ctx).await {
             return ToolResult::error("command needs user approval before it can run");
         }
         let timeout = args
