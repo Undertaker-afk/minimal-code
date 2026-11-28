@@ -82,10 +82,19 @@ impl App {
         // The id keeps each reply's parsed Markdown apart, also between chats.
         let chat_index = self.chats.active_index().unwrap_or_default();
         let millis = self.started.elapsed().as_secs_f32() * 1000.;
-        let messages =
-            chat.messages.iter().enumerate().map(move |(index, message)| {
-                message_row(format!("reply-{chat_index}-{index}").into(), message, millis)
-            });
+        let messages: Vec<Div> = chat
+            .messages
+            .iter()
+            .enumerate()
+            .map(|(index, message)| {
+                let id = format!("reply-{chat_index}-{index}").into();
+                match &message.author {
+                    Author::Tool(call) => self.tool_row(index, call, millis, cx),
+                    Author::Finished(reason) => crate::run_view::outcome_row(id, reason),
+                    _ => message_row(id, message, millis),
+                }
+            })
+            .collect();
         // The last message stays readable above the floating input field.
         let bottom_room = self.composer_height.get() + FLOAT_GAP + space::S6;
 
@@ -220,7 +229,7 @@ fn redraw(window: &mut Window) {
 
 /// The user's messages sit in a box on the right; replies run along the left.
 fn message_row(id: SharedString, message: &Message, millis: f32) -> Div {
-    match message.author {
+    match &message.author {
         Author::User => div().flex().justify_end().child(
             div()
                 .max_w(px(COLUMN_WIDTH * 0.8))
@@ -259,7 +268,8 @@ fn message_row(id: SharedString, message: &Message, millis: f32) -> Div {
             .gap(px(space::S3))
             .text_size(px(text::SM))
             .text_color(color::TEXT_MUTED)
-            .child(activity::indicator(kind, space::S4, millis))
+            .child(activity::indicator(*kind, space::S4, millis))
             .child(message.text.clone()),
+        Author::Tool(_) | Author::Finished(_) => unreachable!("run entries render in run_view"),
     }
 }

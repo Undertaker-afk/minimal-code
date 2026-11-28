@@ -20,12 +20,21 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 | `sidebar_size.rs` | Breite und Ausblenden der Seitenleiste |
 | `settings.rs` | Provider-URL, maskierter API-Schlüssel und Modellname; Entwurf mit Speichern/Abbrechen, nur im Arbeitsspeicher |
 | `chat_view.rs` | Startseite und Chatansicht |
-| `composer.rs` | Eingabefeld |
+| `composer.rs` | Eingabefeld; Senden wird während eines aktiven Mock-Laufs zu Stopp |
 | `attachments.rs` | Dateien anhängen (nur die Pfade, noch kein Versand) |
 | `chat.rs` | Chats und Nachrichten (nur im Speicher) |
+| `run.rs` | Lokale Werkzeugaufrufe und Abschlussgründe nach den Backend-Begriffen; begrenzte Ausgabe, keine Backend-Abhängigkeit |
+| `run_view.rs` | Aufklappbare Werkzeugzeilen, scrollbare Argumente/Ausgabe in JetBrains Mono, Exit-Code und Laufabschluss; Fortsetzen noch deaktiviert |
 | `activity.rs` | Kleine Punkt-Animationen: Denken, Subagent, Bearbeiten, Suchen |
 | `dot_matrix.rs` | Animierter Hintergrund der Startseite, Logo, Milchglas |
 | `mock.rs` | Beispiel-Chats, nur mit `--mock` |
+
+Mit `--mock` öffnet „Parser crash“ einen aktiven Lauf mit Werkzeugaufrufen;
+Stopp beendet ihn nur lokal. Der Build-Chat zeigt einen fehlgeschlagenen Befehl
+mit Exit-Code und einen gestoppten Lauf, der Rezept-Chat einen fertigen Lauf.
+Ohne `--mock` erzeugt Senden weiterhin nur die eigene Nachricht.
+Werkzeugdetails sind zunächst zugeklappt (Fehler dürfen offen sein); lange
+Ausgaben werden für die Anzeige begrenzt und als „truncated“ markiert.
 
 ## Designregeln
 

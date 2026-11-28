@@ -1,6 +1,7 @@
 //! The chats of this session. They live in memory only.
 
 use crate::activity::Activity;
+use crate::run::{FinishReason, ToolCall, ToolState};
 use std::path::PathBuf;
 
 #[derive(Debug, Default, PartialEq)]
@@ -28,6 +29,8 @@ pub enum Author {
     Assistant,
     /// A line that shows what the agent is doing right now.
     Activity(Activity),
+    Tool(ToolCall),
+    Finished(FinishReason),
 }
 
 pub struct Message {
@@ -38,6 +41,22 @@ pub struct Message {
 }
 
 impl Message {
+    pub fn tool(call: ToolCall) -> Self {
+        Self {
+            author: Author::Tool(call),
+            text: String::new(),
+            files: Vec::new(),
+        }
+    }
+
+    pub fn finished(reason: FinishReason) -> Self {
+        Self {
+            author: Author::Finished(reason),
+            text: String::new(),
+            files: Vec::new(),
+        }
+    }
+
     /// Only mock chats have these so far.
     pub fn activity(kind: Activity, text: &str) -> Self {
         Self {
@@ -71,6 +90,8 @@ pub struct Chat {
     pub title: String,
     /// Oldest first.
     pub messages: Vec<Message>,
+    /// First message of the active run. Only mock data starts runs for now.
+    pub active_run: Option<usize>,
 }
 
 impl Chat {
@@ -81,7 +102,38 @@ impl Chat {
             draft: Draft::default(),
             project_folder: None,
             messages,
+            active_run: None,
         }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.active_run.is_some()
+    }
+
+    /// Local mock cancellation, matching the backend's synthetic interrupted results.
+    pub fn stop(&mut self) -> bool {
+        let Some(start) = self.active_run.take() else {
+            return false;
+        };
+        for message in &mut self.messages[start..] {
+            if let Author::Tool(call) = &mut message.author
+                && call.state == ToolState::Running
+            {
+                call.state = ToolState::Failed;
+                if !call.output.is_empty() {
+                    call.output.push('\n');
+                }
+                call.output.push_str("Interrupted by user.");
+            }
+        }
+        let mut index = 0;
+        self.messages.retain(|message| {
+            let keep = index < start || !matches!(message.author, Author::Activity(_));
+            index += 1;
+            keep
+        });
+        self.messages.push(Message::finished(FinishReason::Interrupted));
+        true
     }
 }
 
@@ -117,6 +169,10 @@ impl Chats {
 
     pub fn active(&self) -> Option<&Chat> {
         self.active.and_then(|index| self.list.get(index))
+    }
+
+    pub fn active_mut(&mut self) -> Option<&mut Chat> {
+        self.active.and_then(|index| self.list.get_mut(index))
     }
 
     pub fn draft(&self) -> &Draft {
@@ -201,6 +257,50 @@ mod tests {
         assert!(!chats.send(" \n ", Vec::new()));
         assert!(chats.list().is_empty());
         assert!(chats.active().is_none());
+    }
+
+    #[test]
+    fn stop_only_finishes_the_open_mock_run_and_preserves_its_draft() {
+        use super::{Author, Message};
+        use crate::{
+            activity::Activity,
+            run::{FinishReason, ToolCall, ToolState},
+        };
+
+        let mut chats = Chats::default();
+        chats.send("normal message", Vec::new());
+        assert!(!chats.active().unwrap().is_running());
+        assert!(!chats.active_mut().unwrap().stop());
+
+        let chat = chats.active_mut().unwrap();
+        chat.active_run = Some(chat.messages.len());
+        chat.draft.text = "keep this draft".into();
+        chat.messages.push(Message::activity(Activity::Thinking, "Thinking …"));
+        chat.messages.push(Message::tool(ToolCall {
+            id: "call".into(),
+            name: "run".into(),
+            summary: "cargo test".into(),
+            arguments: "{\"cmd\":\"cargo test\"}".into(),
+            output: "running tests".into(),
+            exit_code: None,
+            state: ToolState::Running,
+            expanded: false,
+        }));
+        assert!(chat.stop());
+        assert!(!chat.stop());
+        assert!(!chat.is_running());
+        assert_eq!(chat.draft.text, "keep this draft");
+        assert_eq!(chat.messages.len(), 3);
+        let Author::Tool(call) = &chat.messages[1].author else {
+            panic!("missing tool result")
+        };
+        assert_eq!(call.state, ToolState::Failed);
+        assert_eq!(call.exit_code, None);
+        assert_eq!(call.output, "running tests\nInterrupted by user.");
+        assert!(matches!(
+            chat.messages[2].author,
+            Author::Finished(FinishReason::Interrupted)
+        ));
     }
 
     #[test]

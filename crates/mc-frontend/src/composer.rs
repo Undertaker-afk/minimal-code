@@ -22,6 +22,7 @@ impl App {
         let is_empty = self.prompt.read(cx).value().trim().is_empty() && self.chats.draft().attachments.is_empty();
         let is_focused = self.prompt.focus_handle(cx).is_focused(window);
         let on_start_page = self.chats.active().is_none();
+        let running = self.chats.active().is_some_and(|chat| chat.is_running());
 
         // Over the moving dots the pane is frosted glass. Over text it is
         // solid, so the text scrolling behind it does not distract.
@@ -70,10 +71,16 @@ impl App {
             .primary()
             .rounded(px(radius::FULL))
             .size(px(control::ROUND_SMALL))
-            .icon(IconName::ArrowUp)
-            .tooltip("Send (Enter)")
-            .disabled(is_empty)
-            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)));
+            .icon(if running { IconName::Square } else { IconName::ArrowUp })
+            .tooltip(if running { "Stop run" } else { "Send (Enter)" })
+            .disabled(!running && is_empty)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if running {
+                    this.stop_run(cx);
+                } else {
+                    this.send(window, cx);
+                }
+            }));
 
         // Positioned, so it is drawn above the frosted backdrop.
         let controls = div().relative().flex().gap(px(space::S2));

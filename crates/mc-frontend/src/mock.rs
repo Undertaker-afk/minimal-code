@@ -2,6 +2,7 @@
 
 use crate::activity::Activity;
 use crate::chat::{Chat, Chats, Message};
+use crate::run::{FinishReason, ToolCall, ToolState};
 
 /// The newest chat comes last; it is open when the app starts.
 pub fn chats() -> Chats {
@@ -17,6 +18,7 @@ pub fn chats() -> Chats {
                      3. Scale servings\n\n\
                      The shopping list can come later.",
                 ),
+                Message::finished(FinishReason::Done),
             ],
         ),
         chat(
@@ -64,6 +66,17 @@ pub fn chats() -> Chats {
                      same.",
                 ),
                 Message::user("Got it, I will try it."),
+                Message::tool(ToolCall {
+                    id: "build-test".into(),
+                    name: "run".into(),
+                    summary: "cargo test --test parser".into(),
+                    arguments: "{\"cmd\":\"cargo test --test parser\",\"timeout_ms\":15000}".into(),
+                    output: "exit 101 · 0.2s\nerror: no test target named `parser` in default-run packages\nhelp: available test targets: commands".into(),
+                    exit_code: Some(101),
+                    state: ToolState::Failed,
+                    expanded: true,
+                }),
+                Message::finished(FinishReason::Interrupted),
             ],
         ),
         chat(
@@ -173,10 +186,40 @@ pub fn chats() -> Chats {
                 ),
                 Message::user("Thanks!"),
                 Message::user("Please add that straight to my files."),
+                Message::tool(ToolCall {
+                    id: "parser-read".into(),
+                    name: "read".into(),
+                    summary: "src/parser.rs".into(),
+                    arguments: "{\"path\":\"src/parser.rs\"}".into(),
+                    output: "[src/parser.rs#7C1E]\n1:fn first_word(line: &str) -> &str {\n2:    line.split_whitespace().next().unwrap()\n3:}".into(),
+                    exit_code: None,
+                    state: ToolState::Succeeded,
+                    expanded: false,
+                }),
+                Message::tool(ToolCall {
+                    id: "parser-test".into(),
+                    name: "run".into(),
+                    summary: "cargo test".into(),
+                    arguments: "{\"cmd\":\"cargo test\"}".into(),
+                    output: "exit 0 · 0.4s\nrunning 2 tests\ntest tests::parses_help ... ok\ntest tests::parses_open ... ok\ntest result: ok. 2 passed; 0 failed".into(),
+                    exit_code: Some(0),
+                    state: ToolState::Succeeded,
+                    expanded: false,
+                }),
                 Message::activity(Activity::Thinking, "Thinking …"),
                 Message::activity(Activity::Subagent, "Subagent is checking the tests …"),
                 Message::activity(Activity::Editing, "Editing src/parser.rs …"),
                 Message::activity(Activity::Searching, "Searching the web …"),
+                Message::tool(ToolCall {
+                    id: "parser-edit".into(),
+                    name: "edit".into(),
+                    summary: "src/parser.rs".into(),
+                    arguments: "{\"input\":\"[src/parser.rs#7C1E]\\nPUT 1.=3:\\n+fn first_word(line: &str) -> Option<&str> {\\n+    line.split_whitespace().next()\\n+}\"}".into(),
+                    output: String::new(),
+                    exit_code: None,
+                    state: ToolState::Running,
+                    expanded: false,
+                }),
             ],
         ),
     ])
@@ -185,5 +228,12 @@ pub fn chats() -> Chats {
 fn chat(title: &str, messages: Vec<Message>) -> Chat {
     let mut chat = Chat::titled(title, messages);
     chat.project_folder = Some(r"D:\Projects\parser".into());
+    if title == "Parser crash" {
+        chat.active_run = chat
+            .messages
+            .iter()
+            .rposition(|message| matches!(message.author, crate::chat::Author::User))
+            .map(|index| index + 1);
+    }
     chat
 }

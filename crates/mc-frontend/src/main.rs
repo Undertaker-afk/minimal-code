@@ -8,6 +8,8 @@ mod chat_view;
 mod composer;
 mod dot_matrix;
 mod mock;
+mod run;
+mod run_view;
 mod settings;
 mod sidebar;
 mod sidebar_size;
@@ -17,7 +19,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use chat::{Author, Chats};
+use chat::Chats;
 use gpui_kit::component::{
     ActiveTheme, IconName, TitleBar, WindowExt,
     button::{Button, ButtonVariants},
@@ -108,6 +110,10 @@ impl App {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Steering is not connected yet. Keep the draft while mock work runs.
+        if self.chats.active().is_some_and(|chat| chat.is_running()) {
+            return;
+        }
         let text = self.prompt.read(cx).value();
         let files = self
             .chats
@@ -127,6 +133,14 @@ impl App {
         let text = self.prompt.read(cx).value().to_string();
         let target = self.chats.active_index();
         self.chats.draft_mut(target).text = text;
+    }
+
+    fn stop_run(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chats.active_mut()
+            && chat.stop()
+        {
+            cx.notify();
+        }
     }
 
     fn restore_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -232,11 +246,7 @@ impl App {
     /// Asks for the next animation frame, but only while the open chat shows an
     /// activity and the window is active.
     fn animate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let has_activity = self.chats.active().is_some_and(|chat| {
-            chat.messages
-                .iter()
-                .any(|message| matches!(message.author, Author::Activity(_)))
-        });
+        let has_activity = self.chats.active().is_some_and(|chat| chat.is_running());
         if has_activity && window.is_window_active() && self.next_frame.is_none() {
             self.next_frame = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(33)).await;

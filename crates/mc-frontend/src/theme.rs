@@ -88,6 +88,9 @@ const CODE_FONT_DATA: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono.ttf"
 /// How see-through the input field is over the start page's dots.
 pub const FROST_OPACITY: f32 = 0.80;
 
+/// Tool arguments and output scroll within this height in the transcript.
+pub const TOOL_OUTPUT_HEIGHT: f32 = 240.;
+
 /// The shadow of floating panes: one wide and soft, one close and darker.
 pub fn float_shadow() -> Vec<BoxShadow> {
     vec![shadow(18., 48., 0.65), shadow(4., 14., 0.45)]
