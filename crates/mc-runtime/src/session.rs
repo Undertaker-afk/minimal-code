@@ -9,20 +9,39 @@
 //! facade forwards the agent's events verbatim. Reasoning stays private: the agent only ever emits the
 //! [`AgentEvent::Thinking`] marker and (provider-supplied) summaries, never raw reasoning or opaque blocks, and the
 //! front-end decides whether to show summaries.
+//!
+//! # Conversation controls (PLAN.md §21.5, §22.1.2 item 6)
+//!
+//! * **Run state.** Every run moves through [`RunState`]; each change is a [`SessionEvent::RunState`]. A session
+//!   without an active run is idle. Calls that would make an illegal transition return a typed [`SessionError`].
+//! * **Steer** ([`Session::steer`]): guidance for the running turn, delivered at the next safe boundary (right after
+//!   the current tool results, or as a follow-up message if the model was about to stop). Steering works while a
+//!   tool awaits approval; it is refused once a cancel was requested.
+//! * **Queue** ([`Session::queue`]): follow-up prompts that start, in order, when the current run finishes. They can
+//!   be listed, reordered and removed. Cancelling a run, or a run that fails, *holds* the queue: nothing starts until
+//!   [`Session::release_queue`]. A resumed session starts held, too.
+//! * **Resume** ([`Session::resume`]): rebuilds a session from a [`SessionSnapshot`] with the same session, run and
+//!   turn IDs. With a [`SessionSnapshotStore`] attached, the session saves a snapshot at every run start and end and
+//!   after queue, mode and model changes, from a background task.
 
 use std::{
+    collections::VecDeque,
     fmt,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     task::{Context, Poll},
     time::Duration,
 };
 
-use mc_agent::{Agent, AgentEvent, AgentHandle};
+use mc_agent::{Agent, AgentEvent, AgentHandle, FinishReason, RestoredTotals, Transcript};
 use mc_changes::UncommittedChange;
 use mc_tokens::Usage;
 use tokio::{
     runtime::Handle,
-    sync::mpsc::{self, UnboundedReceiver, UnboundedSender, error::TryRecvError},
+    sync::{
+        mpsc::{self, UnboundedReceiver, UnboundedSender, error::TryRecvError},
+        oneshot,
+    },
     task::JoinHandle,
 };
 
@@ -31,10 +50,17 @@ use mc_tools::RunApproval;
 use crate::{
     approval::{ApprovalDecision, ApprovalError, ApprovalId, ApprovalOutcome, ApprovalRequest, Approvals},
     host::{AgentHost, HostConfig},
+    snapshot::{
+        QueueId, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION, SessionId, SessionSnapshot,
+        SessionSnapshotStore, TranscriptRecord, new_session_id,
+    },
 };
 
-/// Identifies one prompt; increases by one per accepted prompt, starting at 1.
+/// Identifies one prompt; increases by one per accepted prompt, starting at 1. Stable across resume.
 pub type RunId = u64;
+
+/// Detail recorded on a run that was still active when its session's process stopped.
+pub const INTERRUPTED_BY_RESTART: &str = "interrupted: the session closed before the run finished";
 
 /// What the agent may do. Mirrors the CLI's `/plan` and `/build`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -56,12 +82,17 @@ impl Mode {
 /// One item of the live stream.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionEvent {
-    /// A prompt was accepted and its run is starting.
+    /// A prompt was accepted and its run is starting. Followed by `RunState { state: Running }`.
     RunStarted {
         run: RunId,
     },
+    /// Run `run` entered `state`. A terminal state directly precedes the run's [`AgentEvent::Finished`].
+    RunState {
+        run: RunId,
+        state: RunState,
+    },
     /// An event of run `run`. The last one of a run is [`AgentEvent::Finished`]; by the time you see it the session
-    /// is idle again, so the next [`Session::prompt`] will be accepted.
+    /// is idle again, unless a queued follow-up starts next (announced by [`SessionEvent::QueuedPromptStarted`]).
     Agent {
         run: RunId,
         event: AgentEvent,
@@ -76,6 +107,32 @@ pub enum SessionEvent {
         id: ApprovalId,
         outcome: ApprovalOutcome,
     },
+    /// The follow-up queue changed: the full list, in start order, and whether it is held.
+    QueueChanged {
+        items: Vec<QueuedPrompt>,
+        held: bool,
+    },
+    /// Queued prompt `id` left the queue and starts as run `run` (its `RunStarted` follows).
+    QueuedPromptStarted {
+        id: QueueId,
+        run: RunId,
+    },
+    /// A steer accepted for `run` could not be delivered because the run ended first. Restore it to the composer.
+    SteerUndelivered {
+        run: RunId,
+        text: String,
+    },
+    /// The session was rebuilt from a snapshot. The next run is `last_run + 1`, the next turn `turns + 1`.
+    Resumed {
+        session_id: SessionId,
+        last_run: RunId,
+        turns: u32,
+    },
+    /// The snapshot store rejected snapshot `revision`. The session keeps working; a later save may succeed.
+    SnapshotFailed {
+        revision: u64,
+        message: String,
+    },
     ModeChanged(Mode),
     ModelChanged {
         model: String,
@@ -85,15 +142,28 @@ pub enum SessionEvent {
     Closed,
 }
 
-/// Why a facade call was refused.
+/// Why a facade call was refused. Refused calls change nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionError {
-    /// A prompt is in flight; wait for [`AgentEvent::Finished`] or [`Session::cancel`] it.
+    /// A prompt is in flight; wait for [`AgentEvent::Finished`], [`Session::cancel`] it or [`Session::queue`] a
+    /// follow-up.
     Busy,
     /// The session was shut down.
     Closed,
     /// Unknown model, missing credentials, budget without price, ...
     Model(String),
+    /// Steer or cancel while no run is active.
+    NotRunning,
+    /// Steer after a cancel was requested for the active run.
+    Cancelling,
+    /// An empty or whitespace-only steer or queued prompt.
+    EmptyInput,
+    /// No queued prompt has this ID (it may have started or been removed).
+    QueueItemNotFound(QueueId),
+    /// A queue position past the end.
+    QueueIndexOutOfRange { index: usize, len: usize },
+    /// The active run cannot move from `from` to `to` (e.g. a second cancel).
+    InvalidTransition { from: RunState, to: RunState },
 }
 
 impl fmt::Display for SessionError {
@@ -102,6 +172,14 @@ impl fmt::Display for SessionError {
             Self::Busy => f.write_str("a prompt is already running; wait for it to finish or cancel it"),
             Self::Closed => f.write_str("the session is closed"),
             Self::Model(message) => f.write_str(message),
+            Self::NotRunning => f.write_str("no run is active"),
+            Self::Cancelling => f.write_str("the run is being cancelled"),
+            Self::EmptyInput => f.write_str("the message is empty"),
+            Self::QueueItemNotFound(id) => write!(f, "queued prompt {id} is not in the queue"),
+            Self::QueueIndexOutOfRange { index, len } => {
+                write!(f, "queue position {index} is out of range (the queue has {len} items)")
+            }
+            Self::InvalidTransition { from, to } => write!(f, "a {from} run cannot become {to}"),
         }
     }
 }
@@ -111,15 +189,30 @@ impl std::error::Error for SessionError {}
 /// Point-in-time view for status bars. Totals are refreshed when a run ends.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionInfo {
+    pub session_id: SessionId,
     pub model: String,
     pub mode: Mode,
     /// The prompt currently in flight, if any.
     pub running: Option<RunId>,
+    /// State of the run in flight; `None` while idle.
+    pub run_state: Option<RunState>,
     /// Requests issued in this session.
     pub turns: u32,
     pub usage: Usage,
     pub usd: f64,
+    /// Queued follow-ups.
+    pub queued: usize,
+    pub queue_held: bool,
     pub closed: bool,
+}
+
+/// How [`Session::open_with`] identifies and persists the session.
+#[derive(Clone, Default)]
+pub struct SessionOptions {
+    /// Stable session ID (for example the host's chat ID). Generated when `None`.
+    pub id: Option<SessionId>,
+    /// Where snapshots go. Without one, [`Session::snapshot`] still works on demand.
+    pub store: Option<Arc<dyn SessionSnapshotStore>>,
 }
 
 /// Receiving end of the live stream. Poll it from a UI tick with [`try_recv`](Self::try_recv) /
@@ -150,26 +243,128 @@ impl SessionEvents {
     }
 }
 
+/// The state of the active run, shared with the approval registry so a pending approval shows up as
+/// [`RunState::AwaitingApproval`]. Lock order: session state → approvals → tracker; the tracker never calls out
+/// except to send events, which it does under its lock so state events cannot be reordered.
+pub(crate) struct RunTracker {
+    events: UnboundedSender<SessionEvent>,
+    active: Mutex<Option<(RunId, RunState)>>,
+}
+
+impl RunTracker {
+    fn new(events: UnboundedSender<SessionEvent>) -> Self {
+        Self {
+            events,
+            active: Mutex::new(None),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<(RunId, RunState)>> {
+        self.active.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set(&self, active: &mut Option<(RunId, RunState)>, run: RunId, state: RunState) {
+        *active = Some((run, state));
+        let _ = self.events.send(SessionEvent::RunState { run, state });
+    }
+
+    fn current(&self) -> Option<(RunId, RunState)> {
+        *self.lock()
+    }
+
+    fn start(&self, run: RunId) {
+        let mut active = self.lock();
+        self.set(&mut active, run, RunState::Running);
+    }
+
+    /// Moves the active run `run` to `to` if that is legal.
+    fn transition(&self, run: RunId, to: RunState) -> Result<(), SessionError> {
+        let mut active = self.lock();
+        match *active {
+            Some((current, from)) if current == run => {
+                if !from.can_become(to) {
+                    return Err(SessionError::InvalidTransition { from, to });
+                }
+                self.set(&mut active, run, to);
+                Ok(())
+            }
+            _ => Err(SessionError::NotRunning),
+        }
+    }
+
+    /// The approval registry reports how many requests of `run` are pending.
+    pub(crate) fn approvals_pending(&self, run: RunId, pending: usize) {
+        let mut active = self.lock();
+        let next = match *active {
+            Some((current, RunState::Running)) if current == run && pending > 0 => RunState::AwaitingApproval,
+            Some((current, RunState::AwaitingApproval)) if current == run && pending == 0 => RunState::Running,
+            _ => return,
+        };
+        self.set(&mut active, run, next);
+    }
+
+    /// Ends run `run` in the terminal state `to`; the session is idle afterwards.
+    fn finish(&self, run: RunId, to: RunState) {
+        let mut active = self.lock();
+        if matches!(*active, Some((current, _)) if current == run) {
+            let _ = self.events.send(SessionEvent::RunState { run, state: to });
+            *active = None;
+        }
+    }
+}
+
+/// What a run starts from. Private seam: other input kinds add a variant and a match arm in [`run_task`].
+enum RunInput {
+    Text(String),
+}
+
+impl RunInput {
+    /// The text recorded as the run's prompt.
+    fn label(&self) -> &str {
+        match self {
+            Self::Text(text) => text,
+        }
+    }
+}
+
+enum SaveMsg {
+    Save(Box<SessionSnapshot>),
+    Flush(oneshot::Sender<()>),
+}
+
 struct State {
     /// `Some` while idle; moved into the run task while a prompt is in flight.
     agent: Option<Agent>,
     running: Option<RunId>,
     task: Option<JoinHandle<()>>,
+    /// Highest run ID issued.
     next_run: RunId,
+    /// A cancel was requested for this run; it holds the queue when the run ends.
+    cancel_requested: Option<RunId>,
     mode: Mode,
     model: String,
     turns: u32,
     usage: Usage,
     usd: f64,
     closed: bool,
+    queue: VecDeque<QueuedPrompt>,
+    queue_held: bool,
+    next_queue_id: QueueId,
+    runs: Vec<RunRecord>,
+    /// Committed transcript (up to the last finished run).
+    transcript: Vec<TranscriptRecord>,
+    revision: u64,
+    saver: Option<UnboundedSender<SaveMsg>>,
 }
 
 struct Shared {
+    id: SessionId,
     host: Arc<AgentHost>,
     handle: AgentHandle,
     rt: Handle,
     events: UnboundedSender<SessionEvent>,
     approvals: Arc<Approvals>,
+    tracker: Arc<RunTracker>,
     state: Mutex<State>,
 }
 
@@ -181,6 +376,13 @@ impl Shared {
     fn send(&self, event: SessionEvent) {
         // A dropped receiver just means nobody is watching.
         let _ = self.events.send(event);
+    }
+
+    fn queue_changed(&self, s: &State) {
+        self.send(SessionEvent::QueueChanged {
+            items: s.queue.iter().cloned().collect(),
+            held: s.queue_held,
+        });
     }
 
     /// Cancels run `run`. The agent only honours a cancel once its loop has begun, so a cancel that races the
@@ -204,12 +406,214 @@ impl Shared {
             }
         });
     }
+
+    /// Hands `text` to run `run`'s agent. The agent accepts steers only once its loop has begun, so a steer that
+    /// races the start of the run is retried; one that outlives the run is reported as undelivered. Checked under
+    /// the session lock, so it can never reach a later run.
+    fn deliver_steer(self: &Arc<Self>, run: RunId, text: String) {
+        let shared = Arc::clone(self);
+        self.rt.spawn(async move {
+            loop {
+                {
+                    let s = shared.lock();
+                    if s.running != Some(run) {
+                        drop(s);
+                        shared.send(SessionEvent::SteerUndelivered { run, text });
+                        return;
+                    }
+                    if shared.handle.steer(text.clone()) {
+                        return;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        });
+    }
+
+    /// Starts a run. Must be called with the state lock held: the task cannot finish (it needs the lock) before
+    /// its handle is stored.
+    fn start_locked(
+        self: &Arc<Self>,
+        s: &mut State,
+        input: RunInput,
+        queued: Option<QueueId>,
+    ) -> Result<RunId, SessionError> {
+        if s.closed {
+            return Err(SessionError::Closed);
+        }
+        if s.running.is_some() {
+            return Err(SessionError::Busy);
+        }
+        let agent = s.agent.take().ok_or(SessionError::Busy)?;
+        s.next_run += 1;
+        let run = s.next_run;
+        s.running = Some(run);
+        s.runs.push(RunRecord {
+            run,
+            prompt: input.label().to_owned(),
+            state: RunState::Running,
+            detail: None,
+        });
+        self.approvals.begin_run(run);
+        if let Some(id) = queued {
+            self.send(SessionEvent::QueuedPromptStarted { id, run });
+        }
+        self.send(SessionEvent::RunStarted { run });
+        self.tracker.start(run);
+        s.task = Some(self.rt.spawn(run_task(Arc::clone(self), agent, input, run)));
+        self.save_locked(s);
+        Ok(run)
+    }
+
+    /// Starts the first queued prompt if the session is idle and the queue is not held.
+    fn start_next_locked(self: &Arc<Self>, s: &mut State) -> Option<RunId> {
+        if s.queue_held || s.running.is_some() || s.closed {
+            return None;
+        }
+        let item = s.queue.pop_front()?;
+        self.queue_changed(s);
+        match self.start_locked(s, RunInput::Text(item.text.clone()), Some(item.id)) {
+            Ok(run) => Some(run),
+            Err(_) => {
+                s.queue.push_front(item);
+                self.queue_changed(s);
+                None
+            }
+        }
+    }
+
+    fn snapshot_locked(&self, s: &State) -> SessionSnapshot {
+        let mut runs = s.runs.clone();
+        if let Some((run, state)) = self.tracker.current()
+            && let Some(record) = runs.last_mut().filter(|r| r.run == run)
+        {
+            record.state = state;
+        }
+        SessionSnapshot {
+            version: SNAPSHOT_VERSION,
+            session_id: self.id.clone(),
+            revision: s.revision,
+            workspace: self.host.root().to_path_buf(),
+            model: s.model.clone(),
+            mode: s.mode,
+            turns: s.turns,
+            usage: s.usage,
+            usd: s.usd,
+            last_run: s.next_run,
+            runs,
+            transcript: s.transcript.clone(),
+            queue: s.queue.iter().cloned().collect(),
+            queue_held: s.queue_held,
+            next_queue_id: s.next_queue_id,
+        }
+    }
+
+    /// Queues a snapshot for the store (if any) under a new revision.
+    fn save_locked(&self, s: &mut State) {
+        if s.saver.is_none() {
+            return;
+        }
+        s.revision += 1;
+        let snapshot = Box::new(self.snapshot_locked(s));
+        if let Some(saver) = &s.saver {
+            let _ = saver.send(SaveMsg::Save(snapshot));
+        }
+    }
 }
 
-/// A live agent session on one workspace: one prompt in flight, cancel, mode and model controls.
+/// Writes snapshots in order on the blocking pool, coalescing bursts to the newest one.
+fn spawn_saver(
+    rt: &Handle,
+    store: Arc<dyn SessionSnapshotStore>,
+    events: UnboundedSender<SessionEvent>,
+) -> UnboundedSender<SaveMsg> {
+    let (tx, mut rx) = mpsc::unbounded_channel::<SaveMsg>();
+    let write = move |snapshot: Option<Box<SessionSnapshot>>| {
+        let store = Arc::clone(&store);
+        let events = events.clone();
+        async move {
+            let Some(snapshot) = snapshot else { return };
+            let revision = snapshot.revision;
+            let message = match tokio::task::spawn_blocking(move || store.save_snapshot(&snapshot)).await {
+                Ok(Ok(())) => return,
+                Ok(Err(e)) => e.to_string(),
+                Err(e) => format!("snapshot store panicked: {e}"),
+            };
+            let _ = events.send(SessionEvent::SnapshotFailed { revision, message });
+        }
+    };
+    rt.spawn(async move {
+        while let Some(first) = rx.recv().await {
+            let mut batch = vec![first];
+            while let Ok(more) = rx.try_recv() {
+                batch.push(more);
+            }
+            let mut latest = None;
+            for msg in batch {
+                match msg {
+                    SaveMsg::Save(snapshot) => latest = Some(snapshot),
+                    SaveMsg::Flush(ack) => {
+                        write(latest.take()).await;
+                        let _ = ack.send(());
+                    }
+                }
+            }
+            write(latest).await;
+        }
+    });
+    tx
+}
+
+/// Session state carried into [`Session::from_parts`]: fresh for `open`, restored for `resume`.
+struct Init {
+    id: SessionId,
+    store: Option<Arc<dyn SessionSnapshotStore>>,
+    mode: Mode,
+    next_run: RunId,
+    runs: Vec<RunRecord>,
+    transcript: Vec<TranscriptRecord>,
+    queue: VecDeque<QueuedPrompt>,
+    queue_held: bool,
+    next_queue_id: QueueId,
+    revision: u64,
+}
+
+impl Init {
+    fn fresh(options: SessionOptions) -> Result<Self, String> {
+        let id = options.id.unwrap_or_else(new_session_id);
+        if id.trim().is_empty() {
+            return Err("the session id is empty".into());
+        }
+        Ok(Self {
+            id,
+            store: options.store,
+            mode: Mode::Build,
+            next_run: 0,
+            runs: Vec::new(),
+            transcript: Vec::new(),
+            queue: VecDeque::new(),
+            queue_held: false,
+            next_queue_id: 0,
+            revision: 0,
+        })
+    }
+}
+
+/// The parts every constructor needs before the agent is built.
+struct Channel {
+    events: UnboundedSender<SessionEvent>,
+    rx: UnboundedReceiver<SessionEvent>,
+    approvals: Arc<Approvals>,
+    tracker: Arc<RunTracker>,
+    /// The `run` policy to build the agent with (`None` keeps the allowlist-only behaviour).
+    policy: Option<Arc<dyn RunApproval>>,
+}
+
+/// A live agent session on one workspace: one prompt in flight, steer, queue, cancel, mode and model controls,
+/// snapshots and resume.
 ///
 /// Dropping the session cancels any run and closes it; prefer [`Session::shutdown`] to also wait for the run to
-/// unwind.
+/// unwind and for pending snapshots to be written.
 pub struct Session {
     shared: Arc<Shared>,
 }
@@ -218,8 +622,20 @@ impl Session {
     /// Opens a workspace: loads instructions, builds the provider and tools and the agent, all on the runtime's
     /// blocking pool, so the caller's thread never blocks. Returns the session and its event stream.
     pub async fn open(config: HostConfig, rt: Handle) -> Result<(Self, SessionEvents), String> {
-        let (events, rx, approvals, policy) = Self::channel(&config);
-        let built = rt
+        Self::open_with(config, rt, SessionOptions::default()).await
+    }
+
+    /// Like [`open`](Self::open) with an explicit session ID and/or snapshot store. With a store, the empty
+    /// session is saved right away.
+    pub async fn open_with(
+        config: HostConfig,
+        rt: Handle,
+        options: SessionOptions,
+    ) -> Result<(Self, SessionEvents), String> {
+        let init = Init::fresh(options)?;
+        let channel = Self::channel(&config);
+        let policy = channel.policy.clone();
+        let (host, agent) = rt
             .spawn_blocking(move || {
                 let host = AgentHost::new(config)?;
                 let agent = host.build_agent_with(policy)?;
@@ -227,44 +643,168 @@ impl Session {
             })
             .await
             .map_err(|e| format!("open workspace: {e}"))??;
-        Ok(Self::from_parts(built.0, built.1, rt, events, rx, approvals))
+        Ok(Self::from_parts(host, agent, rt, channel, init))
     }
 
     /// Blocking variant of [`open`](Self::open) for hosts that open before their UI starts.
     pub fn open_blocking(config: HostConfig, rt: Handle) -> Result<(Self, SessionEvents), String> {
-        let (events, rx, approvals, policy) = Self::channel(&config);
+        let init = Init::fresh(SessionOptions::default())?;
+        let channel = Self::channel(&config);
         let host = AgentHost::new(config)?;
-        let agent = host.build_agent_with(policy)?;
-        Ok(Self::from_parts(host, agent, rt, events, rx, approvals))
+        let agent = host.build_agent_with(channel.policy.clone())?;
+        Ok(Self::from_parts(host, agent, rt, channel, init))
     }
 
-    /// The event stream, the approval registry feeding it, and the `run` policy to build the agent with
-    /// (`None` keeps the allowlist-only behaviour).
-    #[allow(clippy::type_complexity)]
-    fn channel(
-        config: &HostConfig,
-    ) -> (
-        UnboundedSender<SessionEvent>,
-        UnboundedReceiver<SessionEvent>,
-        Arc<Approvals>,
-        Option<Arc<dyn RunApproval>>,
-    ) {
+    /// Rebuilds a session from `snapshot` on the workspace in `config`, keeping its session ID, run and turn
+    /// counters, transcript, mode, model and queue. The model comes from the snapshot, not from `config.model`.
+    ///
+    /// The queue comes back held. A run that was still active when the snapshot was taken is recorded as
+    /// [`RunState::Failed`] ([`INTERRUPTED_BY_RESTART`]) and its prompt goes back to the front of the queue. Emits
+    /// [`SessionEvent::Resumed`] (and [`SessionEvent::QueueChanged`] when the queue is not empty).
+    ///
+    /// Note that the first request after resume rewrites a cold prompt cache (PLAN.md §21.8).
+    pub async fn resume(
+        mut config: HostConfig,
+        rt: Handle,
+        snapshot: SessionSnapshot,
+        store: Option<Arc<dyn SessionSnapshotStore>>,
+    ) -> Result<(Self, SessionEvents), ResumeError> {
+        snapshot.validate()?;
+        if !same_workspace(&snapshot.workspace, &config.root) {
+            return Err(ResumeError::WorkspaceMismatch {
+                snapshot: snapshot.workspace,
+                config: config.root,
+            });
+        }
+        config
+            .registry
+            .require(&snapshot.model)
+            .map_err(|e| ResumeError::Model(e.to_string()))?;
+        config.model = snapshot.model.clone();
+        let transcript = Transcript::from_records(snapshot.transcript.iter().map(|r| (r.turn, r.entry.clone())))
+            .map_err(ResumeError::InvalidSnapshot)?;
+
+        let channel = Self::channel(&config);
+        let policy = channel.policy.clone();
+        let (host, mut agent) = rt
+            .spawn_blocking(move || {
+                let host = AgentHost::new(config)?;
+                let agent = host.build_agent_with(policy)?;
+                Ok::<_, String>((host, agent))
+            })
+            .await
+            .map_err(|e| ResumeError::Open(format!("open workspace: {e}")))?
+            .map_err(ResumeError::Open)?;
+        agent
+            .restore(
+                transcript,
+                RestoredTotals {
+                    turns: snapshot.turns,
+                    usage: snapshot.usage,
+                    usd: snapshot.usd,
+                },
+            )
+            .map_err(|e| ResumeError::InvalidSnapshot(e.to_string()))?;
+        agent.set_plan_mode(snapshot.mode.is_plan());
+
+        let SessionSnapshot {
+            session_id,
+            revision,
+            mode,
+            turns,
+            last_run,
+            mut runs,
+            transcript,
+            queue,
+            mut next_queue_id,
+            ..
+        } = snapshot;
+        let mut queue: VecDeque<QueuedPrompt> = queue.into();
+        if let Some(last) = runs.last_mut()
+            && !last.state.is_terminal()
+        {
+            last.state = RunState::Failed;
+            last.detail = Some(INTERRUPTED_BY_RESTART.into());
+            next_queue_id += 1;
+            queue.push_front(QueuedPrompt {
+                id: next_queue_id,
+                text: last.prompt.clone(),
+            });
+        }
+        let init = Init {
+            id: session_id.clone(),
+            store,
+            mode,
+            next_run: last_run,
+            runs,
+            transcript,
+            queue,
+            queue_held: true,
+            next_queue_id,
+            revision,
+        };
+        let (session, events) = Self::from_parts(host, agent, rt, channel, init);
+        session.shared.send(SessionEvent::Resumed {
+            session_id,
+            last_run,
+            turns,
+        });
+        {
+            let s = session.shared.lock();
+            if !s.queue.is_empty() {
+                session.shared.queue_changed(&s);
+            }
+        }
+        Ok((session, events))
+    }
+
+    /// Loads snapshot `session_id` from `store` (on the blocking pool) and [`resume`](Self::resume)s it with the
+    /// same store attached.
+    pub async fn resume_from_store(
+        config: HostConfig,
+        rt: Handle,
+        store: Arc<dyn SessionSnapshotStore>,
+        session_id: &str,
+    ) -> Result<(Self, SessionEvents), ResumeError> {
+        let id = session_id.to_owned();
+        let loader = Arc::clone(&store);
+        let snapshot = rt
+            .spawn_blocking(move || loader.load_snapshot(&id))
+            .await
+            .map_err(|e| ResumeError::Open(format!("load snapshot: {e}")))??
+            .ok_or_else(|| ResumeError::NotFound(session_id.to_owned()))?;
+        Self::resume(config, rt, snapshot, Some(store)).await
+    }
+
+    fn channel(config: &HostConfig) -> Channel {
         let (events, rx) = mpsc::unbounded_channel();
-        let approvals = Arc::new(Approvals::new(events.clone(), config.run_commands.clone()));
+        let tracker = Arc::new(RunTracker::new(events.clone()));
+        let approvals = Arc::new(Approvals::new(
+            events.clone(),
+            config.run_commands.clone(),
+            Arc::clone(&tracker),
+        ));
         let policy = config
             .approve_commands
             .then(|| Arc::clone(&approvals) as Arc<dyn RunApproval>);
-        (events, rx, approvals, policy)
+        Channel {
+            events,
+            rx,
+            approvals,
+            tracker,
+            policy,
+        }
     }
 
     fn from_parts(
         host: AgentHost,
-        agent: Agent,
+        mut agent: Agent,
         rt: Handle,
-        events: UnboundedSender<SessionEvent>,
-        rx: UnboundedReceiver<SessionEvent>,
-        approvals: Arc<Approvals>,
+        channel: Channel,
+        init: Init,
     ) -> (Self, SessionEvents) {
+        agent.set_plan_mode(init.mode.is_plan());
+        let saver = init.store.map(|store| spawn_saver(&rt, store, channel.events.clone()));
         let state = State {
             model: agent.config().model.clone(),
             usage: agent.usage(),
@@ -273,20 +813,39 @@ impl Session {
             agent: Some(agent),
             running: None,
             task: None,
-            next_run: 0,
-            mode: Mode::Build,
+            next_run: init.next_run,
+            cancel_requested: None,
+            mode: init.mode,
             closed: false,
+            queue: init.queue,
+            queue_held: init.queue_held,
+            next_queue_id: init.next_queue_id,
+            runs: init.runs,
+            transcript: init.transcript,
+            revision: init.revision,
+            saver,
         };
         let handle = state.agent.as_ref().map(Agent::handle).expect("agent just stored");
         let shared = Arc::new(Shared {
+            id: init.id,
             host: Arc::new(host),
             handle,
             rt,
-            events,
-            approvals,
+            events: channel.events,
+            approvals: channel.approvals,
+            tracker: channel.tracker,
             state: Mutex::new(state),
         });
-        (Self { shared }, SessionEvents { rx })
+        {
+            let mut s = shared.lock();
+            shared.save_locked(&mut s);
+        }
+        (Self { shared }, SessionEvents { rx: channel.rx })
+    }
+
+    /// Stable ID of this session; the key for [`SessionSnapshotStore::load_snapshot`].
+    pub fn id(&self) -> &str {
+        &self.shared.id
     }
 
     /// The workspace root this session operates on.
@@ -318,55 +877,120 @@ impl Session {
         self.shared.host.model_ids()
     }
 
-    /// Current model, mode, run state and usage totals.
+    /// Current model, mode, run state, queue and usage totals.
     pub fn info(&self) -> SessionInfo {
         let s = self.shared.lock();
         SessionInfo {
+            session_id: self.shared.id.clone(),
             model: s.model.clone(),
             mode: s.mode,
             running: s.running,
+            run_state: self.shared.tracker.current().map(|(_, state)| state),
             turns: s.turns,
             usage: s.usage,
             usd: s.usd,
+            queued: s.queue.len(),
+            queue_held: s.queue_held,
             closed: s.closed,
         }
     }
 
+    /// The last committed boundary: the transcript up to the last finished run, every run (the active one with its
+    /// live state), the queue, model, mode and totals. Works with or without a store.
+    pub fn snapshot(&self) -> SessionSnapshot {
+        let s = self.shared.lock();
+        self.shared.snapshot_locked(&s)
+    }
+
+    /// Waits until every snapshot queued so far has been handed to the store. Returns at once without a store.
+    pub async fn flush_snapshots(&self) {
+        let ack = {
+            let s = self.shared.lock();
+            let Some(saver) = &s.saver else { return };
+            let (ack, done) = oneshot::channel();
+            if saver.send(SaveMsg::Flush(ack)).is_err() {
+                return;
+            }
+            done
+        };
+        let _ = ack.await;
+    }
+
     /// Starts a prompt. Returns at once; follow it through the event stream. Refused with [`SessionError::Busy`]
-    /// while another prompt is in flight. The text is sent as written (no `@file` expansion).
+    /// while another prompt is in flight (use [`queue`](Self::queue) for follow-ups). The text is sent as written
+    /// (no `@file` expansion). A held queue stays held.
     pub fn prompt(&self, text: impl Into<String>) -> Result<RunId, SessionError> {
-        let text = text.into();
+        self.start(RunInput::Text(text.into()))
+    }
+
+    fn start(&self, input: RunInput) -> Result<RunId, SessionError> {
         let mut s = self.shared.lock();
+        self.shared.start_locked(&mut s, input, None)
+    }
+
+    /// Steers the active run: `text` reaches the model at the next safe boundary, right after the current tool
+    /// results (or as a follow-up message if the model was about to stop), without a wasted turn. Works while a
+    /// tool awaits approval. The delivery shows up as [`AgentEvent::UserMessage`] with
+    /// [`InjectKind::Steer`](mc_agent::InjectKind::Steer); a steer the run never delivered comes back in the
+    /// run's [`RunSummary::undelivered`](mc_agent::RunSummary::undelivered) or as
+    /// [`SessionEvent::SteerUndelivered`].
+    ///
+    /// Errors: [`SessionError::EmptyInput`], [`SessionError::Closed`], [`SessionError::NotRunning`] while idle and
+    /// [`SessionError::Cancelling`] after a cancel.
+    pub fn steer(&self, text: impl Into<String>) -> Result<RunId, SessionError> {
+        let text = text.into();
+        if text.trim().is_empty() {
+            return Err(SessionError::EmptyInput);
+        }
+        let s = self.shared.lock();
         if s.closed {
             return Err(SessionError::Closed);
         }
-        if s.running.is_some() {
-            return Err(SessionError::Busy);
+        let Some((run, state)) = self.shared.tracker.current() else {
+            return Err(SessionError::NotRunning);
+        };
+        if state == RunState::Cancelling {
+            return Err(SessionError::Cancelling);
         }
-        let agent = s.agent.take().ok_or(SessionError::Busy)?;
-        s.next_run += 1;
-        let run = s.next_run;
-        s.running = Some(run);
-        self.shared.approvals.begin_run(run);
-        self.shared.send(SessionEvent::RunStarted { run });
-        // Spawned while the lock is held: the task cannot finish (it needs the lock) before its handle is stored.
-        s.task = Some(
-            self.shared
-                .rt
-                .spawn(run_task(Arc::clone(&self.shared), agent, text, run)),
-        );
+        if !self.shared.handle.steer(text.clone()) {
+            // The run's loop has not begun yet.
+            drop(s);
+            self.shared.deliver_steer(run, text);
+        }
         Ok(run)
     }
 
     /// Interrupts the prompt in flight: the stream stops, running tools are dropped and the transcript stays
-    /// valid. Returns `false` (and does nothing) when idle. The run still ends with `Finished(Interrupted)`.
+    /// valid. Returns `false` (and does nothing) when idle; `true` when a run is active, including one that is
+    /// already cancelling. The run still ends with `Finished(Interrupted)`. See [`try_cancel`](Self::try_cancel).
     pub fn cancel(&self) -> bool {
-        let Some(run) = self.shared.lock().running else {
-            return false;
+        match self.try_cancel() {
+            Ok(_) => true,
+            Err(SessionError::InvalidTransition { .. }) => true,
+            Err(_) => false,
+        }
+    }
+
+    /// Like [`cancel`](Self::cancel) with a typed answer: the cancelled run, [`SessionError::NotRunning`] while
+    /// idle, or [`SessionError::InvalidTransition`] when a cancel is already under way. Queued follow-ups stay in
+    /// the queue but are held: nothing starts until [`release_queue`](Self::release_queue).
+    pub fn try_cancel(&self) -> Result<RunId, SessionError> {
+        let run = {
+            let mut s = self.shared.lock();
+            if s.closed && s.running.is_none() {
+                return Err(SessionError::Closed);
+            }
+            let Some((run, _)) = self.shared.tracker.current() else {
+                return Err(SessionError::NotRunning);
+            };
+            self.shared.tracker.transition(run, RunState::Cancelling)?;
+            s.cancel_requested = Some(run);
+            self.shared.save_locked(&mut s);
+            run
         };
         self.shared.cancel_run(run);
         self.shared.approvals.cancel_run(run);
-        true
+        Ok(run)
     }
 
     /// Answers the pending approval `approval` of `run` (from [`SessionEvent::ApprovalRequested`]). The first
@@ -381,6 +1005,123 @@ impl Session {
         self.shared.approvals.respond(run, approval, decision)
     }
 
+    // ---- queue ----------------------------------------------------------------------------------------------
+
+    /// Queues a follow-up prompt. While a run is active (or the queue is held) it waits; it starts automatically,
+    /// in queue order, when the current run finishes. When the session is idle and the queue is not held it starts
+    /// at once. Either way its start is announced by [`SessionEvent::QueuedPromptStarted`].
+    pub fn queue(&self, text: impl Into<String>) -> Result<QueueId, SessionError> {
+        let text = text.into();
+        if text.trim().is_empty() {
+            return Err(SessionError::EmptyInput);
+        }
+        let mut s = self.shared.lock();
+        if s.closed {
+            return Err(SessionError::Closed);
+        }
+        s.next_queue_id += 1;
+        let id = s.next_queue_id;
+        s.queue.push_back(QueuedPrompt { id, text });
+        if self.shared.start_next_locked(&mut s).is_none() {
+            self.shared.queue_changed(&s);
+            self.shared.save_locked(&mut s);
+        }
+        Ok(id)
+    }
+
+    /// Queued follow-ups in start order.
+    pub fn queued(&self) -> Vec<QueuedPrompt> {
+        self.shared.lock().queue.iter().cloned().collect()
+    }
+
+    /// Moves queued prompt `id` to position `index` (0 = next to start).
+    pub fn move_queued(&self, id: QueueId, index: usize) -> Result<(), SessionError> {
+        let mut s = self.shared.lock();
+        if s.closed {
+            return Err(SessionError::Closed);
+        }
+        let from = s
+            .queue
+            .iter()
+            .position(|q| q.id == id)
+            .ok_or(SessionError::QueueItemNotFound(id))?;
+        let len = s.queue.len();
+        if index >= len {
+            return Err(SessionError::QueueIndexOutOfRange { index, len });
+        }
+        if from != index
+            && let Some(item) = s.queue.remove(from)
+        {
+            s.queue.insert(index, item);
+            self.shared.queue_changed(&s);
+            self.shared.save_locked(&mut s);
+        }
+        Ok(())
+    }
+
+    /// Removes queued prompt `id` and returns it (e.g. to put it back in the composer).
+    pub fn remove_queued(&self, id: QueueId) -> Result<QueuedPrompt, SessionError> {
+        let mut s = self.shared.lock();
+        if s.closed {
+            return Err(SessionError::Closed);
+        }
+        let at = s
+            .queue
+            .iter()
+            .position(|q| q.id == id)
+            .ok_or(SessionError::QueueItemNotFound(id))?;
+        let item = s.queue.remove(at).ok_or(SessionError::QueueItemNotFound(id))?;
+        self.shared.queue_changed(&s);
+        self.shared.save_locked(&mut s);
+        Ok(item)
+    }
+
+    /// Empties the queue and returns what was in it.
+    pub fn clear_queue(&self) -> Vec<QueuedPrompt> {
+        let mut s = self.shared.lock();
+        if s.queue.is_empty() || s.closed {
+            return Vec::new();
+        }
+        let items: Vec<QueuedPrompt> = s.queue.drain(..).collect();
+        self.shared.queue_changed(&s);
+        self.shared.save_locked(&mut s);
+        items
+    }
+
+    /// Stops queued prompts from starting until [`release_queue`](Self::release_queue).
+    pub fn hold_queue(&self) -> Result<(), SessionError> {
+        let mut s = self.shared.lock();
+        if s.closed {
+            return Err(SessionError::Closed);
+        }
+        if !s.queue_held {
+            s.queue_held = true;
+            self.shared.queue_changed(&s);
+            self.shared.save_locked(&mut s);
+        }
+        Ok(())
+    }
+
+    /// Lets queued prompts start again. When the session is idle, the first one starts at once and its run is
+    /// returned.
+    pub fn release_queue(&self) -> Result<Option<RunId>, SessionError> {
+        let mut s = self.shared.lock();
+        if s.closed {
+            return Err(SessionError::Closed);
+        }
+        if s.queue_held {
+            s.queue_held = false;
+            self.shared.queue_changed(&s);
+        }
+        let started = self.shared.start_next_locked(&mut s);
+        if started.is_none() {
+            self.shared.save_locked(&mut s);
+        }
+        Ok(started)
+    }
+
+    // ---- mode and model -------------------------------------------------------------------------------------
+
     /// Switches between Build and Plan. Only while idle, like the CLI.
     pub fn set_mode(&self, mode: Mode) -> Result<(), SessionError> {
         let mut s = self.shared.lock();
@@ -392,6 +1133,7 @@ impl Session {
         if s.mode != mode {
             s.mode = mode;
             self.shared.send(SessionEvent::ModeChanged(mode));
+            self.shared.save_locked(&mut s);
         }
         Ok(())
     }
@@ -427,6 +1169,7 @@ impl Session {
             .map_err(SessionError::Model)?;
         s.model = id.clone();
         self.shared.send(SessionEvent::ModelChanged { model: id });
+        self.shared.save_locked(&mut s);
         Ok(())
     }
 
@@ -440,7 +1183,8 @@ impl Session {
         }
     }
 
-    /// Cancels any run, waits for it to unwind, closes the session and emits [`SessionEvent::Closed`]. Idempotent.
+    /// Cancels any run, waits for it to unwind and for pending snapshots to be written, closes the session and
+    /// emits [`SessionEvent::Closed`]. Queued prompts stay in the last snapshot. Idempotent.
     pub async fn shutdown(&self) {
         let (run, task) = {
             let mut s = self.shared.lock();
@@ -448,6 +1192,10 @@ impl Session {
                 return;
             }
             s.closed = true;
+            if let Some(run) = s.running {
+                let _ = self.shared.tracker.transition(run, RunState::Cancelling);
+                s.cancel_requested = Some(run);
+            }
             (s.running, s.task.take())
         };
         self.shared.approvals.close();
@@ -457,6 +1205,7 @@ impl Session {
         if let Some(task) = task {
             let _ = task.await;
         }
+        self.flush_snapshots().await;
         self.shared.send(SessionEvent::Closed);
     }
 }
@@ -467,6 +1216,10 @@ impl Drop for Session {
             let mut s = self.shared.lock();
             let was_closed = s.closed;
             s.closed = true;
+            if let Some(run) = s.running {
+                let _ = self.shared.tracker.transition(run, RunState::Cancelling);
+                s.cancel_requested = Some(run);
+            }
             (s.running, was_closed)
         };
         self.shared.approvals.close();
@@ -476,6 +1229,27 @@ impl Drop for Session {
         if !was_closed {
             self.shared.send(SessionEvent::Closed);
         }
+    }
+}
+
+/// Paths name the same workspace when they canonicalize to the same directory (or are equal as given when either
+/// no longer exists).
+fn same_workspace(a: &Path, b: &Path) -> bool {
+    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+    a == b || canonical(a) == canonical(b)
+}
+
+/// Terminal state and failure detail for a run's finish reason.
+fn terminal_state(reason: Option<&FinishReason>) -> (RunState, Option<String>) {
+    match reason {
+        Some(FinishReason::Done) => (RunState::Finished, None),
+        Some(FinishReason::Interrupted) => (RunState::Cancelled, None),
+        Some(FinishReason::Budget(kind)) => (RunState::Failed, Some(format!("budget exhausted: {}", kind.as_str()))),
+        Some(FinishReason::Refused) => (RunState::Failed, Some("the model refused the request".into())),
+        Some(FinishReason::Truncated) => (RunState::Failed, Some("the response hit the output limit".into())),
+        Some(FinishReason::NeedsUser(why)) => (RunState::Failed, Some(format!("needs the user: {why}"))),
+        Some(FinishReason::Error(why)) => (RunState::Failed, Some(why.clone())),
+        None => (RunState::Failed, Some("the run ended without a summary".into())),
     }
 }
 
@@ -492,23 +1266,28 @@ impl Drop for RunGuard {
         if !self.armed {
             return;
         }
+        const DETAIL: &str = "the agent task ended unexpectedly; the session was closed";
         {
             let mut s = self.shared.lock();
             s.running = None;
             s.closed = true;
+            if let Some(record) = s.runs.last_mut().filter(|r| r.run == self.run) {
+                record.state = RunState::Failed;
+                record.detail = Some(DETAIL.into());
+            }
+            self.shared.tracker.finish(self.run, RunState::Failed);
+            self.shared.save_locked(&mut s);
         }
         self.shared.approvals.close();
         self.shared.send(SessionEvent::Agent {
             run: self.run,
-            event: AgentEvent::Error {
-                message: "the agent task ended unexpectedly; the session was closed".into(),
-            },
+            event: AgentEvent::Error { message: DETAIL.into() },
         });
         self.shared.send(SessionEvent::Closed);
     }
 }
 
-async fn run_task(shared: Arc<Shared>, mut agent: Agent, text: String, run: RunId) {
+async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: RunId) {
     let mut guard = RunGuard {
         shared: Arc::clone(&shared),
         run,
@@ -517,7 +1296,9 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, text: String, run: RunI
     let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
     let agent_ref = &mut agent;
     let execute = async move {
-        let _summary = agent_ref.run(text, &tx).await;
+        let _summary = match input {
+            RunInput::Text(text) => agent_ref.run(text, &tx).await,
+        };
         // `tx` drops here, which ends the forwarder below.
     };
     let forward = async {
@@ -534,19 +1315,49 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, text: String, run: RunI
     };
     let ((), finished) = tokio::join!(execute, forward);
     shared.approvals.end_run(run);
-    {
-        let mut s = shared.lock();
-        s.turns = agent.turns();
-        s.usage = agent.usage();
-        s.usd = agent.spent_usd();
-        s.running = None;
-        s.task = None;
-        if !s.closed {
-            s.agent = Some(agent);
-        }
+    let reason = match &finished {
+        Some(AgentEvent::Finished(summary)) => Some(&summary.reason),
+        _ => None,
+    };
+    let (terminal, detail) = terminal_state(reason);
+    let mut s = shared.lock();
+    s.turns = agent.turns();
+    s.usage = agent.usage();
+    s.usd = agent.spent_usd();
+    let committed = s.transcript.len();
+    let fresh: Vec<TranscriptRecord> = agent
+        .transcript()
+        .records()
+        .enumerate()
+        .skip(committed)
+        .map(|(seq, (turn, entry))| TranscriptRecord {
+            seq: seq as u64,
+            run,
+            turn,
+            entry: entry.clone(),
+        })
+        .collect();
+    s.transcript.extend(fresh);
+    s.running = None;
+    s.task = None;
+    if !s.closed {
+        s.agent = Some(agent);
     }
+    if let Some(record) = s.runs.last_mut().filter(|r| r.run == run) {
+        record.state = terminal;
+        record.detail = detail;
+    }
+    let cancelled = s.cancel_requested.take() == Some(run);
+    shared.tracker.finish(run, terminal);
     guard.armed = false;
     if let Some(event) = finished {
         shared.send(SessionEvent::Agent { run, event });
+    }
+    if !s.queue.is_empty() && !s.closed && !s.queue_held && (cancelled || terminal != RunState::Finished) {
+        s.queue_held = true;
+        shared.queue_changed(&s);
+    }
+    if shared.start_next_locked(&mut s).is_none() {
+        shared.save_locked(&mut s);
     }
 }
