@@ -1,0 +1,28 @@
+[package]
+name = "mc-syntax"
+description = "Tree-sitter language registry, per-text parse cache, structural outlines, block bounds, construct identity, and parse checks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mc-core = { path = "../mc-core" }
+mc-text = { path = "../mc-text" }
+tree-sitter = "0.27.2"
+tree-sitter-bash = "0.25.1"
+tree-sitter-c = "0.24.2"
+tree-sitter-cpp = "0.23.4"
+tree-sitter-go = "0.25.0"
+tree-sitter-javascript = "0.25.0"
+tree-sitter-json = "0.24.8"
+tree-sitter-md = "0.5.4"
+tree-sitter-python = "0.25.0"
+tree-sitter-rust = "0.24.2"
+tree-sitter-toml-ng = "0.7.0"
+tree-sitter-typescript = "0.23.2"
+tree-sitter-yaml = "0.7.2"
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
+
+[lints]
+workspace = true
