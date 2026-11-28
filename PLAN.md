@@ -2711,6 +2711,20 @@ uncommitted change. Keep the contracts platform neutral and expose them through 
 6. **Conversation controls and storage.** Surface steer, queue and resume on the session with explicit run state.
    Persist chat metadata and transcript separately from task history, including reopen, list, title and delete.
    Connect `HistoryStore` to SQLite and test restart recovery for both paths.
+   *Controls (done, `mc-runtime`):* each run moves through `RunState`:
+   `running ⇄ awaiting_approval → cancelling → finished | cancelled | failed`. Every change is a
+   `SessionEvent::RunState`, and the terminal state comes directly before `Finished`. An illegal call returns a
+   typed `SessionError`: `NotRunning`, `Cancelling`, `InvalidTransition`, `EmptyInput` or a queue error.
+   `steer` reaches the running turn after the current tool results, including while a tool awaits approval.
+   `queue` starts follow-ups in order once a run finishes, and the queue can be listed, reordered, removed or cleared.
+   A cancel or a failed run holds the queue until `release_queue`.
+   `SessionSnapshot` (serde) holds the committed transcript, with stable `(seq, run, turn)` per entry, plus the runs,
+   queue, model, mode and totals. It goes to a `SessionSnapshotStore` from a background task at open, at run start
+   and end, and after queue, mode and model changes. `Session::resume` keeps session, run and turn IDs.
+   It rejects a mismatched workspace, an unknown model or an inconsistent snapshot.
+   A run cut off mid-flight comes back `failed`, with its prompt queued and the queue held.
+   Deferred: queued attachments, mid-run (per-turn) snapshots, persisting uncommitted changes across resume, and
+   incremental snapshot deltas instead of full clones.
 7. **Attachments and task interaction.** Add typed text/file/image inputs with size and capability checks.
    Follow with structured questions and replies, checklist events, and live task history events for delegated
    and background runs.
