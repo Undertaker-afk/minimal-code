@@ -2714,6 +2714,14 @@ uncommitted change. Keep the contracts platform neutral and expose them through 
    compatible custom endpoints. Merge a model catalog such as Models.dev with explicit local overrides for context,
    price, tokenizer and edit format. Show unavailable metadata as unknown. A user-triggered connection probe reports
    authentication, endpoint and protocol failures separately.
+   *Implemented:* `adapter_for` maps `ProviderKind` to `ProtocolAdapter` (Anthropic Messages, OpenAI Responses,
+   OpenAI Chat Completions, Ollama, custom compatible). The URL is not consulted; OpenAI requires an explicit
+   `OpenAiApi`. `Catalog` parses a Models.dev document from the bundled sample or a cache file. Network fetch is
+   off unless `FetchPolicy.enabled`. Missing context, price, tokenizer and edit format stay `Known::Unknown`.
+   Local JSON and `models.toml` overrides replace only fields that are present. `probe_connection` and
+   `probe_saved_provider` (via `RuntimeSettings::provider_api_key`) return DNS, connect, TLS, timeout, HTTP status,
+   authentication (401/403), wrong protocol, and model-not-found separately, with latency. Ollama is
+   `mc_llm::OllamaProvider`.
 6. **Conversation controls and storage.** Surface steer, queue and resume on the session with explicit run state.
    Persist chat metadata and transcript separately from task history, including reopen, list, title and delete.
    Connect `HistoryStore` to SQLite and test restart recovery for both paths.

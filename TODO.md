@@ -94,8 +94,8 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 - [ ] Emit uncommitted edit/write diffs and provide version-checked Undo with conflict reporting.
 - [ ] Expose command exit code, elapsed time and truncation as typed runtime data.
 - [X] Connect runtime provider setup to TOML settings and add OS credential resolve/save/delete ([settings](crates/mc-runtime/src/settings.rs), [credentials](crates/mc-settings/src/credential_store.rs)).
-- [ ] Map provider kinds and external model metadata to runtime protocol and model configuration.
-- [ ] Add an explicit provider connection probe with typed diagnostics.
+- [X] Map provider kinds and external model metadata to runtime protocol and model configuration ([catalog](crates/mc-runtime/src/catalog.rs)).
+- [X] Add an explicit provider connection probe with typed diagnostics ([probe](crates/mc-runtime/src/probe.rs)).
 - [ ] Expose steer, queue and resume through the session facade.
 - [ ] Persist and restore chats and wire `HistoryStore` to SQLite.
 - [ ] Validate and submit bounded file and image attachments.
