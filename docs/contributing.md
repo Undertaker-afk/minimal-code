@@ -74,7 +74,10 @@ verified baseline tree, so check the current `Cargo.toml` before relying on them
   `credential()`. `SettingsStore::new(path)`, `load()`, `save(&settings, expected_revision)` and
   `update(expected_revision, |s| ...)` use validated atomic replacement and return
   `SettingsError::RevisionConflict { expected, actual }` for stale writers; readers never see partial TOML.
-  `mc-db` deliberately has no platform/env logic, and settings do not live in SQLite.
+  All seven implementation modules are private with flat crate-root re-exports, and `mc-settings` has **no internal
+  `mc-*` dependencies** (external `serde`/`toml`/`thiserror`, dev `tempfile`); no current crate depends on it.
+  `mc-db` deliberately has no platform/env logic and defines no schema from settings: settings own `config.toml`,
+  while SQLite owns mutable session state, task history, findings, integration intents and artifact indexes.
 - **History (`mc-task-history`, owner-reported API, local commit `2ce20cd`)** — owns idempotency (`event_key` plus
   identical payload returns the original seq; a different payload is `Error::IdempotencyConflict`), keyset queries
   (`query`/`tasks`/`get`, session required, exclusive `after`, `limit` 1..=100, `Order::SeqAsc`/`SeqDesc`) and the

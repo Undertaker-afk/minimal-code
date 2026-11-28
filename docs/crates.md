@@ -300,20 +300,32 @@ not an exhaustive API dump. Dependency direction and the layering rule are in [a
 - **Status:** owner-reported API at local commit `91a7edb` (`cargo test -p mc-settings` 36/36 green,
   clippy `-D warnings` clean, `cargo check --workspace --all-targets` green), not merged at baseline and not pushed.
   Check [Cargo.toml](../Cargo.toml) before treating it as present. Per [PLAN §23.3](../PLAN.md#233-layout).
-- **Purpose:** shared app paths and typed user preferences, independent of SQLite.
+- **Purpose:** shared app paths and typed user preferences, independent of SQLite. All seven implementation modules
+  (`credential`, `error`, `paths`, `project`, `session`, `settings`, `store`) are **private**; everything public is
+  re-exported flat at the crate root, so callers use `mc_settings::Paths`, `use mc_settings::*`, etc. — there is no
+  `mc_settings::paths::…` path.
 - **Public surface:** `Paths::platform() -> Self`, `Paths::new(data_base, config_base) -> Self` (appends
   `minimal-code`), `Paths::app_dirs(data_dir, config_dir) -> Self`, `data_dir()/config_dir() -> &Path`, and
   `config_file()`, `database_file()`, `artifacts_dir()`, `blobs_dir()`, `projects_dir()`, `project_dir(id)` →
-  `PathBuf`, `project_dir_checked(id) -> Result<PathBuf>`. `Settings { revision, general, models, providers, theme,
-  keybindings, permissions }` with `validate()`/`to_toml()`. `CredentialRef::{env, store, validate, resolve_with,
-  resolve_env}` + `CredentialResolver`/`EnvCredentialResolver`. `ProjectDefaults::{load, validate}`
-  (`deny_unknown_fields`). `SessionOverrides` + `EffectiveSettings::resolve(user, project, session)` and
-  `EffectiveSettings::credential()`. `SettingsStore::{new, load, save, update}` and
-  `SettingsError::RevisionConflict { expected, actual }`.
+  `PathBuf`, `project_dir_checked(id) -> Result<PathBuf>`; constants `APP_DIR`, `CONFIG_FILE`, `DATABASE_FILE`.
+  `Settings { revision, general, models, providers, theme, keybindings, permissions }` — obtained via
+  `SettingsStore::load`/`save`/`update` or `toml::from_str` — with `validate()`/`to_toml()`; supporting types
+  `GeneralSettings`, `ModelDefaults` (`overlay`), `ProviderDefinition`, `ProviderKind`, `ThemeSettings`,
+  `PermissionSettings`, `DEFAULT_REVISION`. `CredentialRef::{env, store, validate, resolve_with, resolve_env}` +
+  `CredentialResolver`/`EnvCredentialResolver`. `ProjectDefaults::{load, validate}` (`deny_unknown_fields`; a
+  missing file yields `Default`). `SessionOverrides` + `EffectiveSettings::resolve(user, project, session)` and
+  `EffectiveSettings::credential()`. `SettingsStore::{new, path, load, save, update}`; `SettingsError`
+  (`Io`, `Parse`, `Serialize`, `Validation`, `RevisionConflict { expected, actual }`, `Credential`,
+  `InvalidProjectId`) and `Result<T>`.
 - **Guarantees:** raw secrets cannot be deserialized into `Settings`; writes use validated atomic replacement with
   expected-revision checks, so readers never observe partial TOML and stale writers get a conflict.
+- **Dependencies:** only external crates (`serde` with derive, `toml`, `thiserror`, dev `tempfile`) — zero internal
+  `mc-*` dependencies, and no current crate declares a dependency on `mc-settings`. Intended consumers are
+  CLI/TUI/GPUI and the host that opens the database.
 - **Boundary:** `mc-db` takes `impl AsRef<Path>` and has no platform/env logic; callers pass
-  `Paths::database_file()`, so there is no dependency cycle. Settings stay in `config.toml`, not in SQLite.
+  `Paths::database_file()`, so there is no dependency cycle. Settings own `config.toml`; SQLite owns mutable session
+  state, task history, findings, integration intents and artifact indexes in `minimal.db`. `Paths` exposes
+  `artifacts/`, `blobs/` and `projects/<id>/` locations, but `mc-settings` defines no `SchemaModule` and no tables.
 
 ### `mc-task-history`
 
