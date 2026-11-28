@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use chat::{Author, Chats};
 use gpui_kit::component::{
-    ActiveTheme, IconName, Sizable, TitleBar, WindowExt,
+    ActiveTheme, IconName, TitleBar, WindowExt,
     button::{Button, ButtonVariants},
     command::{Command, CommandItem, CommandState},
     input::{InputEvent, TextareaState},
@@ -41,6 +41,8 @@ struct App {
     prompt: Entity<TextareaState>,
     focus: FocusHandle,
     messages_scroll: ScrollHandle,
+    /// How far the messages could be scrolled in the last frame.
+    messages_max_offset: Rc<Cell<Pixels>>,
     dot_field: Entity<dot_matrix::DotField>,
     sidebar_size: SidebarSize,
     /// The input field's last measured height; the messages leave room for it.
@@ -78,6 +80,7 @@ impl App {
             prompt,
             focus: cx.focus_handle(),
             messages_scroll,
+            messages_max_offset: Rc::default(),
             dot_field: cx.new(|cx| dot_matrix::DotField::new(window, cx)),
             sidebar_size: SidebarSize::default(),
             composer_height: Rc::new(Cell::new(120.)),
@@ -223,7 +226,6 @@ impl App {
                 .child(
                     Button::new("toggle-sidebar")
                         .ghost()
-                        .small()
                         .icon(icon)
                         .tooltip(tooltip)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),

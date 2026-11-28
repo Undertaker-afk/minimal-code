@@ -57,6 +57,15 @@ pub mod space {
     pub const S8: f32 = 32.;
 }
 
+/// Sizes of things you click.
+pub mod control {
+    /// A row in the sidebar.
+    pub const ROW: f32 = 40.;
+    pub const ICON: f32 = 18.;
+    /// The round button that jumps to the newest message.
+    pub const ROUND: f32 = 40.;
+}
+
 pub mod text {
     pub const XS: f32 = 12.;
     pub const SM: f32 = 13.;

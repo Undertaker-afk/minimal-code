@@ -1,6 +1,6 @@
 //! The two pages next to the sidebar: the start page and an open chat.
 
-use gpui_kit::component::{clipboard::Clipboard, scroll::Scrollbar, text::TextView};
+use gpui_kit::component::{IconName, button::Button, clipboard::Clipboard, scroll::Scrollbar, text::TextView};
 use gpui_kit::*;
 
 use crate::App;
@@ -8,9 +8,16 @@ use crate::activity;
 use crate::chat::{Author, Chat, Message};
 use crate::composer::{COLUMN_WIDTH, FLOAT_GAP};
 use crate::status;
-use crate::theme::{color, radius, space, text};
+use crate::theme::{color, control, float_shadow, radius, space, text};
 
 const HEADLINE: &str = "Was willst du heute bauen?";
+/// Scrolled further up than this, the button to jump down appears.
+const JUMP_AFTER: f32 = 80.;
+
+fn is_scrolled_up(scroll: &ScrollHandle) -> bool {
+    // The offset grows negative while scrolling down.
+    scroll.max_offset().y + scroll.offset().y > px(JUMP_AFTER)
+}
 
 impl App {
     pub(crate) fn start_page(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -95,17 +102,29 @@ impl App {
         // messages; their height is measured so the messages leave room.
         let height = self.composer_height.clone();
         let scroll = self.messages_scroll.clone();
+        let scrolled_up = is_scrolled_up(&scroll);
+        let last_max = self.messages_max_offset.clone();
         let measure = canvas(
             move |bounds, window, _| {
                 let measured = f32::from(bounds.size.height);
                 if (height.get() - measured).abs() > 0.5 {
-                    // Whoever was reading the newest message keeps seeing it.
-                    let at_bottom = -scroll.offset().y >= scroll.max_offset().y - px(2.);
                     height.set(measured);
-                    if at_bottom {
+                    redraw(window);
+                }
+                // Whoever was reading the newest message keeps seeing it, also
+                // when the text or the floating parts below it grow later.
+                let (max, before) = (scroll.max_offset().y, last_max.get());
+                if (max - before).abs() > px(0.5) {
+                    last_max.set(max);
+                    if -scroll.offset().y >= before - px(2.) {
                         scroll.scroll_to_bottom();
+                        redraw(window);
                     }
-                    window.refresh();
+                }
+                // The history is laid out by now. A chat that was just
+                // opened or jumped has a position the button does not know yet.
+                if is_scrolled_up(&scroll) != scrolled_up {
+                    redraw(window);
                 }
             },
             |_, _, _, _| {},
@@ -137,6 +156,33 @@ impl App {
                     .child(self.composer(window, cx)),
             );
 
+        // Outside the measured group, so showing it does not move the text.
+        let jump = scrolled_up.then(|| {
+            let bottom = FLOAT_GAP + self.composer_height.get() + space::S3;
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(bottom))
+                .flex()
+                .justify_center()
+                .child(
+                    div().occlude().rounded(px(radius::FULL)).shadow(float_shadow()).child(
+                        Button::new("jump-to-bottom")
+                            .size(px(control::ROUND))
+                            .rounded(px(radius::FULL))
+                            .border_1()
+                            .border_color(color::BORDER_STRONG)
+                            .icon(IconName::ArrowDown)
+                            .tooltip("Nach unten springen")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.messages_scroll.scroll_to_bottom();
+                                cx.notify();
+                            })),
+                    ),
+                )
+        });
+
         let scrollbar = div()
             .absolute()
             .top_0()
@@ -150,8 +196,14 @@ impl App {
             .size_full()
             .child(history)
             .child(composer)
+            .children(jump)
             .child(scrollbar)
     }
+}
+
+/// GPUI ignores `refresh` while it is drawing, so ask after this frame.
+fn redraw(window: &mut Window) {
+    window.on_next_frame(|window, _| window.refresh());
 }
 
 /// The user's messages sit in a box on the right; replies run along the left.
