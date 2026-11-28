@@ -298,7 +298,8 @@ async fn run(args: Args) -> Result<u8, String> {
     if !args.run_commands.is_empty() {
         let run = RunTool::new(&root)
             .map_err(|e| e.to_string())?
-            .with_approval(Arc::new(ApprovedCommands(args.run_commands)));
+            .with_approval(Arc::new(ApprovedCommands(args.run_commands)))
+            .with_workspace(tools_ctx.clone());
         tools.register(Arc::new(run)).map_err(|e| e.to_string())?;
     }
     for name in ["read", "search", "edit", "write"] {
