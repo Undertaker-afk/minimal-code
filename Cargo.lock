@@ -4354,6 +4354,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mc-changes"
+version = "0.0.1"
+dependencies = [
+ "imara-diff",
+ "mc-core",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "mc-checklist"
 version = "0.0.1"
 
@@ -4473,6 +4482,8 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "mc-agent",
+ "mc-changes",
+ "mc-core",
  "mc-edit",
  "mc-fs",
  "mc-llm",

@@ -188,6 +188,12 @@ pub struct WrittenFile {
     pub tag: Option<Tag>,
     pub version: Option<VersionId>,
     pub lines: u32,
+    /// Exact on-disk bytes before the call. `None` when this call created the file.
+    pub before_bytes: Option<Vec<u8>>,
+    /// Exact on-disk bytes after the call. `None` when this call removed the file.
+    pub after_bytes: Option<Vec<u8>>,
+    pub before_tag: Option<Tag>,
+    pub before_version: Option<VersionId>,
 }
 
 /// The model-facing block for one file.

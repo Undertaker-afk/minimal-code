@@ -2,16 +2,18 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use mc_agent::{Agent, AgentConfig, Budget, NullLedger};
+use mc_changes::{ChangeLog, UncommittedChange};
 use mc_llm::Provider;
 use mc_tokens::{ModelRegistry, ModelSpec};
 
 use crate::{
+    capture,
     provider::{ProviderFactory, default_provider_factory},
-    tools::workspace_registry,
+    tools::Workspace,
 };
 
 /// Project instruction files, first match wins (relative to the workspace root).
@@ -85,6 +87,7 @@ pub struct AgentHost {
     max_usd: Option<f64>,
     run_commands: Vec<String>,
     providers: ProviderFactory,
+    changes: Arc<Mutex<ChangeLog>>,
 }
 
 impl AgentHost {
@@ -106,7 +109,23 @@ impl AgentHost {
             max_usd: config.max_usd,
             run_commands: config.run_commands,
             providers: config.providers,
+            changes: Arc::new(Mutex::new(ChangeLog::new())),
         })
+    }
+
+    /// Successful `edit` and `write` effects, in apply order.
+    pub fn uncommitted_changes(&self) -> Vec<UncommittedChange> {
+        capture::lock(&self.changes).project()
+    }
+
+    /// Drops one call from the projection. Does not modify workspace files.
+    pub fn rollback_uncommitted(&self, call_id: &str) -> Vec<UncommittedChange> {
+        capture::lock(&self.changes).rollback_call(call_id)
+    }
+
+    /// Drops one path from a call's projection. Does not modify workspace files.
+    pub fn rollback_uncommitted_path(&self, call_id: &str, relative_path: &str) -> Option<UncommittedChange> {
+        capture::lock(&self.changes).rollback_path(call_id, relative_path)
     }
 
     pub fn root(&self) -> &Path {
@@ -144,7 +163,8 @@ impl AgentHost {
             max_usd: self.max_usd,
             ..Budget::default()
         };
-        let tools = workspace_registry(&self.root, self.run_commands.clone())?;
+        let tools =
+            Workspace::with_log(&self.root, self.run_commands.clone(), Arc::clone(&self.changes))?.into_registry();
         Agent::new(provider, tools, cfg, Arc::new(NullLedger)).map_err(|e| e.to_string())
     }
 
