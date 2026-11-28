@@ -142,6 +142,19 @@ python assets/logo.py          # SVG, standard library only
 python assets/logo.py --png    # adds PNGs and the social preview (needs Pillow)
 ```
 
+## Developer documentation
+
+Source-backed guides to the current code, with current and planned features kept separate:
+
+- [Docs index](docs/README.md)
+- [Architecture and dependency direction](docs/architecture.md)
+- [Crate reference](docs/crates.md)
+- [Tools and agent flow](docs/tools-and-agent.md)
+- [CLI, TUI and GPUI](docs/cli-tui-gpui.md)
+- [Models and configuration](docs/models-config.md)
+- [Build, test and CI](docs/build-test-ci.md)
+- [Contributor guide and extension points](docs/contributing.md)
+
 ## Acknowledgements
 
 - [oh-my-pi](https://github.com/can1357/oh-my-pi) by Can Bölük. Its hashline edit format, snapshot tags, seen-line tracking and edit benchmark are the foundation this project builds on (MIT).
