@@ -33,7 +33,7 @@ use std::{
     time::Duration,
 };
 
-use mc_agent::{Agent, AgentEvent, AgentHandle, FinishReason, RestoredTotals, Transcript};
+use mc_agent::{Agent, AgentEvent, AgentHandle, AssistantBlock, Entry, FinishReason, RestoredTotals, Transcript};
 use mc_attach::{AttachmentError, AttachmentLimits, MediaCaps, UserInput, validate_turn};
 use mc_changes::UncommittedChange;
 use mc_llm::ContentBlock;
@@ -56,6 +56,7 @@ use crate::{
         QueueId, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION, SessionId, SessionSnapshot,
         SessionSnapshotStore, TranscriptRecord, new_session_id,
     },
+    title::{TitleGenerator, title_from_prompt},
 };
 
 /// Identifies one prompt; increases by one per accepted prompt, starting at 1. Stable across resume.
@@ -138,6 +139,13 @@ pub enum SessionEvent {
     ModeChanged(Mode),
     ModelChanged {
         model: String,
+    },
+    /// The chat was named after its first finished turn (PLAN.md §21.8). `chat_id` is the session id, so hosts
+    /// can rename the persisted chat. With no `title` role configured the first prompt line is used and no
+    /// provider is called. Generation is detached from the run; this event can arrive after `Finished`.
+    ChatTitled {
+        chat_id: String,
+        title: String,
     },
     /// The session was closed; no further events follow (except possibly the tail of an in-flight run when the
     /// session was dropped rather than [`Session::shutdown`]).
@@ -224,6 +232,9 @@ pub struct SessionOptions {
     pub id: Option<SessionId>,
     /// Where snapshots go. Without one, [`Session::snapshot`] still works on demand.
     pub store: Option<Arc<dyn SessionSnapshotStore>>,
+    /// Overrides the optional `title` role model from [`HostConfig::title_model`](crate::HostConfig::title_model).
+    /// `None` uses the configured role (or the local fallback when there is none).
+    pub title_generator: Option<Arc<dyn TitleGenerator>>,
 }
 
 /// Receiving end of the live stream. Poll it from a UI tick with [`try_recv`](Self::try_recv) /
@@ -370,6 +381,8 @@ struct State {
     runs: Vec<RunRecord>,
     /// Committed transcript (up to the last finished run).
     transcript: Vec<TranscriptRecord>,
+    /// True once the first turn has been named (or a resumed session already had turns).
+    title_done: bool,
     revision: u64,
     saver: Option<UnboundedSender<SaveMsg>>,
 }
@@ -380,6 +393,8 @@ struct Shared {
     handle: AgentHandle,
     rt: Handle,
     events: UnboundedSender<SessionEvent>,
+    /// Optional `title` role; `None` still emits a local fallback title event.
+    title_generator: Option<Arc<dyn TitleGenerator>>,
     approvals: Arc<Approvals>,
     tracker: Arc<RunTracker>,
     state: Mutex<State>,
@@ -585,6 +600,8 @@ fn spawn_saver(
 struct Init {
     id: SessionId,
     store: Option<Arc<dyn SessionSnapshotStore>>,
+    title_generator: Option<Arc<dyn TitleGenerator>>,
+    title_done: bool,
     mode: Mode,
     next_run: RunId,
     runs: Vec<RunRecord>,
@@ -604,6 +621,8 @@ impl Init {
         Ok(Self {
             id,
             store: options.store,
+            title_generator: options.title_generator,
+            title_done: false,
             mode: Mode::Build,
             next_run: 0,
             runs: Vec::new(),
@@ -751,6 +770,8 @@ impl Session {
         let init = Init {
             id: session_id.clone(),
             store,
+            title_generator: None,
+            title_done: turns > 0,
             mode,
             next_run: last_run,
             runs,
@@ -822,6 +843,7 @@ impl Session {
     ) -> (Self, SessionEvents) {
         agent.set_plan_mode(init.mode.is_plan());
         let saver = init.store.map(|store| spawn_saver(&rt, store, channel.events.clone()));
+        let title_generator = init.title_generator.or_else(|| host.title_generator());
         let state = State {
             model: agent.config().model.clone(),
             usage: agent.usage(),
@@ -839,6 +861,7 @@ impl Session {
             next_queue_id: init.next_queue_id,
             runs: init.runs,
             transcript: init.transcript,
+            title_done: init.title_done,
             revision: init.revision,
             saver,
         };
@@ -849,6 +872,7 @@ impl Session {
             handle,
             rt,
             events: channel.events,
+            title_generator,
             approvals: channel.approvals,
             tracker: channel.tracker,
             state: Mutex::new(state),
@@ -1357,6 +1381,7 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
         armed: true,
     };
     let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
+    let prompt_label = input.label().to_owned();
     let agent_ref = &mut agent;
     let execute = async move {
         let _summary = match input {
@@ -1401,7 +1426,16 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
             entry: entry.clone(),
         })
         .collect();
+    let reply_text = assistant_reply_text(&fresh);
     s.transcript.extend(fresh);
+    // Only the first successful turn names the chat. Mark it done now so a queued follow-up cannot race a
+    // second title generation while this one is still running in the background.
+    let title_job = if !s.title_done && terminal == RunState::Finished && !s.closed {
+        s.title_done = true;
+        Some((prompt_label.clone(), reply_text))
+    } else {
+        None
+    };
     s.running = None;
     s.task = None;
     if !s.closed {
@@ -1424,4 +1458,44 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
     if shared.start_next_locked(&mut s).is_none() {
         shared.save_locked(&mut s);
     }
+    drop(s);
+
+    // Titles are best-effort and detached: the run is already finished and no state lock is held here.
+    if let Some((prompt, reply)) = title_job {
+        let shared = Arc::clone(&shared);
+        let chat_id = shared.id.clone();
+        let generator = shared.title_generator.clone();
+        let rt = shared.rt.clone();
+        rt.spawn(async move {
+            let title = match generator {
+                Some(generator) => generator
+                    .generate(&prompt, &reply)
+                    .await
+                    .unwrap_or_else(|| title_from_prompt(&prompt)),
+                None => title_from_prompt(&prompt),
+            };
+            shared.send(SessionEvent::ChatTitled { chat_id, title });
+        });
+    }
+}
+
+/// Text of the assistant entries added by one run, for the title model. Bounded so a verbose first turn
+/// cannot turn into a large provider request.
+fn assistant_reply_text(records: &[TranscriptRecord]) -> String {
+    const MAX_CHARS: usize = 1200;
+    let mut out = String::new();
+    for record in records {
+        if let Entry::Assistant(blocks) = &record.entry {
+            for block in blocks {
+                if let AssistantBlock::Text(text) = block {
+                    out.push_str(text);
+                    out.push(' ');
+                    if out.chars().count() >= MAX_CHARS {
+                        return out.chars().take(MAX_CHARS).collect();
+                    }
+                }
+            }
+        }
+    }
+    out
 }

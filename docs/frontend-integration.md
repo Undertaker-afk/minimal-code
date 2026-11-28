@@ -150,7 +150,7 @@ one to one.
 | B5 | `ask` tool + questions | `SessionEvent::QuestionAsked{id, run, call_id, questions}`, `Session::answer_question(id, answers)`; cancel and shutdown resolve it like approvals | §21.2, last §22.1.2 item |
 | B6 | `plan` tool + checklist | Wire `mc-checklist` into the session: `ChecklistChanged{revision, items}`, `checklist()`, `edit_checklist(op, expected_revision)`; persisted in the snapshot | §21.2.1 |
 | B7 | Shared composer metadata | Move slash command metadata and `@` workspace file completion from `mc-tui` into `mc-runtime` (`commands()`, `complete_path(prefix)` under the `mc-fs` policy) | §12.7 in GPUI and TUI |
-| B8 | Chat search and titles | `SqliteChatStore::search(query)` (FTS5); title model role + `ChatTitled{chat_id, title}` | Ctrl+K over stored chats, sidebar titles |
+| B8 | Chat search and titles | `SqliteChatStore::search(query)` (FTS5); title model role + `ChatTitled{chat_id, title}` | Ctrl+K over stored chats, sidebar titles. *Implemented:* `search(&ChatSearchQuery)` -> `Vec<ChatSearchHit>` (FTS5 v2 migration, trigger sync, backfill, safe escaping); `[roles] title` + `HostConfig::title_model`; detached `TitleGenerator` with prompt-line fallback and `ChatTitled{chat_id, title}`. FE: wire Ctrl+K and the event. |
 | B9 | `/v1` endpoint fix | Strip or detect a trailing `/v1` on `ApiRoot`; the probe reports it | Correct setup for tnt-flo-style URLs |
 | B10 | Token visibility | Token count per `ToolResult`; cache-hit % and miss cause in `Usage` | §12.5 meter |
 | B11 | Streaming edit preview | Run the `mc-patch` streaming parser on `ToolArgsDelta` of `edit` and emit `AgentEvent::Patch(PatchEvent)` | §12.3 |

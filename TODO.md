@@ -98,6 +98,7 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 - [X] Add an explicit provider connection probe with typed diagnostics ([probe](crates/mc-runtime/src/probe.rs)).
 - [X] Expose explicit run state, steer, a follow-up queue and resume through the session facade ([session](crates/mc-runtime/src/session.rs), [snapshot](crates/mc-runtime/src/snapshot.rs), [tests](crates/mc-runtime/tests/controls.rs)).
 - [X] Persist and restore chats and wire `HistoryStore` to SQLite ([chat store](crates/mc-runtime/src/chat_store.rs), [history store](crates/mc-runtime/src/history_store.rs)).
+- [X] Search stored chats with FTS5 and title them from the first turn via an optional title model role ([chat store](crates/mc-runtime/src/chat_store.rs), [titles](crates/mc-runtime/src/title.rs), [fixtures](crates/mc-runtime/tests/titles.rs)).
 - [X] Validate and submit bounded file and image attachments ([attachment types](crates/mc-attach/src/lib.rs), [session submission](crates/mc-runtime/src/session.rs)).
 - [ ] Expose questions, checklist updates and live task history through session events.
 

@@ -37,7 +37,7 @@ pub use project::ProjectDefaults;
 pub use secret::{REDACTED, SecretString};
 pub use session::{EffectiveSettings, SessionOverrides};
 pub use settings::{
-    DEFAULT_REVISION, GeneralSettings, ModelDefaults, PermissionSettings, ProviderDefinition, ProviderKind, Settings,
-    ThemeSettings,
+    DEFAULT_REVISION, GeneralSettings, ModelDefaults, PermissionSettings, ProviderDefinition, ProviderKind,
+    RoleSettings, Settings, ThemeSettings,
 };
 pub use store::SettingsStore;

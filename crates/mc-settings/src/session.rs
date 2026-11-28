@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::credential::CredentialRef;
 use crate::error::{Result, SettingsError};
 use crate::project::ProjectDefaults;
-use crate::settings::{ModelDefaults, PermissionSettings, ProviderDefinition, Settings};
+use crate::settings::{ModelDefaults, PermissionSettings, ProviderDefinition, RoleSettings, Settings};
 
 /// Runtime, explicit overrides for one session. No grants and no new credentials.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -40,6 +40,8 @@ pub struct EffectiveSettings {
     pub keybindings: BTreeMap<String, String>,
     /// Merged model behaviour defaults.
     pub models: ModelDefaults,
+    /// Optional model ids for background roles.
+    pub roles: RoleSettings,
     /// User-granted capabilities only.
     pub permissions: PermissionSettings,
     /// User-defined providers only.
@@ -97,6 +99,7 @@ impl EffectiveSettings {
             theme,
             keybindings,
             models,
+            roles: user.roles.clone(),
             permissions: user.permissions,
             providers: user.providers.clone(),
         })
@@ -128,6 +131,7 @@ mod tests {
         let mut user = Settings::default();
         user.general.default_model = Some("user-model".into());
         user.general.default_provider = Some("user-provider".into());
+        user.roles.title = Some("cheap-model".into());
         user.theme.name = Some("user-theme".into());
         user.keybindings.insert("a".into(), "user-a".into());
         user.permissions.allow_network = true;
@@ -157,6 +161,7 @@ mod tests {
     fn user_defaults_apply_when_alone() {
         let effective = EffectiveSettings::resolve(&user(), None, &SessionOverrides::default()).unwrap();
         assert_eq!(effective.model, "user-model");
+        assert_eq!(effective.roles.title.as_deref(), Some("cheap-model"));
         assert_eq!(effective.provider.as_deref(), Some("user-provider"));
         assert_eq!(effective.theme, "user-theme");
         assert_eq!(effective.keybindings["a"], "user-a");

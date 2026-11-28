@@ -278,6 +278,7 @@ impl HostConfig {
             .clone();
         let mut config = Self::new(root, registry, effective.model.clone());
         config.approve_commands = effective.permissions.allow_shell;
+        config.title_model = effective.roles.title.clone();
         config.providers = settings_provider_factory(
             effective.providers.clone(),
             effective.provider.clone().map(|id| (selected_provider, id)),
