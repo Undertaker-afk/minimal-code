@@ -1,6 +1,7 @@
 //! Typed user preferences stored in `config.toml` (PLAN.md §23.3).
 
 use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +31,11 @@ pub struct Settings {
     pub keybindings: BTreeMap<String, String>,
     /// User-granted capabilities; project defaults cannot set these.
     pub permissions: PermissionSettings,
+    /// Exact shell commands the user has remembered for a workspace.
+    ///
+    /// Keys come from [`project_key`]. This is a user grant: `.mc/config.toml` cannot set it
+    /// (PLAN.md §19, §23.3). Matching is the exact command string.
+    pub command_allowlists: BTreeMap<String, Vec<String>>,
 }
 
 impl Settings {
@@ -60,6 +66,18 @@ impl Settings {
             }
         }
         self.theme.validate()?;
+        for (root, commands) in &self.command_allowlists {
+            if root.trim().is_empty() {
+                return Err(SettingsError::Validation(
+                    "command allowlist keys must be project paths".into(),
+                ));
+            }
+            if commands.iter().any(|command| command.trim().is_empty()) {
+                return Err(SettingsError::Validation(
+                    "command allowlist entries must be non-empty".into(),
+                ));
+            }
+        }
         for (chord, action) in &self.keybindings {
             if chord.trim().is_empty() || action.trim().is_empty() {
                 return Err(SettingsError::Validation(
@@ -73,6 +91,82 @@ impl Settings {
     /// Serialize to the canonical TOML form used by [`crate::SettingsStore`].
     pub fn to_toml(&self) -> Result<String> {
         Ok(toml::to_string_pretty(self)?)
+    }
+
+    /// Exact commands remembered for `root`, in insertion order.
+    pub fn commands_for(&self, root: &Path) -> Vec<String> {
+        self.command_allowlists
+            .get(&project_key(root))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Remember `command` for `root` if it is not already listed. The stored text is exact.
+    pub fn remember_command(&mut self, root: &Path, command: &str) -> Result<()> {
+        if command.trim().is_empty() {
+            return Err(SettingsError::Validation(
+                "command allowlist entries must be non-empty".into(),
+            ));
+        }
+        let list = self.command_allowlists.entry(project_key(root)).or_default();
+        if !list.iter().any(|existing| existing == command) {
+            list.push(command.to_owned());
+        }
+        Ok(())
+    }
+
+    /// Drop `command` from `root`'s list. `false` when it was not there.
+    pub fn forget_command(&mut self, root: &Path, command: &str) -> bool {
+        let key = project_key(root);
+        let Some(list) = self.command_allowlists.get_mut(&key) else {
+            return false;
+        };
+        let before = list.len();
+        list.retain(|existing| existing != command);
+        let removed = list.len() != before;
+        if list.is_empty() {
+            self.command_allowlists.remove(&key);
+        }
+        removed
+    }
+}
+
+/// Stable map key for a workspace root: canonical when the directory exists, `/`-separated,
+/// without a Windows verbatim prefix.
+pub fn project_key(root: &Path) -> String {
+    let absolute = if root.is_absolute() {
+        root.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(root)
+    };
+    let canonical = std::fs::canonicalize(&absolute).unwrap_or_else(|_| lexical(&absolute));
+    strip_verbatim(&canonical).to_string_lossy().replace('\\', "/")
+}
+
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn strip_verbatim(path: &Path) -> PathBuf {
+    let Some(raw) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
     }
 }
 
@@ -313,6 +407,27 @@ allow_shell = true
         let bad = FULL.replace("title = \"gpt-4o-mini\"", "title = \"  \"");
         let settings: Settings = toml::from_str(&bad).unwrap();
         assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn command_allowlist_is_exact_and_keyed_by_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.remember_command(dir.path(), "cargo test").unwrap();
+        settings.remember_command(dir.path(), "cargo test").unwrap();
+        settings.remember_command(dir.path(), "cargo test --all").unwrap();
+        assert_eq!(
+            settings.commands_for(dir.path()),
+            vec!["cargo test".to_owned(), "cargo test --all".to_owned()]
+        );
+        assert!(settings.forget_command(dir.path(), "cargo test"));
+        assert_eq!(settings.commands_for(dir.path()), vec!["cargo test --all".to_owned()]);
+        assert!(settings.remember_command(dir.path(), "  ").is_err());
+        settings.validate().unwrap();
+
+        let text = settings.to_toml().unwrap();
+        let reparsed: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(reparsed.commands_for(dir.path()), settings.commands_for(dir.path()));
     }
 
     #[test]

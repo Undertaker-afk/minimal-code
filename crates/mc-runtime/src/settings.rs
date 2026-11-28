@@ -17,7 +17,7 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use mc_settings::{
@@ -27,7 +27,7 @@ use mc_settings::{
 use mc_tokens::ModelRegistry;
 
 use crate::{
-    host::HostConfig,
+    host::{HostConfig, ProjectCommandStore, ProjectStoreError},
     provider::{ProviderFactory, provider_with},
 };
 
@@ -139,6 +139,11 @@ impl RuntimeSettings {
     }
 
     /// Build a [`HostConfig`] for the workspace `root` from the layered settings.
+    ///
+    /// `allow_shell` turns on approval-gated `run`. Exact commands the user remembered for this
+    /// workspace are copied into [`HostConfig::run_commands`] so a new session auto-allows them.
+    /// They are not a blanket grant: an empty list still asks, and without `allow_shell` `run` stays
+    /// unregistered. The list lives in the user document, never in `.mc/config.toml`.
     pub fn host_config(
         &self,
         root: impl Into<PathBuf>,
@@ -146,8 +151,70 @@ impl RuntimeSettings {
         session: &SessionOverrides,
     ) -> Result<HostConfig, RuntimeSettingsError> {
         let root = root.into();
-        let effective = self.effective(Some(&root), session)?;
-        HostConfig::from_settings(root, registry, &effective, &self.credentials)
+        let user = self.store.load()?;
+        let project = ProjectDefaults::load(&ProjectDefaults::path_for(&root))?;
+        let effective = EffectiveSettings::resolve(&user, Some(&project), session)?;
+        let mut config = HostConfig::from_settings(root.clone(), registry, &effective, &self.credentials)?;
+        if config.approve_commands {
+            config.run_commands = user.commands_for(&root);
+            config.project_grants = Some(Arc::new(ProjectGrants::new(self.clone(), root, user.revision)));
+        }
+        Ok(config)
+    }
+
+    /// Add `command` to the user allowlist for `root` if `expected_revision` is current.
+    ///
+    /// A command that is already listed is returned unchanged and does not bump the revision.
+    /// A stale `expected_revision` leaves the file untouched.
+    pub fn remember_project_command(
+        &self,
+        root: &Path,
+        command: &str,
+        expected_revision: u64,
+    ) -> Result<Settings, RuntimeSettingsError> {
+        let current = self.load()?;
+        if current.revision != expected_revision {
+            return Err(SettingsError::RevisionConflict {
+                expected: expected_revision,
+                actual: current.revision,
+            }
+            .into());
+        }
+        if current.commands_for(root).iter().any(|existing| existing == command) {
+            return Ok(current);
+        }
+        let root = root.to_path_buf();
+        let command = command.to_owned();
+        self.update(expected_revision, move |settings| {
+            settings.remember_command(&root, &command)
+        })
+    }
+
+    /// Remove `command` from the user allowlist for `root`.
+    pub fn forget_project_command(
+        &self,
+        root: &Path,
+        command: &str,
+        expected_revision: u64,
+    ) -> Result<(Settings, bool), RuntimeSettingsError> {
+        let current = self.load()?;
+        if current.revision != expected_revision {
+            return Err(SettingsError::RevisionConflict {
+                expected: expected_revision,
+                actual: current.revision,
+            }
+            .into());
+        }
+        if !current.commands_for(root).iter().any(|existing| existing == command) {
+            return Ok((current, false));
+        }
+        let root = root.to_path_buf();
+        let command = command.to_owned();
+        let saved = self.update(expected_revision, move |settings| {
+            settings.forget_command(&root, &command);
+            Ok(())
+        })?;
+        Ok((saved, true))
     }
 
     // ---- credentials ----------------------------------------------------------------------------------------
@@ -285,6 +352,65 @@ impl HostConfig {
             credentials.clone(),
         );
         Ok(config)
+    }
+}
+
+/// Remembers exact commands for one workspace in the user settings document.
+struct ProjectGrants {
+    runtime: RuntimeSettings,
+    root: PathBuf,
+    revision: Mutex<u64>,
+}
+
+impl ProjectGrants {
+    fn new(runtime: RuntimeSettings, root: PathBuf, revision: u64) -> Self {
+        Self {
+            runtime,
+            root,
+            revision: Mutex::new(revision),
+        }
+    }
+
+    fn expected(&self) -> u64 {
+        *self.revision.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn note(&self, result: Result<Settings, RuntimeSettingsError>) -> Result<Settings, ProjectStoreError> {
+        match result {
+            Ok(saved) => {
+                *self.revision.lock().unwrap_or_else(|error| error.into_inner()) = saved.revision;
+                Ok(saved)
+            }
+            Err(RuntimeSettingsError::Settings(SettingsError::RevisionConflict { expected, actual })) => {
+                *self.revision.lock().unwrap_or_else(|error| error.into_inner()) = actual;
+                Err(ProjectStoreError::RevisionConflict { expected, actual })
+            }
+            Err(_) => Err(ProjectStoreError::Failed),
+        }
+    }
+}
+
+impl ProjectCommandStore for ProjectGrants {
+    fn remember(&self, command: &str) -> Result<(), ProjectStoreError> {
+        self.note(
+            self.runtime
+                .remember_project_command(&self.root, command, self.expected()),
+        )?;
+        Ok(())
+    }
+
+    fn forget(&self, command: &str) -> Result<bool, ProjectStoreError> {
+        let expected = self.expected();
+        match self.runtime.forget_project_command(&self.root, command, expected) {
+            Ok((saved, removed)) => {
+                *self.revision.lock().unwrap_or_else(|error| error.into_inner()) = saved.revision;
+                Ok(removed)
+            }
+            Err(error) => match self.note(Err(error)) {
+                Err(error) => Err(error),
+                Ok(_) => Err(ProjectStoreError::Failed),
+            },
+        }
     }
 }
 
@@ -655,5 +781,45 @@ mod tests {
             runtime.load().unwrap(),
         );
         assert!(!shown.contains("sk-debug-leak"), "{shown}");
+    }
+
+    #[test]
+    fn a_stale_revision_does_not_write_a_project_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = runtime(dir.path(), store_with_env(&[]));
+        let seeded = seed(&runtime);
+        let project = dir.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        let command = "echo keep";
+
+        let stale = runtime.remember_project_command(&project, command, 0).unwrap_err();
+        assert!(matches!(
+            stale,
+            RuntimeSettingsError::Settings(SettingsError::RevisionConflict { expected: 0, actual: 1 })
+        ));
+        assert!(runtime.load().unwrap().commands_for(&project).is_empty());
+
+        let saved = runtime
+            .remember_project_command(&project, command, seeded.revision)
+            .unwrap();
+        assert_eq!(saved.commands_for(&project), vec![command.to_owned()]);
+        let again = runtime
+            .remember_project_command(&project, command, saved.revision)
+            .unwrap();
+        assert_eq!(
+            again.revision, saved.revision,
+            "an exact duplicate does not bump the revision"
+        );
+
+        let forgotten = runtime
+            .forget_project_command(&project, command, again.revision)
+            .unwrap();
+        assert!(forgotten.1);
+        assert!(forgotten.0.commands_for(&project).is_empty());
+        let missing = runtime
+            .forget_project_command(&project, command, forgotten.0.revision)
+            .unwrap();
+        assert!(!missing.1);
+        assert_eq!(missing.0.revision, forgotten.0.revision);
     }
 }
