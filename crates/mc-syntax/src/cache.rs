@@ -8,8 +8,10 @@ use tree_sitter::{Parser, Tree};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::block;
+use crate::errors;
 use crate::lang::Lang;
 use crate::outline::{self, Outline};
+use crate::symbol::{self, Symbol};
 
 /// Default number of parsed `(Lang, text)` entries retained per [`SyntaxCache`].
 pub const DEFAULT_CACHE_CAPACITY: usize = 32;
@@ -146,5 +148,25 @@ impl SyntaxCache {
     pub fn has_parse_errors(&mut self, text: &str, lang: Lang) -> bool {
         self.with_tree(text, lang, |tree| tree.root_node().has_error())
             .unwrap_or(true)
+    }
+
+    /// 1-based `(line, byte_column)` of the first error or missing node.
+    ///
+    /// `None` when the text parses cleanly, or when the parser produces no tree.
+    pub fn first_parse_error(&mut self, text: &str, lang: Lang) -> Option<(u32, u32)> {
+        self.with_tree(text, lang, errors::first_error_position).flatten()
+    }
+
+    /// Named constructs in source order. `None` when the parser produces no tree.
+    pub fn symbols(&mut self, text: &str, lang: Lang) -> Option<Vec<Symbol>> {
+        self.with_tree(text, lang, |tree| symbol::collect(text, lang, tree))
+    }
+
+    /// Symbols matching `query` (bare name or `Type::method` / `Type.method`).
+    ///
+    /// `None` when the parser produces no tree. `Some([])` when nothing matches.
+    pub fn find_symbols(&mut self, text: &str, lang: Lang, query: &str) -> Option<Vec<Symbol>> {
+        let all = self.symbols(text, lang)?;
+        Some(all.into_iter().filter(|sym| symbol::matches(sym, query)).collect())
     }
 }

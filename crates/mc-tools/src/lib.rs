@@ -2,10 +2,11 @@
 //!
 //! The agent crate owns the tool trait. This crate stays trait-agnostic: each function takes
 //! JSON arguments and returns a [`ToolOutput`]. Snapshots and seen lines go into [`mc_store::Store`].
-//! Structural outlines are not computed here — [`OutlineSource`] is the hook `mc-syntax` will fill.
+//! Structural outlines come from [`SyntaxOutline`] (`mc-syntax`). [`OutlineSource`] is the hook.
 
 mod dirlist;
 mod messages;
+mod outline_syntax;
 mod read;
 mod resolve;
 mod search;
@@ -17,6 +18,7 @@ use mc_fs::WorkspaceFs;
 use mc_store::{CallId, Store};
 use mc_text::Eol;
 
+pub use outline_syntax::SyntaxOutline;
 pub use read::read;
 pub use search::search;
 pub use write::write;

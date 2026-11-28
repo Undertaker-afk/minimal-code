@@ -4299,6 +4299,7 @@ version = "0.0.1"
 dependencies = [
  "mc-core",
  "mc-text",
+ "mc-tokens",
  "tree-sitter",
  "tree-sitter-bash",
  "tree-sitter-c",
@@ -4342,6 +4343,7 @@ dependencies = [
  "mc-fs",
  "mc-search",
  "mc-store",
+ "mc-syntax",
  "mc-text",
  "serde_json",
  "tempfile",

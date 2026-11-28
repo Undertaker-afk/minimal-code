@@ -3,9 +3,11 @@
 
 mod block;
 mod cache;
+mod errors;
 mod lang;
 mod lines;
 mod outline;
+mod symbol;
 
 use std::cell::RefCell;
 
@@ -15,6 +17,7 @@ pub use cache::{DEFAULT_CACHE_CAPACITY, DEFAULT_MAX_CACHE_BYTES, SyntaxCache};
 pub use lang::Lang;
 pub use mc_text::LineRange;
 pub use outline::Outline;
+pub use symbol::Symbol;
 
 thread_local! {
     static DEFAULT_CACHE: RefCell<SyntaxCache> = RefCell::new(SyntaxCache::new());
@@ -40,4 +43,30 @@ pub fn enclosing_chain(text: &str, lang: Lang, line: LineNo) -> Vec<(String, Str
 /// Return `true` if `text` has any tree-sitter parse error or missing node in `lang` (PLAN.md §8.4).
 pub fn has_parse_errors(text: &str, lang: Lang) -> bool {
     DEFAULT_CACHE.with(|cache| cache.borrow_mut().has_parse_errors(text, lang))
+}
+
+/// 1-based `(line, byte_column)` of the first error or missing node.
+///
+/// `None` when `text` parses cleanly, or when the parser produces no tree.
+/// Column is a byte column, matching tree-sitter's `Point`.
+pub fn first_parse_error(text: &str, lang: Lang) -> Option<(u32, u32)> {
+    DEFAULT_CACHE.with(|cache| cache.borrow_mut().first_parse_error(text, lang))
+}
+
+/// Named constructs in source order (kind, name, `::` path, line range, nesting depth).
+///
+/// `None` when the parser produces no tree.
+pub fn symbols(text: &str, lang: Lang) -> Option<Vec<Symbol>> {
+    DEFAULT_CACHE.with(|cache| cache.borrow_mut().symbols(text, lang))
+}
+
+/// Symbols matching `query`.
+///
+/// `query` is a bare name (`apply_ops`) or a qualified form (`Applier::apply_ops`,
+/// `Greeter.greet`). `.` and `::` are the same separator. A qualified query also matches
+/// a longer path that ends at those segments (`Point::long_fn` matches `app::Point::long_fn`).
+///
+/// `None` when the parser produces no tree. `Some([])` when the file parses but nothing matches.
+pub fn find_symbols(text: &str, lang: Lang, query: &str) -> Option<Vec<Symbol>> {
+    DEFAULT_CACHE.with(|cache| cache.borrow_mut().find_symbols(text, lang, query))
 }

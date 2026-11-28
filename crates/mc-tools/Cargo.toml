@@ -12,6 +12,7 @@ mc-core = { path = "../mc-core" }
 mc-fs = { path = "../mc-fs" }
 mc-search = { path = "../mc-search" }
 mc-store = { path = "../mc-store" }
+mc-syntax = { path = "../mc-syntax" }
 mc-text = { path = "../mc-text" }
 serde_json = "1.0.145"
 
