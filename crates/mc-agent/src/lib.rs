@@ -31,5 +31,5 @@ pub use guard::{
 pub use ledger::{FileLedger, LedgerSink, MemoryLedger, NullLedger};
 pub use prompt::{PromptParts, PromptVariant, build_system_prompt};
 pub use registry::{DefinitionOptions, RegistryError, ToolRegistry, canonical, canonical_string};
-pub use tool::{Effect, LedgerInfo, Tool, ToolCtx, ToolResult, WritePaths, classify};
+pub use tool::{CommandResult, CommandState, Effect, LedgerInfo, Tool, ToolCtx, ToolResult, WritePaths, classify};
 pub use transcript::{AssistantBlock, CallRecord, CallResult, Entry, Transcript, WireFormat};

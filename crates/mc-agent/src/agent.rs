@@ -618,6 +618,7 @@ impl Agent {
                         text: INTERRUPTED_NOT_RUN.into(),
                         is_error: true,
                         origin: ResultOrigin::Interrupted,
+                        command: None,
                     },
                 );
                 CallResult {
@@ -746,6 +747,7 @@ impl Agent {
                         text: result.text.clone(),
                         is_error: result.is_error,
                         origin: ResultOrigin::Tool,
+                        command: result.command.clone(),
                     },
                 );
                 result
@@ -809,6 +811,7 @@ impl Agent {
                 text: text.clone(),
                 is_error,
                 origin,
+                command: None,
             },
         );
         CallResult {

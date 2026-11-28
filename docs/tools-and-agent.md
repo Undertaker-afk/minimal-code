@@ -13,12 +13,18 @@ its guards, and the event/ledger outputs. Planned tools and context features are
 | `grammar()` | Optional Lark grammar for OpenAI Responses custom (freeform) tools. |
 | `parallel_safe()` | `true` means read-only and safe alongside other reads. |
 | `write_paths(args)` | Paths this specific call writes; overrides `parallel_safe` when not `None`. `Global` means "may touch anything". |
-| `execute(args, ctx)` | Async work. Returns `ToolResult { text, is_error, ledger }`. |
+| `execute(args, ctx)` | Async work. Returns `ToolResult { text, is_error, ledger, command }`. |
 
 `ToolCtx` carries the provider call id, 1-based turn number, a cancellation token, and `progress(text)` for UI-only
 partial output. Tools must be **cancel-safe**: the future is dropped on interrupt, so edits should be atomic and
 child processes should die with their parent. `ToolResult::with_ledger` reports optional ledger facts (`fmt`, `ops`,
 `files`, `remapped`, `seen_added`, ...); the loop fills the rest.
+
+`ToolResult::with_command` attaches typed facts for developer commands: `CommandResult { state, exit_code, duration,
+truncated, job_id }` where `state` is `exited`, `running`, `launch_failed`, `denied` or `cancelled`. Only `exited`
+carries an `exit_code`; a denial or cancellation is never reported as an exit. The loop forwards these fields on
+`AgentEvent::ToolResult.command`, and `--json` emits them under a nested `command` object. The rendered `text`
+is unchanged and remains the single source of truth for the transcript.
 
 [`classify`](../crates/mc-agent/src/tool.rs) turns a tool + args into an `Effect`:
 

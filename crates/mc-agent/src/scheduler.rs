@@ -38,7 +38,9 @@ pub struct Job {
 /// How a job ended.
 #[derive(Debug)]
 pub enum Outcome {
-    Done(ToolResult),
+    // Boxed: a tool result now carries optional command metadata, which makes
+    // this variant much larger than `Interrupted`.
+    Done(Box<ToolResult>),
     /// Dropped by an interrupt. `started` tells whether execution had begun.
     Interrupted {
         started: bool,
@@ -143,7 +145,7 @@ pub async fn run_jobs(
                 // Aborted by us: reported as interrupted below.
                 Err(_) => return,
             };
-            outcomes[i] = Some(Outcome::Done(on_done(&jobs[i], result)));
+            outcomes[i] = Some(Outcome::Done(Box::new(on_done(&jobs[i], result))));
         };
 
     while !pending.is_empty() {
