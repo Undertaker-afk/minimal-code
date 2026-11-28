@@ -33,14 +33,14 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     task::{Context, Poll},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use mc_agent::{Agent, AgentEvent, AgentHandle, AssistantBlock, Entry, FinishReason, RestoredTotals, Transcript};
 use mc_attach::{AttachmentError, AttachmentLimits, MediaCaps, UserInput, validate_turn};
 use mc_changes::UncommittedChange;
 use mc_llm::ContentBlock;
-use mc_tokens::Usage;
+use mc_tokens::{Usage, cache_hit_ratio};
 use tokio::{
     runtime::Handle,
     sync::{
@@ -84,6 +84,124 @@ pub enum Mode {
 impl Mode {
     pub fn is_plan(self) -> bool {
         self == Self::Plan
+    }
+}
+
+/// Best-effort explanation of a prompt-cache miss (PLAN.md §21.9).
+///
+/// The runtime only reports a cause it actually knows. A miss it cannot attribute is `Unknown`; we never
+/// silently guess. `None` in [`CacheStats`] means the last request read from cache (or had no input).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CacheMissCause {
+    /// The tool definitions changed between requests (a mode switch that alters the toolset, for example).
+    ToolDefinitionsChanged,
+    /// The conversation history was replaced or edited (resume/restore from a snapshot).
+    HistoryEdited,
+    /// Longer than the provider's cache TTL elapsed since the previous request.
+    TtlExpired,
+    /// The active model changed; caches belong to a model.
+    ModelSwitched,
+    /// A miss was observed but the runtime has no fact explaining it.
+    Unknown,
+}
+
+impl CacheMissCause {
+    /// Stable lowercase name for clients that do not want to parse `Debug`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ToolDefinitionsChanged => "tool_definitions_changed",
+            Self::HistoryEdited => "history_edited",
+            Self::TtlExpired => "ttl_expired",
+            Self::ModelSwitched => "model_switched",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// Fallback prompt-cache TTL (five minutes) for providers without a known value.
+pub const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+
+/// Best-effort prompt-cache TTL for a provider id. TTLs are advisory: a hit inside the window is not guaranteed.
+pub fn cache_ttl_for(provider: &str) -> Duration {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "openai" | "azure" | "tnt-flo" => Duration::from_secs(10 * 60),
+        _ => DEFAULT_CACHE_TTL,
+    }
+}
+
+/// Cache-hit ratios for the last request and for the whole session (PLAN.md §12.5, §21.9).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CacheStats {
+    /// `cache_read / total_input` for the most recent request; `0.0` when it had no input tokens.
+    pub turn_hit_ratio: f64,
+    /// `cache_read / total_input` over every request in the session.
+    pub session_hit_ratio: f64,
+    /// Input-side tokens in the most recent request.
+    pub turn_input: u64,
+    /// Cache-read tokens in the most recent request.
+    pub turn_cache_read: u64,
+    /// Input-side tokens over the session.
+    pub session_input: u64,
+    /// Cache-read tokens over the session.
+    pub session_cache_read: u64,
+    /// Cause of the last full cache miss; `None` when the last request read from the cache.
+    pub last_miss_cause: Option<CacheMissCause>,
+}
+
+impl CacheStats {
+    fn observe(&mut self, usage: Usage, cause: Option<CacheMissCause>) {
+        let input = usage.total_input();
+        let read = u64::from(usage.cache_read);
+        self.turn_hit_ratio = usage.cache_hit_ratio();
+        self.turn_input = input;
+        self.turn_cache_read = read;
+        self.session_input = self.session_input.saturating_add(input);
+        self.session_cache_read = self.session_cache_read.saturating_add(read);
+        self.session_hit_ratio = cache_hit_ratio(self.session_cache_read, self.session_input);
+        self.last_miss_cause = cause;
+    }
+}
+
+/// Keeps [`CacheStats`] up to date and attributes misses from facts the runtime has: a model switch, a change to
+/// the tool definitions, an edited history, or a gap longer than the provider's TTL.
+#[derive(Debug, Default)]
+struct CacheTracker {
+    stats: CacheStats,
+    last_request: Option<Instant>,
+    pending_cause: Option<CacheMissCause>,
+}
+
+impl CacheTracker {
+    fn note_model_switch(&mut self) {
+        self.pending_cause = Some(CacheMissCause::ModelSwitched);
+    }
+
+    fn note_history_edited(&mut self) {
+        self.pending_cause = Some(CacheMissCause::HistoryEdited);
+    }
+
+    fn note_tools_changed(&mut self) {
+        self.pending_cause = Some(CacheMissCause::ToolDefinitionsChanged);
+    }
+
+    fn observe_request(&mut self, usage: Usage, now: Instant, ttl: Duration) {
+        let pending = self.pending_cause.take();
+        let cause = if usage.cache_read == 0 && usage.total_input() > 0 {
+            Some(pending.unwrap_or_else(|| {
+                if self
+                    .last_request
+                    .is_some_and(|at| now.saturating_duration_since(at) > ttl)
+                {
+                    CacheMissCause::TtlExpired
+                } else {
+                    CacheMissCause::Unknown
+                }
+            }))
+        } else {
+            None
+        };
+        self.stats.observe(usage, cause);
+        self.last_request = Some(now);
     }
 }
 
@@ -237,6 +355,8 @@ pub struct SessionInfo {
     pub turns: u32,
     pub usage: Usage,
     pub usd: f64,
+    /// Cache-hit ratios for the last request and the session, plus the last best-effort miss cause.
+    pub cache: CacheStats,
     /// Queued follow-ups.
     pub queued: usize,
     pub queue_held: bool,
@@ -392,6 +512,8 @@ struct State {
     turns: u32,
     usage: Usage,
     usd: f64,
+    /// Live cache ratios and the cause of the last miss; updated from `AgentEvent::Usage`.
+    cache: CacheTracker,
     closed: bool,
     queue: VecDeque<QueuedPrompt>,
     queue_held: bool,
@@ -800,6 +922,11 @@ impl Session {
             revision,
         };
         let (session, events) = Self::from_parts(host, agent, rt, channel, init);
+        {
+            let mut s = session.shared.lock();
+            // The transcript was replaced from the snapshot, so the next request rewrites a cold cache.
+            s.cache.note_history_edited();
+        }
         session.shared.send(SessionEvent::Resumed {
             session_id,
             last_run,
@@ -866,6 +993,7 @@ impl Session {
             model: agent.config().model.clone(),
             usage: agent.usage(),
             usd: agent.spent_usd(),
+            cache: CacheTracker::default(),
             turns: agent.turns(),
             agent: Some(agent),
             running: None,
@@ -996,6 +1124,7 @@ impl Session {
             turns: s.turns,
             usage: s.usage,
             usd: s.usd,
+            cache: s.cache.stats,
             queued: s.queue.len(),
             queue_held: s.queue_held,
             closed: s.closed,
@@ -1281,8 +1410,15 @@ impl Session {
         if s.closed {
             return Err(SessionError::Closed);
         }
-        let agent = s.agent.as_mut().ok_or(SessionError::Busy)?;
-        agent.set_plan_mode(mode.is_plan());
+        let tools_changed = {
+            let agent = s.agent.as_mut().ok_or(SessionError::Busy)?;
+            let before = agent.tools_fingerprint();
+            agent.set_plan_mode(mode.is_plan());
+            agent.tools_fingerprint() != before
+        };
+        if tools_changed {
+            s.cache.note_tools_changed();
+        }
         if s.mode != mode {
             s.mode = mode;
             self.shared.send(SessionEvent::ModeChanged(mode));
@@ -1321,6 +1457,7 @@ impl Session {
             .apply_switch(agent, switch)
             .map_err(SessionError::Model)?;
         s.model = id.clone();
+        s.cache.note_model_switch();
         self.shared.send(SessionEvent::ModelChanged { model: id });
         self.shared.save_locked(&mut s);
         Ok(())
@@ -1473,6 +1610,19 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
     let forward = async {
         let mut finished = None;
         while let Some(event) = rx.recv().await {
+            if let AgentEvent::Usage { usage, .. } = &event {
+                // Update before forwarding so a UI reacting to the usage event sees current ratios via `info()`.
+                let now = Instant::now();
+                let mut s = shared.lock();
+                let ttl = shared
+                    .host
+                    .registry()
+                    .get(&s.model)
+                    .map(|spec| cache_ttl_for(&spec.provider))
+                    .unwrap_or(DEFAULT_CACHE_TTL);
+                s.cache.observe_request(*usage, now, ttl);
+                drop(s);
+            }
             if matches!(event, AgentEvent::Finished(_)) {
                 // Held back until the agent is stored again, so a front-end that reacts to it can prompt at once.
                 finished = Some(event);
@@ -1586,4 +1736,94 @@ fn assistant_reply_text(records: &[TranscriptRecord]) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn usage(input: u32, cache_read: u32) -> Usage {
+        Usage {
+            input,
+            cache_read,
+            ..Usage::default()
+        }
+    }
+
+    #[test]
+    fn cache_stats_handle_zero_input_and_accumulate() {
+        let mut tracker = CacheTracker::default();
+        let now = Instant::now();
+
+        tracker.observe_request(Usage::default(), now, DEFAULT_CACHE_TTL);
+        assert_eq!(tracker.stats.turn_hit_ratio, 0.0);
+        assert_eq!(tracker.stats.session_hit_ratio, 0.0);
+        assert_eq!(tracker.stats.turn_input, 0);
+        assert_eq!(tracker.stats.last_miss_cause, None, "no input means no miss");
+
+        tracker.observe_request(usage(50, 50), now, DEFAULT_CACHE_TTL);
+        assert_eq!(tracker.stats.turn_hit_ratio, 0.5);
+        assert_eq!(tracker.stats.session_hit_ratio, 0.5);
+        assert_eq!(tracker.stats.session_input, 100);
+
+        tracker.observe_request(usage(50, 50), now, DEFAULT_CACHE_TTL);
+        assert_eq!(tracker.stats.session_input, 200);
+        assert_eq!(tracker.stats.session_cache_read, 100);
+        assert_eq!(tracker.stats.session_hit_ratio, 0.5);
+
+        tracker.observe_request(usage(100, 0), now, DEFAULT_CACHE_TTL);
+        assert_eq!(tracker.stats.turn_hit_ratio, 0.0);
+        assert_eq!(tracker.stats.session_hit_ratio, 1.0 / 3.0);
+        assert_eq!(tracker.stats.last_miss_cause, Some(CacheMissCause::Unknown));
+    }
+
+    #[test]
+    fn miss_cause_after_model_switch_is_attributed_once() {
+        let mut tracker = CacheTracker::default();
+        let now = Instant::now();
+        tracker.observe_request(usage(100, 50), now, DEFAULT_CACHE_TTL);
+        tracker.note_model_switch();
+        tracker.observe_request(usage(100, 0), now, DEFAULT_CACHE_TTL);
+        assert_eq!(tracker.stats.last_miss_cause, Some(CacheMissCause::ModelSwitched));
+        // The cause belongs to the next request only, even if that request misses again.
+        tracker.observe_request(usage(100, 0), now, DEFAULT_CACHE_TTL);
+        assert_eq!(tracker.stats.last_miss_cause, Some(CacheMissCause::Unknown));
+        // A hit clears the reported cause.
+        tracker.note_model_switch();
+        tracker.observe_request(usage(100, 20), now, DEFAULT_CACHE_TTL);
+        assert_eq!(tracker.stats.last_miss_cause, None);
+    }
+
+    #[test]
+    fn miss_cause_after_ttl_and_unknown_within_ttl() {
+        let ttl = cache_ttl_for("anthropic");
+        assert!(ttl > Duration::ZERO);
+        assert_eq!(cache_ttl_for("mystery-provider"), DEFAULT_CACHE_TTL);
+        let start = Instant::now();
+
+        let mut tracker = CacheTracker::default();
+        tracker.observe_request(usage(100, 50), start, ttl);
+        tracker.observe_request(usage(100, 0), start + ttl + Duration::from_secs(1), ttl);
+        assert_eq!(tracker.stats.last_miss_cause, Some(CacheMissCause::TtlExpired));
+
+        let mut tracker = CacheTracker::default();
+        tracker.observe_request(usage(100, 50), start, ttl);
+        tracker.observe_request(usage(100, 0), start + Duration::from_secs(1), ttl);
+        assert_eq!(tracker.stats.last_miss_cause, Some(CacheMissCause::Unknown));
+    }
+
+    #[test]
+    fn tools_changed_and_history_edited_causes_are_recorded() {
+        let mut tracker = CacheTracker::default();
+        let now = Instant::now();
+        tracker.note_tools_changed();
+        tracker.observe_request(usage(100, 0), now, DEFAULT_CACHE_TTL);
+        assert_eq!(
+            tracker.stats.last_miss_cause,
+            Some(CacheMissCause::ToolDefinitionsChanged)
+        );
+        tracker.note_history_edited();
+        tracker.observe_request(usage(100, 0), now, DEFAULT_CACHE_TTL);
+        assert_eq!(tracker.stats.last_miss_cause, Some(CacheMissCause::HistoryEdited));
+    }
 }

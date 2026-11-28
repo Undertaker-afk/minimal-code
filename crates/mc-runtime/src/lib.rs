@@ -64,8 +64,9 @@ pub use mc_settings::{
 pub use probe::{ProbeFailure, ProbeOutcome, ProbeReport, ProbeTarget, probe_connection, probe_saved_provider};
 pub use provider::{ProviderFactory, default_provider_factory, provider, provider_with};
 pub use session::{
-    ConflictReason, INTERRUPTED_BY_RESTART, Mode, RunId, Session, SessionError, SessionEvent, SessionEvents,
-    SessionInfo, SessionOptions, UndoConflict, UndoFailure, UndoReport, UndoneAction, UndoneChange,
+    CacheMissCause, CacheStats, ConflictReason, DEFAULT_CACHE_TTL, INTERRUPTED_BY_RESTART, Mode, RunId, Session,
+    SessionError, SessionEvent, SessionEvents, SessionInfo, SessionOptions, UndoConflict, UndoFailure, UndoReport,
+    UndoneAction, UndoneChange, cache_ttl_for,
 };
 pub use settings::{CREDENTIAL_SERVICE, CredentialStatus, RuntimeSettings, RuntimeSettingsError};
 pub use snapshot::{

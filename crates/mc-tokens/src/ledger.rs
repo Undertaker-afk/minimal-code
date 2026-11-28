@@ -46,6 +46,20 @@ impl Usage {
     pub fn total_output(&self) -> u64 {
         self.output as u64 + self.reasoning as u64
     }
+
+    /// Fraction of input-side tokens served from the prompt cache (PLAN.md §12.5, §21.9).
+    pub fn cache_hit_ratio(&self) -> f64 {
+        cache_hit_ratio(self.cache_read as u64, self.total_input())
+    }
+}
+
+/// Cache-hit ratio from raw counts. Zero input yields `0.0`, never `NaN`.
+pub fn cache_hit_ratio(cache_read: u64, total_input: u64) -> f64 {
+    if total_input == 0 {
+        0.0
+    } else {
+        cache_read as f64 / total_input as f64
+    }
 }
 
 /// A request event (`t:"req"`).
@@ -388,12 +402,10 @@ impl LedgerIndex {
 
     /// Cache-hit ratio over observed requests.
     pub fn cache_hit_ratio(&self) -> f64 {
-        let denom = self.input_tokens + self.cache_write_tokens + self.cache_read_tokens;
-        if denom == 0 {
-            0.0
-        } else {
-            self.cache_read_tokens as f64 / denom as f64
-        }
+        cache_hit_ratio(
+            self.cache_read_tokens,
+            self.input_tokens + self.cache_write_tokens + self.cache_read_tokens,
+        )
     }
 
     /// Average startup tax over observed samples.
@@ -525,6 +537,18 @@ mod tests {
         assert_eq!(idx.tools["read"].calls, 1);
         assert_eq!(idx.tools["read"].result_tokens, 400);
         assert_eq!(idx.tasks["t1"].done, Some(true));
+    }
+
+    #[test]
+    fn cache_hit_ratio_handles_zero_input() {
+        assert_eq!(cache_hit_ratio(0, 0), 0.0);
+        assert_eq!(Usage::default().cache_hit_ratio(), 0.0);
+        assert_eq!(
+            cache_hit_ratio(50, 100),
+            0.5,
+            "cache read / (uncached + cache write + cache read)"
+        );
+        assert_eq!(LedgerIndex::new().cache_hit_ratio(), 0.0);
     }
 
     #[test]

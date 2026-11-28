@@ -329,6 +329,7 @@ mod tests {
             is_error: false,
             origin: ResultOrigin::Tool,
             command: Some(CommandResult::exited(7, Duration::from_millis(2_500), true)),
+            tokens: None,
         };
         let value = event_json(&event).expect("jsonl value");
         assert_eq!(value["type"], "item.tool.result");
@@ -346,6 +347,7 @@ mod tests {
             is_error: true,
             origin: ResultOrigin::Rejected,
             command: Some(CommandResult::denied(Duration::ZERO)),
+            tokens: None,
         };
         let value = event_json(&denied).expect("jsonl value");
         assert_eq!(value["command"]["state"], "denied");

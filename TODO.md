@@ -104,6 +104,7 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 - [X] Share slash command metadata and validated `@` workspace completion with every front-end ([composer](crates/mc-runtime/src/composer.rs), B7).
 - [ ] Migrate `mc-tui` (`composer.rs`, `input.rs`, `state.rs`) and `mc-cli` (`main.rs`) to `mc_runtime::composer` — their owner does this.
 - [ ] Expose questions, checklist updates and live task history through session events.
+- [X] Expose per-tool token counts, cache-hit ratios with best-effort miss causes and expensive-result hints ([agent events](crates/mc-agent/src/event.rs), [session](crates/mc-runtime/src/session.rs), [token ledger](crates/mc-tokens/src/ledger.rs)).
 
 - [X] Build the GPUI frontend crate with a sidebar, chat view and composer ([frontend](crates/mc-frontend/src/main.rs)).
 - [X] Provide activity indicators using mock data ([activity](crates/mc-frontend/src/activity.rs)).

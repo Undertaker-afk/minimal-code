@@ -24,6 +24,59 @@ pub enum ResultOrigin {
     Rejected,
 }
 
+/// Result-token threshold above which a tool row is flagged as expensive for the UI (PLAN.md §12.5).
+///
+/// This is a display hint only: the result text sent to the model is never changed.
+pub const EXPENSIVE_RESULT_TOKENS: u32 = 2_000;
+
+/// A token count attached to a tool call or result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenCount {
+    /// Exact count from the active model's tokenizer.
+    Known(u32),
+    /// No tokenizer is configured for the active model; only a bytes/4 estimate exists in the ledger.
+    Unknown,
+}
+
+impl TokenCount {
+    /// Builds a known count, saturating at `u32::MAX`.
+    pub fn known(count: usize) -> Self {
+        Self::Known(count.min(u32::MAX as usize) as u32)
+    }
+
+    /// The count when a tokenizer was available.
+    pub fn value(self) -> Option<u32> {
+        match self {
+            Self::Known(n) => Some(n),
+            Self::Unknown => None,
+        }
+    }
+
+    pub fn is_known(self) -> bool {
+        matches!(self, Self::Known(_))
+    }
+}
+
+/// Token counts for one tool call, carried on [`AgentEvent::ToolResult`] for the per-tool meter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolTokens {
+    /// Tokens in the canonical JSON of the call arguments.
+    pub call: TokenCount,
+    /// Tokens in the result text as it enters the transcript.
+    pub result: TokenCount,
+}
+
+impl ToolTokens {
+    pub fn new(call: TokenCount, result: TokenCount) -> Self {
+        Self { call, result }
+    }
+
+    /// True when the result exceeds [`EXPENSIVE_RESULT_TOKENS`]; a UI hint only, never model-visible.
+    pub fn is_expensive(&self) -> bool {
+        matches!(self.result, TokenCount::Known(n) if n > EXPENSIVE_RESULT_TOKENS)
+    }
+}
+
 /// Why a mid-run user message entered the transcript.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InjectKind {
@@ -101,6 +154,9 @@ pub enum AgentEvent {
         origin: ResultOrigin,
         /// Typed facts for developer command tools; `None` for other tools and guarded results.
         command: Option<CommandResult>,
+        /// Token counts for the call arguments and result; `None` when the producer cannot count them.
+        /// Never changes the text sent to the model.
+        tokens: Option<ToolTokens>,
     },
     /// Provider usage for one request.
     Usage {
