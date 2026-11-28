@@ -13,6 +13,55 @@ fn count() -> Arc<Mutex<u32>> {
 }
 
 #[tokio::test]
+async fn plan_mode_blocks_mutation_until_build_is_selected() {
+    let writes = count();
+    let attempt = |id| Script::new().call(id, "write", "{}").stop(StopReason::ToolUse);
+    let done = || Script::new().text("done").stop(StopReason::EndTurn);
+    let mut r = rig(
+        vec![attempt("a"), done(), attempt("b"), done()],
+        vec![echo_read("write", writes.clone())],
+        |_| {},
+    );
+    r.agent.set_plan_mode(true);
+    let (_, events) = run(&mut r.agent, "Inspect").await;
+    assert_eq!(*writes.lock().unwrap(), 0);
+    assert!(events.iter().any(
+        |event| matches!(event, AgentEvent::ToolResult { is_error: true, text, .. } if text.contains("Plan mode"))
+    ));
+    r.agent.set_plan_mode(false);
+    run(&mut r.agent, "Apply").await;
+    assert_eq!(*writes.lock().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn switching_models_preserves_history_but_drops_old_opaque_replay() {
+    let mut r = rig(
+        vec![
+            Script::new()
+                .event(mc_llm::Event::ThinkingBlock(mc_llm::OpaqueBlock {
+                    value: json!({"secret": true}),
+                }))
+                .text("first answer")
+                .stop(StopReason::EndTurn),
+        ],
+        vec![],
+        |_| {},
+    );
+    run(&mut r.agent, "first prompt").await;
+    let next =
+        mc_agent::testing::ScriptedProvider::new(vec![Script::new().text("next").stop(StopReason::EndTurn).build()]);
+    r.agent
+        .switch_model(next.clone(), AgentConfig::new("next-model", "system"))
+        .unwrap();
+    run(&mut r.agent, "follow-up").await;
+    let requests = next.requests();
+    assert_eq!(requests[0].model, "next-model");
+    let history = format!("{:?}", requests[0].messages);
+    assert!(history.contains("first answer") && history.contains("first prompt"));
+    assert!(!history.contains("secret"));
+}
+
+#[tokio::test]
 async fn text_only_turn_finishes_done() {
     let mut r = rig(
         vec![

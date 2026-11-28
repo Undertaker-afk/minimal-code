@@ -34,6 +34,11 @@ pub(crate) fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
         Span::raw("  "),
         Span::styled(&state.model, Style::default().fg(theme::TEXT)),
         Span::raw("  "),
+        Span::styled(
+            if state.plan_mode { "Plan" } else { "Build" },
+            Style::default().fg(theme::ACCENT),
+        ),
+        Span::raw("  "),
         Span::styled(format!("turn {}", state.turn), Style::default().fg(theme::MUTED)),
         Span::raw("  "),
         Span::styled(&state.status, Style::default().fg(theme::MUTED)),

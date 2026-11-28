@@ -303,7 +303,7 @@ async fn run(args: Args) -> Result<u8, String> {
         .or_else(|| env::var("MC_MODEL").ok())
         .ok_or("select a model with --model or MC_MODEL")?;
     let spec = registry.require(&model).map_err(|e| e.to_string())?;
-    let provider = provider(spec)?;
+    let initial_provider = provider(spec)?;
     let instructions = if args.bare {
         None
     } else {
@@ -311,7 +311,7 @@ async fn run(args: Args) -> Result<u8, String> {
             .iter()
             .find_map(|p| std::fs::read_to_string(p).ok())
     };
-    let mut cfg = AgentConfig::from_registry(&registry, &model, instructions).map_err(|e| e.to_string())?;
+    let mut cfg = AgentConfig::from_registry(&registry, &model, instructions.clone()).map_err(|e| e.to_string())?;
     cfg.budget = Budget {
         max_usd: args.max_usd,
         ..Budget::default()
@@ -339,14 +339,30 @@ async fn run(args: Args) -> Result<u8, String> {
             }))
             .map_err(|e| e.to_string())?;
     }
-    let mut agent = Agent::new(provider, tools, cfg, Arc::new(NullLedger)).map_err(|e| e.to_string())?;
+    let mut agent = Agent::new(initial_provider, tools, cfg, Arc::new(NullLedger)).map_err(|e| e.to_string())?;
+    let switch_model = |agent: &mut Agent, id: &str| -> Result<(), String> {
+        if agent.config().model == id {
+            return Ok(());
+        }
+        let spec = registry.require(id).map_err(|e| e.to_string())?;
+        let config = AgentConfig::from_registry(&registry, id, instructions.clone()).map_err(|e| e.to_string())?;
+        agent.switch_model(provider(spec)?, config).map_err(|e| e.to_string())
+    };
     if args.tui {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err("--tui requires an interactive terminal".into());
         }
-        let result = mc_tui::run_tui(agent, model, None, WorkspaceFs::new(&root).map_err(|e| e.to_string())?)
-            .await
-            .map_err(|e| e.to_string())?;
+        let models: Vec<_> = registry.models.keys().cloned().collect();
+        let result = mc_tui::run_tui(
+            agent,
+            model,
+            None,
+            WorkspaceFs::new(&root).map_err(|e| e.to_string())?,
+            &models,
+            switch_model,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
         return Ok(result.summary.map_or(0, |summary| exit_code(summary.reason)));
     }
     let jsonl = args.json;
@@ -373,7 +389,25 @@ async fn run(args: Args) -> Result<u8, String> {
                 "" => {}
                 "/quit" | "/exit" => return Ok(status),
                 "/help" => eprintln!("{}", mc_tui::command_help()),
-                "/model" => eprintln!("{model}"),
+                "/model" => eprintln!(
+                    "Current model: {}. Available: {}",
+                    agent.config().model,
+                    registry.models.keys().cloned().collect::<Vec<_>>().join(", ")
+                ),
+                "/plan" => {
+                    agent.set_plan_mode(true);
+                    eprintln!("Plan mode");
+                }
+                "/build" => {
+                    agent.set_plan_mode(false);
+                    eprintln!("Build mode");
+                }
+                command if command.starts_with("/model ") => {
+                    match switch_model(&mut agent, command["/model ".len()..].trim()) {
+                        Ok(()) => eprintln!("Using {}", agent.config().model),
+                        Err(error) => eprintln!("{error}"),
+                    }
+                }
                 "/thinking" => {
                     show_summary = !show_summary;
                     eprintln!("Reasoning summaries: {}", if show_summary { "on" } else { "off" });

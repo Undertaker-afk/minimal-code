@@ -125,16 +125,27 @@ impl Transcript {
     /// Lowers the transcript to provider messages. Pure and deterministic: lowering a longer transcript yields a
     /// message list whose prefix equals the shorter one's (cache-safe).
     pub fn lower(&self, wire: WireFormat) -> Vec<Message> {
+        self.lower_since(wire, 0)
+    }
+
+    pub(crate) fn lower_since(&self, wire: WireFormat, replay_opaque_from: usize) -> Vec<Message> {
         let mut out = Vec::with_capacity(self.entries.len());
-        for entry in &self.entries {
+        for (index, entry) in self.entries.iter().enumerate() {
             match entry {
                 Entry::User(text) => out.push(Message::User {
                     content: vec![ContentBlock::Text(text.clone())],
                 }),
                 Entry::System(text) => out.push(Message::System { content: text.clone() }),
-                Entry::Assistant(blocks) => out.push(Message::Assistant {
-                    content: blocks.iter().map(lower_block).collect(),
-                }),
+                Entry::Assistant(blocks) => {
+                    let content: Vec<_> = blocks
+                        .iter()
+                        .filter(|block| index >= replay_opaque_from || !matches!(block, AssistantBlock::Thinking(_)))
+                        .map(lower_block)
+                        .collect();
+                    if !content.is_empty() {
+                        out.push(Message::Assistant { content });
+                    }
+                }
                 Entry::ToolResults { results, notes } => match wire {
                     WireFormat::Anthropic => {
                         out.push(Message::ToolResults {

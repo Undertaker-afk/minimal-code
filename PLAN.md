@@ -2500,6 +2500,28 @@ through both GPUI and headless acceptance tests before calling M7 complete.
 | Restart and cleanup | Reopen the app during a wait, an approval, or an integration. Recover the visible state from the journal. Cancel the task group with one action and inspect any remaining branches or dirty worktrees before cleanup. |
 | Build contention | Run two children without serializing them on one writable Cargo target directory. Measure separate target directories with a shared compiler cache when available. Report queue, build, and provider time separately. |
 
+#### 21.3.6 Agent-to-agent requests
+
+Give sibling tasks a session-scoped inbox managed by the supervisor. A task can request an API change, ask a
+question or offer help while another task is running. Keep child identity, permissions and budget attached to
+each request. The recipient can accept, propose an alternative, decline or resolve the request with evidence.
+The parent can inspect the exchange and resolve ownership disputes.
+
+- Expose a bounded send/reply operation through the task interface. For separate worker processes, use framed
+  messages over a host-owned pipe or inherited stdio. In-process workers use the same protocol over channels.
+  Derive the sender from its authenticated worker connection. Validate the recipient and session, cap payloads
+  and queue depth, and journal message IDs, correlation IDs and delivery acknowledgements for restart recovery.
+- Deliver requests at safe turn boundaries. Support a dependency wait that releases the execution slot.
+  Detect cycles before blocking and notify the parent if the owner is unavailable or the request exceeds its
+  deadline. Deliver the relevant request and replies to the model instead of replaying the whole inbox.
+- For an API dependency, include the affected path or symbol, proposed signature, required behavior and acceptance
+  check. The owning task retains control of its files. It replies with the immutable commit and verification
+  result. The consumer can request that pinned commit through the host Git service, which checks ownership,
+  policy and worktree state before applying it. Messages carry no approval or permission to access another checkout.
+- Acceptance test: two isolated workers agree on a missing API, the owner commits it, and the consumer builds
+  against the pinned revision in the same wave. Also test duplicate delivery, invalid recipients, cancellation,
+  restart while waiting, and a dependency cycle.
+
 ### 21.4 Pruning: cache-aware masking and model-callable rewind
 
 **(a) When masking pays.** Replacing M tokens of old tool output with placeholders, at context size C, with R requests

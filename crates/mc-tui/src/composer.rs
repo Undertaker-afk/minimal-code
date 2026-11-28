@@ -1,8 +1,10 @@
 use mc_fs::{AccessPolicy, WorkspaceFs};
 
-const COMMANDS: [(&str, &str); 6] = [
+const COMMANDS: [(&str, &str); 8] = [
     ("/help", "Show available commands"),
-    ("/model", "Show the current model"),
+    ("/model", "List or switch models"),
+    ("/plan", "Inspect and plan without making changes"),
+    ("/build", "Enable workspace changes and approved commands"),
     ("/thinking", "Toggle the reasoning summary"),
     ("/clear", "Clear the terminal view"),
     ("/quit", "Exit the session"),
@@ -17,7 +19,15 @@ pub fn command_help() -> String {
         .join("\n")
 }
 
-pub(crate) fn suggestions(input: &str, fs: &WorkspaceFs) -> Vec<String> {
+pub(crate) fn suggestions(input: &str, fs: &WorkspaceFs, models: &[String]) -> Vec<String> {
+    if let Some(query) = input.strip_prefix("/model ") {
+        return models
+            .iter()
+            .filter(|id| id.starts_with(query.trim()))
+            .take(8)
+            .cloned()
+            .collect();
+    }
     if input.starts_with('/') && !input.contains(char::is_whitespace) {
         return COMMANDS
             .iter()

@@ -145,6 +145,8 @@ pub struct Agent {
     cfg: AgentConfig,
     prefix: FrozenPrefix,
     preamble_tokens: u32,
+    plan_mode: bool,
+    replay_opaque_from: usize,
     transcript: Transcript,
     state: BudgetState,
     repeat: RepeatGuard,
@@ -173,11 +175,33 @@ impl Agent {
             repeat: RepeatGuard::new(cfg.repeat_hint_at, cfg.repeat_pause_at),
             prefix: FrozenPrefix { system, tools },
             preamble_tokens,
+            plan_mode: false,
+            replay_opaque_from: 0,
             cfg,
             transcript: Transcript::new(),
             state: BudgetState::default(),
             control: Arc::new(Control::default()),
         })
+    }
+
+    /// Changes the model between turns while retaining conversation and usage.
+    pub fn switch_model(&mut self, provider: Arc<dyn Provider>, mut config: AgentConfig) -> Result<(), AgentError> {
+        config.budget = self.cfg.budget.clone();
+        if config.budget.max_usd.is_some() && config.price.is_none() {
+            return Err(AgentError::PriceRequired);
+        }
+        self.replay_opaque_from = self.transcript.len();
+        self.provider = provider;
+        self.prefix.system = vec![ContentBlock::Text(config.system_prompt.clone())];
+        let counter = Counter(config.tokenizer.clone());
+        self.preamble_tokens = counter.count(&config.system_prompt)
+            + counter.count(&serde_json::to_string(&self.prefix.tools).unwrap_or_default());
+        self.cfg = config;
+        Ok(())
+    }
+
+    pub fn set_plan_mode(&mut self, enabled: bool) {
+        self.plan_mode = enabled;
     }
 
     /// Remote control (cancel / steer / queue) for this agent's runs.
@@ -432,7 +456,13 @@ impl Agent {
     // ---- streaming ------------------------------------------------------------------------------------------
 
     fn build_request(&self) -> Request {
-        let messages = self.transcript.lower(self.cfg.wire);
+        let messages = self.transcript.lower_since(self.cfg.wire, self.replay_opaque_from);
+        let mut system = self.prefix.system.clone();
+        if self.plan_mode {
+            system.push(ContentBlock::Text(
+                "Plan mode: inspect and propose a plan. Workspace changes and shell commands are disabled.".into(),
+            ));
+        }
         let mut cache_breakpoints = Vec::new();
         if !self.prefix.system.is_empty() {
             cache_breakpoints.push(CacheBreakpoint {
@@ -448,7 +478,7 @@ impl Agent {
         }
         Request {
             model: self.cfg.model.clone(),
-            system: self.prefix.system.clone(),
+            system,
             tools: self.prefix.tools.clone(),
             messages,
             cache_breakpoints,
@@ -637,6 +667,16 @@ impl Agent {
             if let Some(err) = &call.parse_error {
                 let text = format!("invalid arguments: {err}");
                 slots[i] = Some(self.reject(call, text, turn, &counter, tx));
+                continue;
+            }
+            if self.plan_mode && !matches!(call.name.as_str(), "read" | "search") {
+                slots[i] = Some(self.reject(
+                    call,
+                    "Plan mode permits only read and search. Ask the user to switch to Build to make changes.".into(),
+                    turn,
+                    &counter,
+                    tx,
+                ));
                 continue;
             }
             let Some(tool) = self.registry.get(&call.name) else {

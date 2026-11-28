@@ -48,6 +48,7 @@ impl ToolRow {
 
 pub(crate) struct TuiState {
     pub(crate) model: String,
+    pub(crate) plan_mode: bool,
     pub(crate) phase: Phase,
     pub(crate) input: String,
     pub(crate) cursor: usize,
@@ -71,6 +72,7 @@ impl TuiState {
     pub(crate) fn new(model: String) -> Self {
         Self {
             model,
+            plan_mode: false,
             phase: Phase::Idle,
             input: String::new(),
             cursor: 0,

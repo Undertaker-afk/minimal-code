@@ -28,6 +28,8 @@ pub async fn run_tui(
     model: String,
     initial_task: Option<String>,
     fs: mc_fs::WorkspaceFs,
+    models: &[String],
+    switch_model: impl Fn(&mut Agent, &str) -> Result<(), String>,
 ) -> io::Result<TuiOutcome> {
     let mut guard = TerminalGuard::enter()?;
     let mut state = TuiState::new(model);
@@ -62,7 +64,7 @@ pub async fn run_tui(
             }));
         }
         if state.input != last_input {
-            state.suggestions = composer::suggestions(&state.input, &fs);
+            state.suggestions = composer::suggestions(&state.input, &fs, models);
             state.selected = 0;
             last_input.clone_from(&state.input);
         }
@@ -84,7 +86,9 @@ pub async fn run_tui(
                             KeyCode::Down => state.selected = (state.selected + 1).min(state.suggestions.len() - 1),
                             KeyCode::Tab => {
                                 let choice = &state.suggestions[state.selected];
-                                if state.input.starts_with('/') {
+                                if state.input.starts_with("/model ") {
+                                    state.input = format!("/model {choice}");
+                                } else if state.input.starts_with('/') {
                                     state.input = choice.split_whitespace().next().unwrap_or_default().to_owned();
                                 } else {
                                     state.input.truncate(state.input.rfind('@').unwrap_or_default());
@@ -98,7 +102,27 @@ pub async fn run_tui(
                         if let Some(command) = state.take_input() {
                             match command.as_str() {
                                 "/help" => state.push_line(&command_help()),
-                                "/model" => state.push_line(&format!("Model: {}", state.model)),
+                                "/model" => state.push_line(&format!("Current model: {}. Use /model <id>. Available: {}", state.model, models.join(", "))),
+                                "/plan" | "/build" if run_task.is_some() => state.push_line("Wait for the current turn to finish before switching modes."),
+                                "/plan" | "/build" => {
+                                    state.plan_mode = command == "/plan";
+                                    agent.as_mut().expect("idle agent").set_plan_mode(state.plan_mode);
+                                    state.status = "Ready".into();
+                                }
+                                command if command.starts_with("/model ") => {
+                                    if let Some(worker) = agent.as_mut() {
+                                        let id = command["/model ".len()..].trim();
+                                        match switch_model(worker, id) {
+                                            Ok(()) => {
+                                                state.model = id.to_owned();
+                                                state.status = "Ready".into();
+                                            }
+                                            Err(error) => state.push_line(&error),
+                                        }
+                                    } else {
+                                        state.push_line("Wait for the current turn to finish before switching models.");
+                                    }
+                                }
                                 "/thinking" => state.show_summary = !state.show_summary,
                                 "/clear" => { state.output.clear(); state.tools.clear(); state.scroll = 0; }
                                 "/quit" | "/exit" => state.should_quit = true,
