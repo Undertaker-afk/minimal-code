@@ -87,6 +87,8 @@ pub struct CommandResult {
     pub truncated: bool,
     /// Background job to continue, present only while [`CommandState::Running`].
     pub job_id: Option<u64>,
+    /// Exact command line that ran, or the line the user was asked to approve.
+    pub executed: Option<String>,
 }
 
 impl CommandResult {
@@ -97,6 +99,7 @@ impl CommandResult {
             duration,
             truncated,
             job_id: None,
+            executed: None,
         }
     }
 
@@ -107,6 +110,7 @@ impl CommandResult {
             duration,
             truncated,
             job_id: Some(job_id),
+            executed: None,
         }
     }
 
@@ -117,6 +121,7 @@ impl CommandResult {
             duration,
             truncated: false,
             job_id: None,
+            executed: None,
         }
     }
 
@@ -127,6 +132,7 @@ impl CommandResult {
             duration,
             truncated: false,
             job_id: None,
+            executed: None,
         }
     }
 
@@ -137,7 +143,14 @@ impl CommandResult {
             duration,
             truncated: false,
             job_id: None,
+            executed: None,
         }
+    }
+
+    /// Record the exact command line this result refers to.
+    pub fn with_executed(mut self, command: impl Into<String>) -> Self {
+        self.executed = Some(command.into());
+        self
     }
 
     /// Milliseconds, saturated for clients that use integer durations.
@@ -159,6 +172,8 @@ pub struct ToolResult {
     pub ledger: LedgerInfo,
     /// Typed command facts, `None` for non-command tools and synthesized results.
     pub command: Option<CommandResult>,
+    /// One-line note the loop appends as a transcript system entry after this result.
+    pub system_note: Option<String>,
 }
 
 impl ToolResult {
@@ -168,6 +183,7 @@ impl ToolResult {
             is_error: false,
             ledger: LedgerInfo::default(),
             command: None,
+            system_note: None,
         }
     }
 
@@ -177,6 +193,7 @@ impl ToolResult {
             is_error: true,
             ledger: LedgerInfo::default(),
             command: None,
+            system_note: None,
         }
     }
 
@@ -188,6 +205,12 @@ impl ToolResult {
     /// Attach typed command facts without changing the rendered text.
     pub fn with_command(mut self, command: CommandResult) -> Self {
         self.command = Some(command);
+        self
+    }
+
+    /// Attach the one-line system note the model should see after this result.
+    pub fn with_system_note(mut self, note: impl Into<String>) -> Self {
+        self.system_note = Some(note.into());
         self
     }
 }

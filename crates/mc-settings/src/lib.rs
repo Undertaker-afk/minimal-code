@@ -38,6 +38,6 @@ pub use secret::{REDACTED, SecretString};
 pub use session::{EffectiveSettings, SessionOverrides};
 pub use settings::{
     DEFAULT_REVISION, GeneralSettings, ModelDefaults, PermissionSettings, ProviderDefinition, ProviderKind, Settings,
-    ThemeSettings,
+    ThemeSettings, project_key,
 };
 pub use store::SettingsStore;

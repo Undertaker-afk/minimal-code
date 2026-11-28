@@ -123,6 +123,12 @@ name = "light"
     }
 
     #[test]
+    fn command_allowlist_cannot_be_granted_by_project() {
+        let text = "[command_allowlists]\n\"/work\" = [\"cargo test\"]\n";
+        assert!(toml::from_str::<ProjectDefaults>(text).is_err());
+    }
+
+    #[test]
     fn credentials_cannot_be_activated_by_project() {
         let text = "[general]\ndefault_provider = \"openai\"\n";
         assert!(toml::from_str::<ProjectDefaults>(text).is_err());

@@ -25,7 +25,10 @@ pub mod settings;
 pub mod snapshot;
 pub mod tools;
 
-pub use approval::{ApprovalDecision, ApprovalError, ApprovalId, ApprovalOutcome, ApprovalRequest};
+pub use approval::{
+    ApprovalDecision, ApprovalError, ApprovalId, ApprovalOutcome, ApprovalReply, ApprovalRequest, Remember,
+    edited_command_note,
+};
 pub use catalog::{
     Catalog, CatalogError, CatalogFetcher, CatalogModel, EndpointForm, FetchPolicy, Known, ModelOrigin, ModelOverride,
     OpenAiApi, ProbeKey, ProtocolAdapter, ReqwestFetcher, adapter_for, build_provider, overrides_from_json,
@@ -44,7 +47,7 @@ pub use chat_store::{
 };
 pub use history_store::SqliteHistoryStore;
 
-pub use host::{AgentHost, HostConfig, ModelSwitch, load_registry};
+pub use host::{AgentHost, HostConfig, ModelSwitch, ProjectCommandStore, ProjectStoreError, load_registry};
 pub use mc_changes::{
     CaptureError, ChangeKind, ChangeLimits, ChangeLog, FileSnapshot, PatchTruncationReason, UncommittedChange,
 };

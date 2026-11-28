@@ -91,6 +91,7 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 ## Frontend and verification
 
 - [X] Implement one-shot live approval requests and responses, with cancellation and late-response tests ([approvals](crates/mc-runtime/src/approval.rs)).
+- [X] Let an approval edit the command and remember it for the session or the project ([approval](crates/mc-runtime/src/approval.rs)).
 - [X] Emit uncommitted edit/write diffs and provide version-checked Undo with conflict reporting ([changes](crates/mc-changes), [undo](crates/mc-undo)).
 - [X] Expose command exit code, elapsed time and truncation as typed runtime data ([run](crates/mc-tools/src/run.rs)).
 - [X] Connect runtime provider setup to TOML settings and add OS credential resolve/save/delete ([settings](crates/mc-runtime/src/settings.rs), [credentials](crates/mc-settings/src/credential_store.rs)).

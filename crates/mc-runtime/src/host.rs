@@ -17,6 +17,28 @@ use crate::{
     tools::Workspace,
 };
 
+/// Failure while persisting a project command grant (PLAN.md §19, §23.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectStoreError {
+    /// The settings document changed since this session read it. Nothing was written.
+    RevisionConflict {
+        /// Revision this session tried to replace.
+        expected: u64,
+        /// Revision found on disk.
+        actual: u64,
+    },
+    /// The grant could not be saved.
+    Failed,
+}
+
+/// User-owned per-project command allowlist. Project defaults cannot implement this.
+pub trait ProjectCommandStore: Send + Sync {
+    /// Persist `command` as an exact grant for this session's workspace.
+    fn remember(&self, command: &str) -> Result<(), ProjectStoreError>;
+    /// Remove `command` from the persisted grant. `Ok(false)` when it was absent.
+    fn forget(&self, command: &str) -> Result<bool, ProjectStoreError>;
+}
+
 /// Project instruction files, first match wins (relative to the workspace root).
 const INSTRUCTION_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
 
@@ -45,6 +67,8 @@ pub struct HostConfig {
     pub approve_commands: bool,
     /// How providers are created. Defaults to [`default_provider_factory`].
     pub providers: ProviderFactory,
+    /// When set, `Remember::Project` writes exact commands here. Absent for allowlist-only hosts.
+    pub project_grants: Option<Arc<dyn ProjectCommandStore>>,
 }
 
 impl HostConfig {
@@ -58,6 +82,7 @@ impl HostConfig {
             run_commands: Vec::new(),
             approve_commands: false,
             providers: default_provider_factory(),
+            project_grants: None,
         }
     }
 

@@ -16,6 +16,20 @@ const DEFAULT_TIMEOUT_MS: u64 = 15_000;
 const MAX_TIMEOUT_MS: u64 = 240_000;
 const DISPLAY_LINES: usize = 200;
 
+/// What an approval policy decided for one command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunResolution {
+    /// Run `command` exactly. `note` is a one-line system note when the user changed the command.
+    Allow {
+        /// Exact text to execute.
+        command: String,
+        /// Compact note for the model. `None` when the command was not edited.
+        note: Option<String>,
+    },
+    /// Do not run anything.
+    Deny,
+}
+
 /// Explicit policy hook. An approval UI can implement this; the default denies all commands.
 #[async_trait]
 pub trait RunApproval: Send + Sync {
@@ -25,6 +39,20 @@ pub trait RunApproval: Send + Sync {
     /// (deny) when `call.cancel` fires. Defaults to the synchronous [`approve`](Self::approve).
     async fn approve_call(&self, command: &str, cwd: &Path, _call: &ToolCtx) -> bool {
         self.approve(command, cwd)
+    }
+
+    /// Like [`approve_call`](Self::approve_call), but may substitute an edited command line.
+    ///
+    /// The default allows the original command unchanged when [`approve_call`](Self::approve_call) is true.
+    async fn resolve(&self, command: &str, cwd: &Path, call: &ToolCtx) -> RunResolution {
+        if self.approve_call(command, cwd, call).await {
+            RunResolution::Allow {
+                command: command.to_owned(),
+                note: None,
+            }
+        } else {
+            RunResolution::Deny
+        }
     }
 }
 
@@ -100,10 +128,17 @@ impl Tool for RunTool {
             .strip_prefix("wait ")
             .and_then(|id| id.trim().parse::<u64>().ok())
             .map(JobId);
-        if job.is_none() && !self.approval.approve_call(command, &self.root, &ctx).await {
-            return ToolResult::error("command needs user approval before it can run")
-                .with_command(CommandResult::denied(started.elapsed()));
-        }
+        let (command, edit_note) = if job.is_none() {
+            match self.approval.resolve(command, &self.root, &ctx).await {
+                RunResolution::Deny => {
+                    return ToolResult::error("command needs user approval before it can run")
+                        .with_command(CommandResult::denied(started.elapsed()).with_executed(command));
+                }
+                RunResolution::Allow { command, note } => (command, note),
+            }
+        } else {
+            (command.to_owned(), None)
+        };
         let timeout = args
             .get("timeout_ms")
             .and_then(Value::as_u64)
@@ -120,7 +155,7 @@ impl Tool for RunTool {
                 }
             }
         } else {
-            match self.session.start(command, &self.root, false, Some(wait), None) {
+            match self.session.start(&command, &self.root, false, Some(wait), None) {
                 Ok(outcome) => outcome,
                 Err(error) => {
                     return ToolResult::error(format!("run failed: {error}"))
@@ -142,6 +177,7 @@ impl Tool for RunTool {
         if ctx.cancel.is_cancelled() {
             meta = CommandResult::cancelled(started.elapsed());
         }
+        meta = meta.with_executed(command.clone());
         let (status, output) = match outcome {
             Outcome::Finished { exit_code, output, .. } => (format!("exit {exit_code}"), output.text()),
             Outcome::Running { job_id, output_so_far } => (format!("job {job_id} running"), output_so_far.text()),
@@ -152,11 +188,11 @@ impl Tool for RunTool {
         let (integrated, truncated) = match &self.workspace {
             Some(workspace) => match workspace.lock() {
                 Ok(mut ctx) => {
-                    integrate_run_output_meta(Some(&mut ctx), &self.root, command, &output, &status, elapsed)
+                    integrate_run_output_meta(Some(&mut ctx), &self.root, &command, &output, &status, elapsed)
                 }
-                Err(_) => integrate_run_output_meta(None, &self.root, command, &output, &status, elapsed),
+                Err(_) => integrate_run_output_meta(None, &self.root, &command, &output, &status, elapsed),
             },
-            None => integrate_run_output_meta(None, &self.root, command, &output, &status, elapsed),
+            None => integrate_run_output_meta(None, &self.root, &command, &output, &status, elapsed),
         };
         meta.truncated = truncated;
         let seen_added = seen_line_count(&integrated.seen);
@@ -165,6 +201,9 @@ impl Tool for RunTool {
             text.push_str(&format!("\n[continue with run {{\"cmd\":\"wait {job_id}\"}}]"));
         }
         let mut result = ToolResult::ok(text).with_command(meta);
+        if let Some(note) = edit_note {
+            result = result.with_system_note(note);
+        }
         if self.workspace.is_some() {
             result.ledger.seen_added = Some(seen_added);
         }

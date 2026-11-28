@@ -482,7 +482,7 @@ impl Agent {
             return Some(FinishReason::Done);
         }
 
-        let (results, pause) = self.execute_calls(parsed, turn, cancel, tx).await;
+        let (results, pause, system_notes) = self.execute_calls(parsed, turn, cancel, tx).await;
         let notes = if cancel.is_cancelled() {
             Vec::new()
         } else {
@@ -499,6 +499,11 @@ impl Agent {
             notes
         };
         self.transcript.push(Entry::ToolResults { results, notes });
+        if !cancel.is_cancelled() {
+            for note in system_notes {
+                self.transcript.push(Entry::System(note));
+            }
+        }
         emit(tx, AgentEvent::TurnDone { turn, stop });
         if cancel.is_cancelled() {
             return Some(FinishReason::Interrupted);
@@ -696,7 +701,7 @@ impl Agent {
         turn: u32,
         cancel: &CancellationToken,
         tx: &EventSink,
-    ) -> (Vec<CallResult>, Option<String>) {
+    ) -> (Vec<CallResult>, Option<String>, Vec<String>) {
         let cap = self.cfg.max_calls_per_message;
         let plan = guard::plan_message(&parsed, cap);
         let counter = Counter(self.cfg.tokenizer.clone());
@@ -819,14 +824,20 @@ impl Agent {
         }
 
         let mut interrupted = 0u32;
+        let mut system_notes = Vec::new();
         for (outcome, &i) in outcomes.into_iter().zip(&job_slot) {
             let call = &parsed[i];
             slots[i] = Some(match outcome {
-                Outcome::Done(r) => CallResult {
-                    id: call.id.clone(),
-                    text: r.text,
-                    is_error: r.is_error,
-                },
+                Outcome::Done(r) => {
+                    if let Some(note) = r.system_note {
+                        system_notes.push(note);
+                    }
+                    CallResult {
+                        id: call.id.clone(),
+                        text: r.text,
+                        is_error: r.is_error,
+                    }
+                }
                 Outcome::Interrupted { started } => {
                     interrupted += 1;
                     let text = if started { INTERRUPTED } else { INTERRUPTED_NOT_RUN };
@@ -838,7 +849,7 @@ impl Agent {
             self.ledger_guard(turn, "interrupted", interrupted, None);
         }
         let results = slots.into_iter().map(|s| s.expect("every call has a result")).collect();
-        (results, pause)
+        (results, pause, system_notes)
     }
 
     /// Result for a call that never ran because of an argument/tool error.

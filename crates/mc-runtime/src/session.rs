@@ -50,7 +50,7 @@ use tokio::{
 use mc_tools::RunApproval;
 
 use crate::{
-    approval::{ApprovalDecision, ApprovalError, ApprovalId, ApprovalOutcome, ApprovalRequest, Approvals},
+    approval::{ApprovalError, ApprovalId, ApprovalOutcome, ApprovalReply, ApprovalRequest, Approvals},
     host::{AgentHost, HostConfig},
     snapshot::{
         QueueId, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION, SessionId, SessionSnapshot,
@@ -800,6 +800,7 @@ impl Session {
             events.clone(),
             config.run_commands.clone(),
             Arc::clone(&tracker),
+            config.project_grants.clone(),
         ));
         let policy = config
             .approve_commands
@@ -1058,14 +1059,36 @@ impl Session {
 
     /// Answers the pending approval `approval` of `run` (from [`SessionEvent::ApprovalRequested`]). The first
     /// reply wins: a repeat is [`ApprovalError::AlreadyAnswered`]; one that is late, names another run or follows a
-    /// cancel is [`ApprovalError::Stale`]. Rejected replies change nothing. Never blocks.
+    /// cancel is [`ApprovalError::Stale`]. A blank edit or a failed project save leaves the request pending.
+    ///
+    /// [`ApprovalDecision`](crate::ApprovalDecision) still works and means allow or deny once.
+    /// [`Remember::Project`](crate::Remember::Project) writes the user settings file before returning; that write
+    /// is local and the call does not wait on the model. Rejected replies do not run a command.
     pub fn respond_approval(
         &self,
         run: RunId,
         approval: ApprovalId,
-        decision: ApprovalDecision,
+        reply: impl Into<ApprovalReply>,
     ) -> Result<(), ApprovalError> {
-        self.shared.approvals.respond(run, approval, decision)
+        self.shared.approvals.respond(run, approval, reply.into())
+    }
+
+    /// Exact commands remembered with [`Remember::Session`](crate::Remember::Session) or
+    /// [`Remember::Project`](crate::Remember::Project) during this session, in insertion order.
+    pub fn session_allowlist(&self) -> Vec<String> {
+        self.shared.approvals.session_allowlist()
+    }
+
+    /// Remove one entry from [`session_allowlist`](Self::session_allowlist). `false` when it was not there.
+    ///
+    /// Does not change the persisted project allowlist. The next identical command asks again.
+    pub fn remove_session_allowance(&self, command: &str) -> bool {
+        self.shared.approvals.remove_session_allowance(command)
+    }
+
+    /// Remove `command` from the user project allowlist and from this session's auto-allow set.
+    pub fn forget_project_command(&self, command: &str) -> Result<bool, ApprovalError> {
+        self.shared.approvals.forget_project_command(command)
     }
 
     // ---- queue ----------------------------------------------------------------------------------------------
