@@ -9,8 +9,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
-use crate::theme::{FROST_OPACITY, color, float_shadow, radius, space};
-use crate::{App, dot_matrix};
+use crate::theme::{FROST_OPACITY, color, control, float_shadow, radius, space};
+use crate::{App, attachments, dot_matrix};
 
 /// The widest the input field and the messages get.
 pub const COLUMN_WIDTH: f32 = 720.;
@@ -19,7 +19,7 @@ pub const FLOAT_GAP: f32 = space::S4;
 
 impl App {
     pub(crate) fn composer(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_empty = self.prompt.read(cx).value().trim().is_empty();
+        let is_empty = self.prompt.read(cx).value().trim().is_empty() && self.attachments.is_empty();
         let is_focused = self.prompt.focus_handle(cx).is_focused(window);
         let on_start_page = self.chats.active().is_none();
 
@@ -47,10 +47,53 @@ impl App {
         .left_0()
         .size_full();
 
-        div()
+        let row = div()
+            // Positioned, so it is drawn above the frosted backdrop.
             .relative()
             .flex()
             .items_end()
+            .gap(px(space::S2))
+            .child(
+                Button::new("attach")
+                    .outline()
+                    .rounded(px(radius::FULL))
+                    .size(px(control::ROUND_SMALL))
+                    .icon(attachments::paperclip())
+                    .tooltip("Attach files")
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_files(window, cx))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(space::S1))
+                    .child(Textarea::new(&self.prompt).appearance(false)),
+            )
+            // Recording needs audio capture and the backend; neither exists yet.
+            .child(
+                Button::new("voice")
+                    .outline()
+                    .rounded(px(radius::FULL))
+                    .size(px(control::ROUND_SMALL))
+                    .icon(IconName::Mic)
+                    .tooltip("Voice messages are coming soon")
+                    .disabled(true),
+            )
+            .child(
+                Button::new("send")
+                    .primary()
+                    .rounded(px(radius::FULL))
+                    .size(px(control::ROUND_SMALL))
+                    .icon(IconName::ArrowUp)
+                    .tooltip("Send (Enter)")
+                    .disabled(is_empty)
+                    .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+            );
+
+        div()
+            .relative()
+            .flex()
+            .flex_col()
             .w_full()
             .max_w(px(COLUMN_WIDTH))
             .p(px(space::S3))
@@ -61,22 +104,7 @@ impl App {
             .rounded(px(radius::LG))
             .shadow(float_shadow())
             .child(backdrop)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .px(px(space::S2))
-                    .py(px(space::S1))
-                    .child(Textarea::new(&self.prompt).appearance(false)),
-            )
-            .child(
-                Button::new("send")
-                    .primary()
-                    .rounded(px(radius::FULL))
-                    .icon(IconName::ArrowUp)
-                    .tooltip("Send (Enter)")
-                    .disabled(is_empty)
-                    .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
-            )
+            .children(self.attachment_chips(cx))
+            .child(row)
     }
 }

@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod activity;
+mod attachments;
 mod chat;
 mod chat_view;
 mod composer;
@@ -12,6 +13,7 @@ mod sidebar_size;
 mod theme;
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -32,6 +34,7 @@ actions!(minimal_code, [OpenPalette, NewChat, ToggleSidebar]);
 
 /// The smallest window size the layout is built for: width, height.
 const MIN_WINDOW: (f32, f32) = (760., 480.);
+const PALETTE_WIDTH: f32 = 560.;
 const START_PLACEHOLDER: &str = "Describe what you want to build …";
 const CHAT_PLACEHOLDER: &str = "Reply …";
 
@@ -39,6 +42,8 @@ struct App {
     chats: Chats,
     prompt: Entity<TextareaState>,
     focus: FocusHandle,
+    /// Files that go with the message being written.
+    attachments: Vec<PathBuf>,
     messages_scroll: ScrollHandle,
     /// How far the messages could be scrolled in the last frame.
     messages_max_offset: Rc<Cell<Pixels>>,
@@ -74,6 +79,7 @@ impl App {
             chats,
             prompt,
             focus: cx.focus_handle(),
+            attachments: Vec::new(),
             messages_scroll,
             messages_max_offset: Rc::default(),
             dot_field: cx.new(|cx| dot_matrix::DotField::new(window, cx)),
@@ -104,7 +110,13 @@ impl App {
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.prompt.read(cx).value();
-        if self.chats.send(&text) {
+        let files = self
+            .attachments
+            .iter()
+            .map(|path| attachments::file_name(path))
+            .collect();
+        if self.chats.send(&text, files) {
+            self.attachments.clear();
             self.prompt.update(cx, |state, cx| state.set_value("", window, cx));
             self.messages_scroll.scroll_to_bottom();
             self.focus_prompt(window, cx);
@@ -133,6 +145,17 @@ impl App {
         self.sidebar_size.visible_width(f32::from(window.viewport_size().width))
     }
 
+    /// Where the Ctrl+K menu goes: its shift from the window's middle (where the
+    /// dialog centers itself) to the page's middle, and its width, never wider
+    /// than the page column.
+    fn palette_frame(&self, window: &Window) -> (f32, f32) {
+        let window_width = f32::from(window.viewport_size().width);
+        // The page panel runs from the sidebar (or its gap) to S2 before the right edge.
+        let left = self.sidebar_width(window).max(space::S2);
+        let column = window_width - space::S2 - left - 2. * space::S6;
+        ((left - space::S2) / 2., PALETTE_WIDTH.min(column))
+    }
+
     /// The Ctrl+K menu: start a new chat, or search the chats and open one.
     /// Esc closes it.
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -157,6 +180,7 @@ impl App {
             if needs_focus.replace(false) {
                 state.update(cx, |state, cx| state.focus(window, cx));
             }
+            let (shift, width) = app.read(cx).palette_frame(window);
             let app = app.clone();
             // Row 0 is "new chat", the chats follow.
             let indices: Vec<usize> = titles.iter().map(|(index, _)| *index).collect();
@@ -176,7 +200,9 @@ impl App {
                     });
                 })
                 .on_cancel(|window, cx| window.close_dialog(cx));
-            dialog.close_button(false).w(px(560.)).child(command)
+            // Centered over the page instead of the window; the builder runs on
+            // every redraw, so this follows window and sidebar size changes.
+            dialog.close_button(false).w(px(width)).ml(px(shift)).child(command)
         });
     }
 
@@ -219,6 +245,9 @@ impl App {
                         .ghost()
                         .icon(icon)
                         .tooltip(tooltip)
+                        // The title bar is a window drag area. Without this, Windows
+                        // treats a click here as the start of a window move.
+                        .occlude()
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                 )
                 .children(title.map(|title| div().text_size(px(text::SM)).text_color(color::TEXT_MUTED).child(title))),

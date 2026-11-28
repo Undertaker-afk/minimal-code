@@ -16,6 +16,8 @@ pub enum Author {
 pub struct Message {
     pub author: Author,
     pub text: String,
+    /// Names of the files sent with a user's message.
+    pub files: Vec<String>,
 }
 
 impl Message {
@@ -24,6 +26,7 @@ impl Message {
         Self {
             author: Author::Activity(kind),
             text: text.to_string(),
+            files: Vec::new(),
         }
     }
 
@@ -31,6 +34,7 @@ impl Message {
         Self {
             author: Author::User,
             text: text.to_string(),
+            files: Vec::new(),
         }
     }
 
@@ -39,6 +43,7 @@ impl Message {
         Self {
             author: Author::Assistant,
             text: text.to_string(),
+            files: Vec::new(),
         }
     }
 }
@@ -97,17 +102,21 @@ impl Chats {
     }
 
     /// Adds the message to the open chat, or starts a chat with it.
-    /// Returns `false` for a blank message, which is not sent.
-    pub fn send(&mut self, text: &str) -> bool {
+    /// Returns `false` for a message without text and files, which is not sent.
+    pub fn send(&mut self, text: &str, files: Vec<String>) -> bool {
         let text = text.trim();
-        if text.is_empty() {
+        if text.is_empty() && files.is_empty() {
             return false;
         }
         let index = *self.active.get_or_insert_with(|| {
-            self.list.push(Chat::titled(text, Vec::new()));
+            // A message of files only is named after the first one.
+            let title = if text.is_empty() { &files[0] } else { text };
+            self.list.push(Chat::titled(title, Vec::new()));
             self.list.len() - 1
         });
-        self.list[index].messages.push(Message::user(text));
+        let mut message = Message::user(text);
+        message.files = files;
+        self.list[index].messages.push(message);
         true
     }
 }
@@ -133,8 +142,8 @@ mod tests {
     #[test]
     fn first_message_starts_a_chat_and_the_next_one_joins_it() {
         let mut chats = Chats::default();
-        assert!(chats.send("  erste  "));
-        assert!(chats.send("zweite"));
+        assert!(chats.send("  erste  ", Vec::new()));
+        assert!(chats.send("zweite", Vec::new()));
         assert_eq!(chats.list().len(), 1);
         assert_eq!(chats.active().unwrap().title, "erste");
         assert_eq!(texts(chats.active().unwrap()), ["erste", "zweite"]);
@@ -143,20 +152,28 @@ mod tests {
     #[test]
     fn blank_messages_are_not_sent() {
         let mut chats = Chats::default();
-        assert!(!chats.send(" \n "));
+        assert!(!chats.send(" \n ", Vec::new()));
         assert!(chats.list().is_empty());
         assert!(chats.active().is_none());
     }
 
     #[test]
+    fn files_alone_can_be_sent_and_name_the_chat() {
+        let mut chats = Chats::default();
+        assert!(chats.send("", vec!["notes.txt".into()]));
+        assert_eq!(chats.active().unwrap().title, "notes.txt");
+        assert_eq!(chats.active().unwrap().messages[0].files, ["notes.txt"]);
+    }
+
+    #[test]
     fn new_chat_and_select_switch_between_chats() {
         let mut chats = Chats::default();
-        chats.send("a");
+        chats.send("a", Vec::new());
         chats.start_new();
         assert!(chats.active().is_none());
-        chats.send("b");
+        chats.send("b", Vec::new());
         chats.select(0);
-        chats.send("c");
+        chats.send("c", Vec::new());
         chats.select(99); // ignored
         assert_eq!(chats.active_index(), Some(0));
         assert_eq!(texts(&chats.list()[0]), ["a", "c"]);

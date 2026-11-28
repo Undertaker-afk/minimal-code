@@ -1,10 +1,12 @@
 //! The two pages next to the sidebar: the start page and an open chat.
 
 use gpui_kit::component::{IconName, button::Button, clipboard::Clipboard, scroll::Scrollbar, text::TextView};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::App;
 use crate::activity;
+use crate::attachments;
 use crate::chat::{Author, Chat, Message};
 use crate::composer::{COLUMN_WIDTH, FLOAT_GAP};
 use crate::theme::{color, control, float_shadow, radius, space, text};
@@ -204,7 +206,12 @@ fn message_row(id: SharedString, message: &Message, millis: f32) -> Div {
                 .py(px(space::S2))
                 .bg(color::RAISED)
                 .rounded(px(radius::MD))
-                .child(message.text.clone()),
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(px(space::S2))
+                .children(message.files.iter().map(|name| attachments::chip(name.clone())))
+                .when(!message.text.is_empty(), |this| this.child(message.text.clone())),
         ),
         // Replies are Markdown; fenced code is highlighted by its language.
         Author::Assistant => div().w_full().child(

@@ -65,6 +65,8 @@ pub mod control {
     pub const ICON: f32 = 18.;
     /// The round button that jumps to the newest message.
     pub const ROUND: f32 = 40.;
+    /// Attach, voice and send in the input field: all the same circle.
+    pub const ROUND_SMALL: f32 = 36.;
 }
 
 pub mod text {

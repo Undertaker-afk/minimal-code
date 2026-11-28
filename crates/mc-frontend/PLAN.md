@@ -19,6 +19,7 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 | `sidebar_size.rs` | Breite und Ausblenden der Seitenleiste |
 | `chat_view.rs` | Startseite und Chatansicht |
 | `composer.rs` | Eingabefeld |
+| `attachments.rs` | Dateien anhängen (nur die Pfade, noch kein Versand) |
 | `chat.rs` | Chats und Nachrichten (nur im Speicher) |
 | `activity.rs` | Kleine Punkt-Animationen: Denken, Subagent, Bearbeiten, Suchen |
 | `dot_matrix.rs` | Animierter Hintergrund der Startseite, Logo, Milchglas |

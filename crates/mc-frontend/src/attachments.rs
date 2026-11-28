@@ -1,0 +1,123 @@
+//! Files attached to the message being written. Only their paths are kept;
+//! nothing is read or sent until a backend is connected.
+
+use std::path::{Path, PathBuf};
+
+use gpui_kit::component::{
+    Icon, IconName, Sizable,
+    button::{Button, ButtonVariants},
+};
+use gpui_kit::*;
+
+use crate::App;
+use crate::theme::{color, radius, space, text};
+
+/// Lucide's paperclip; the component library's default icons do not have it.
+const PAPERCLIP: &[u8] = include_bytes!("../assets/icons/paperclip.svg");
+
+pub fn paperclip() -> Icon {
+    Icon::default().data(PAPERCLIP)
+}
+
+/// The file's name without its folders.
+pub fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Adds the picked files, each of them once.
+fn add(list: &mut Vec<PathBuf>, picked: Vec<PathBuf>) {
+    for path in picked {
+        if !list.contains(&path) {
+            list.push(path);
+        }
+    }
+}
+
+/// A box with a file's name, as shown in the input field and in messages.
+pub fn chip(name: String) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .max_w_full()
+        .px(px(space::S3))
+        .py(px(space::S1))
+        .border_1()
+        .border_color(color::BORDER)
+        .rounded(px(radius::MD))
+        .text_size(px(text::SM))
+        .child(paperclip().small().text_color(color::TEXT_MUTED))
+        .child(div().min_w_0().truncate().child(name))
+}
+
+impl App {
+    /// Opens the system's file dialog.
+    pub(crate) fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            // Cancelling the dialog gives no files.
+            let files = match picked.await {
+                Ok(Ok(files)) => files.unwrap_or_default(),
+                Ok(Err(error)) => {
+                    eprintln!("file dialog failed: {error}");
+                    return;
+                }
+                Err(_) => return,
+            };
+            // Fails only when the window is gone.
+            let _ = this.update_in(cx, |this, window, cx| {
+                add(&mut this.attachments, files);
+                this.focus_prompt(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The attached files above the input, each with a button to remove it.
+    pub(crate) fn attachment_chips(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.attachments.is_empty() {
+            return None;
+        }
+        let chips = self.attachments.iter().enumerate().map(|(index, path)| {
+            chip(file_name(path)).pr(px(space::S1)).child(
+                Button::new(("remove-file", index))
+                    .ghost()
+                    .icon(IconName::Close)
+                    .tooltip("Remove file")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if index < this.attachments.len() {
+                            this.attachments.remove(index);
+                            cx.notify();
+                        }
+                    })),
+            )
+        });
+        Some(div().relative().flex().flex_wrap().gap(px(space::S2)).children(chips))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{add, file_name};
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_file_is_attached_only_once() {
+        let mut list = vec![PathBuf::from("a/one.rs")];
+        add(&mut list, vec!["a/one.rs".into(), "b/one.rs".into(), "b/one.rs".into()]);
+        assert_eq!(list, [PathBuf::from("a/one.rs"), PathBuf::from("b/one.rs")]);
+    }
+
+    #[test]
+    fn chips_show_the_name_without_folders() {
+        assert_eq!(file_name(&PathBuf::from("src/main.rs")), "main.rs");
+    }
+}
