@@ -310,3 +310,22 @@ not an exhaustive API dump. Dependency direction and the layering rule are in [a
   expected-revision checks, so readers never observe partial TOML and stale writers get a conflict.
 - **Boundary:** `mc-db` has no platform/env logic and receives `Paths::database_file()` from callers; settings stay in
   `config.toml`, not in SQLite.
+
+### `mc-task-history`
+
+- **Status:** owner-reported API, local commit `2ce20cd` (`cargo test -p mc-task-history` green, clippy `-D warnings`
+  clean), not merged at baseline. Check [Cargo.toml](../Cargo.toml) before treating it as present.
+- **Purpose:** task-event history queries and idempotent appends. **No SQL of its own, no SQLite open**: `mc-db` owns
+  owner `history`, `history_records`, `mc_db::history::MODULE` and `next_seq`.
+- **Public surface:** `HistoryStore`, in-memory `MemoryHistory`, `Draft`, `Appended { record, duplicate }`, `Page
+  { records, applied_limit, next_seq }`, `Query`, `TaskQuery`, `Order::{SeqAsc, SeqDesc}`, `Error`, and the contract
+  harness `mc_task_history::contract::check(&mut dyn HistoryStore)`.
+- **Behaviour:** `append(session, draft)` treats the same `event_key` with an identical payload as a duplicate and
+  returns the original seq **without calling `next_seq`**; a different payload is `Error::IdempotencyConflict`.
+  `query` and `tasks` require a session; filters are `task_id`, `attempt_id`, `phases`, `kinds`, `roles` (`None` =
+  all, `Some(empty)` = none); cursor `after` is an exclusive seq and `limit` must be 1..=100 (`0`/`101` →
+  `Error::PageLimit`). `tasks()` selects `MAX(seq)` per `task_id` then applies the same keyset pagination.
+- **Spellings:** kind `transition|usage|annotation`; phase `queued|starting|running|waiting_input|waiting_approval|
+  cancelling|succeeded|failed|cancelled|interrupted`; role `explore|review|implement`; sandbox `off|pending|
+  enforced|unavailable`; checks `none|pending|passed|failed`. `attempt_id` is text; a retry keeps `task_id` and uses a
+  new `attempt_id` at phase `queued`.
