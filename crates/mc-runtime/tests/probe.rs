@@ -234,12 +234,30 @@ async fn adapters_hit_fixed_paths_on_the_same_origin() {
             ProtocolAdapter::OpenAiChatCompletions,
             EndpointForm::ApiRoot,
             format!("{}/v1", mock.origin),
-            "/v1/v1/chat/completions",
+            "/v1/chat/completions",
+        ),
+        (
+            ProtocolAdapter::OpenAiChatCompletions,
+            EndpointForm::ApiRoot,
+            format!("{}/v1/", mock.origin),
+            "/v1/chat/completions",
+        ),
+        (
+            ProtocolAdapter::OpenAiChatCompletions,
+            EndpointForm::ApiRoot,
+            format!("{}/openai/v1", mock.origin),
+            "/openai/v1/chat/completions",
         ),
         (
             ProtocolAdapter::Ollama,
             EndpointForm::ApiRoot,
             mock.origin.clone(),
+            "/api/chat",
+        ),
+        (
+            ProtocolAdapter::Ollama,
+            EndpointForm::ApiRoot,
+            format!("{}/api/", mock.origin),
             "/api/chat",
         ),
         (
@@ -261,6 +279,7 @@ async fn adapters_hit_fixed_paths_on_the_same_origin() {
         let requests = mock.requests();
         assert_eq!(requests.len(), 1, "{adapter}");
         assert_eq!(path_of(&requests[0].head), path, "{adapter}");
+        assert_eq!(report.url, format!("{}{path}", mock.origin), "{adapter}");
         assert!(requests[0].body.contains("demo-model"), "{adapter}");
         assert!(header(&requests[0].head, "authorization").is_none(), "{adapter}");
     }

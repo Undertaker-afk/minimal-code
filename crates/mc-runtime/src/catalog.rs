@@ -77,7 +77,10 @@ pub enum OpenAiApi {
 /// Whether `base_url` is the server origin or the full POST URL.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndpointForm {
-    /// Append [`ProtocolAdapter::canonical_path`] to the origin. The URL is not inspected.
+    /// Append [`ProtocolAdapter::canonical_path`] to the origin.
+    ///
+    /// A path that already ends in the version segment that path starts with (`v1`, or `api` for
+    /// Ollama) is not given that segment again.
     ApiRoot,
     /// POST to the URL as given.
     Exact,
@@ -491,8 +494,11 @@ pub fn kind_name(kind: ProviderKind) -> &'static str {
 
 /// Build the POST URL for `adapter`.
 ///
-/// [`EndpointForm::ApiRoot`] appends that adapter's canonical path even when `base_url` already
-/// contains `/v1` or `/api`. [`ProtocolAdapter::CustomCompatible`] never appends a path.
+/// [`EndpointForm::ApiRoot`] appends that adapter's canonical path. When `base_url`'s path already
+/// ends with the version segment the path starts with (`/v1` or `/v1/`, and `/api` or `/api/` for
+/// Ollama), that segment is not added again: `https://host/v1` with chat completions is
+/// `https://host/v1/chat/completions`. [`EndpointForm::Exact`] posts to `base_url` unchanged.
+/// [`ProtocolAdapter::CustomCompatible`] never appends a path.
 pub fn request_url(adapter: ProtocolAdapter, base_url: &str, form: EndpointForm) -> Result<String, CatalogError> {
     let base = validate_http_url(base_url)?;
     let path = match (adapter, form) {
@@ -501,9 +507,53 @@ pub fn request_url(adapter: ProtocolAdapter, base_url: &str, form: EndpointForm)
         (adapter, EndpointForm::ApiRoot) => adapter.canonical_path(),
     };
     Ok(match path {
-        Some(path) => format!("{base}{path}"),
+        Some(path) => join_api_root(&base, path),
         None => base,
     })
+}
+
+/// Append `canonical` (`/v1/...` or `/api/...`) to an already validated `base`.
+///
+/// `base` may still carry a query or fragment. A trailing slash on the path is ignored, so
+/// `https://h/v1` and `https://h/v1/` join the same way.
+fn join_api_root(base: &str, canonical: &str) -> String {
+    let Some(segment) = version_segment(canonical) else {
+        return format!("{base}{canonical}");
+    };
+    let (path, suffix) = split_query(base);
+    let path = path.trim_end_matches('/');
+    if path_ends_with_segment(path, segment) {
+        let rest = canonical.trim_start_matches('/').strip_prefix(segment).unwrap_or("");
+        format!("{path}{rest}{suffix}")
+    } else {
+        // Append before a query or fragment, and drop a trailing slash so the join stays one slash.
+        format!("{path}{canonical}{suffix}")
+    }
+}
+
+/// First path segment of a canonical path, without the leading slash.
+fn version_segment(canonical: &str) -> Option<&str> {
+    match canonical.trim_start_matches('/').split('/').next() {
+        Some(segment) if !segment.is_empty() => Some(segment),
+        _ => None,
+    }
+}
+
+fn split_query(url: &str) -> (&str, &str) {
+    match url.find(['?', '#']) {
+        Some(index) => (&url[..index], &url[index..]),
+        None => (url, ""),
+    }
+}
+
+/// `url_without_query` ends with `/{segment}` as a whole path segment.
+fn path_ends_with_segment(url_without_query: &str, segment: &str) -> bool {
+    let after_scheme = url_without_query
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(url_without_query);
+    let path = after_scheme.split_once('/').map(|(_, path)| path).unwrap_or("");
+    path.rsplit('/').next() == Some(segment)
 }
 
 /// Secret material handed to a provider or a probe.
@@ -1099,11 +1149,11 @@ mod tests {
         let base = "http://127.0.0.1:9/v1";
         assert_eq!(
             request_url(ProtocolAdapter::OpenAiChatCompletions, base, EndpointForm::ApiRoot).unwrap(),
-            "http://127.0.0.1:9/v1/v1/chat/completions"
+            "http://127.0.0.1:9/v1/chat/completions"
         );
         assert_eq!(
             request_url(ProtocolAdapter::AnthropicMessages, base, EndpointForm::ApiRoot).unwrap(),
-            "http://127.0.0.1:9/v1/v1/messages"
+            "http://127.0.0.1:9/v1/messages"
         );
         assert_eq!(
             request_url(ProtocolAdapter::Ollama, "http://127.0.0.1:11434", EndpointForm::ApiRoot).unwrap(),
@@ -1136,6 +1186,74 @@ mod tests {
             .is_err()
         );
         assert!(request_url(ProtocolAdapter::Ollama, "ftp://127.0.0.1", EndpointForm::ApiRoot).is_err());
+    }
+
+    #[test]
+    fn api_root_does_not_repeat_a_version_segment() {
+        let chat = ProtocolAdapter::OpenAiChatCompletions;
+        let root = EndpointForm::ApiRoot;
+        assert_eq!(
+            request_url(chat, "https://h", root).unwrap(),
+            "https://h/v1/chat/completions"
+        );
+        assert_eq!(
+            request_url(chat, "https://h/", root).unwrap(),
+            "https://h/v1/chat/completions"
+        );
+        assert_eq!(
+            request_url(chat, "https://h/v1", root).unwrap(),
+            "https://h/v1/chat/completions"
+        );
+        assert_eq!(
+            request_url(chat, "https://h/v1/", root).unwrap(),
+            "https://h/v1/chat/completions"
+        );
+        assert_eq!(
+            request_url(chat, "https://h/openai/v1", root).unwrap(),
+            "https://h/openai/v1/chat/completions"
+        );
+        assert_eq!(
+            request_url(chat, "https://h/v1?x=1", root).unwrap(),
+            "https://h/v1/chat/completions?x=1"
+        );
+        assert_eq!(
+            request_url(chat, "https://h?x=1", root).unwrap(),
+            "https://h/v1/chat/completions?x=1"
+        );
+        assert_eq!(
+            request_url(chat, "https://h/v1#frag", root).unwrap(),
+            "https://h/v1/chat/completions#frag"
+        );
+        // A longer segment that merely contains the version text still gets the full path.
+        assert_eq!(
+            request_url(chat, "https://h/v11", root).unwrap(),
+            "https://h/v11/v1/chat/completions"
+        );
+
+        assert_eq!(
+            request_url(chat, "https://h/v1/chat/completions", EndpointForm::Exact).unwrap(),
+            "https://h/v1/chat/completions"
+        );
+        assert_eq!(
+            request_url(chat, "https://h/v1/", EndpointForm::Exact).unwrap(),
+            "https://h/v1"
+        );
+
+        let ollama = ProtocolAdapter::Ollama;
+        assert_eq!(request_url(ollama, "https://h", root).unwrap(), "https://h/api/chat");
+        assert_eq!(request_url(ollama, "https://h/", root).unwrap(), "https://h/api/chat");
+        assert_eq!(
+            request_url(ollama, "https://h/api", root).unwrap(),
+            "https://h/api/chat"
+        );
+        assert_eq!(
+            request_url(ollama, "https://h/api/", root).unwrap(),
+            "https://h/api/chat"
+        );
+        assert_eq!(
+            request_url(ollama, "https://h/api/chat", EndpointForm::Exact).unwrap(),
+            "https://h/api/chat"
+        );
     }
 
     #[test]

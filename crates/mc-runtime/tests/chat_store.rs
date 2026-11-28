@@ -394,12 +394,14 @@ fn sample_snapshot(session_id: &str, workspace: PathBuf) -> SessionSnapshot {
                 prompt: "Inspect README.md".into(),
                 state: RunState::Finished,
                 detail: None,
+                finish: None,
             },
             RunRecord {
                 run: 2,
                 prompt: "Fix bug".into(),
                 state: RunState::Running,
                 detail: None,
+                finish: None,
             },
         ],
         transcript: vec![
@@ -451,6 +453,7 @@ fn sample_snapshot(session_id: &str, workspace: PathBuf) -> SessionSnapshot {
         }],
         queue_held: true,
         next_queue_id: 2,
+        last_finish: None,
     }
 }
 
