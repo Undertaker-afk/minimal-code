@@ -2646,6 +2646,25 @@ The first acceptance fixture opens a temporary workspace with a scripted provide
 streams the response, and uses that result in a follow-up. A second fixture stops an active turn and verifies a
 terminal outcome. Keep persistence, editor integrations and delegated task views as subsequent milestones.
 
+**GPUI wiring.** Connect the existing `App::send` and `App::stop_run` handlers. Capture the chat ID,
+project folder and draft before submitting. On submission failure, keep the draft and surface the error.
+On acceptance, append the user row, set `active_run` and clear the submitted draft. Route each event
+to the originating chat and run, even if the user has switched tabs. A live Stop requests cancellation.
+Keep the existing mock stop behavior for mock chats. For live chats, only the runtime's terminal event
+clears the active run and adds its finish row.
+
+| Runtime event | First live projection |
+|---|---|
+| `TextDelta` | Append to the current assistant response for that run. |
+| `Thinking` | Show thinking activity until text, tool activity or a terminal result arrives. |
+| `ToolStarted`, `ToolArgsDelta`, `ToolRunning` | Create or update a tool row by call ID. Treat argument previews as provisional. |
+| `ToolProgress`, `ToolResult` | Update the existing tool row and show the result's success or failure. |
+| `Finished` | Finalize the run once, clear `active_run`, and preserve any unsent draft or undelivered input. |
+
+Keep the first integration to text prompts and workspace reads. The current mock approval and diff views need
+dedicated backend events before use in live chats. Preserve attachment paths in the draft and report unsupported
+attachments before submitting.
+
 ### 22.2 ACP agent
 
 - `agent-client-protocol` 5.6.x (Apache-2.0), pinned.
