@@ -2710,7 +2710,10 @@ uncommitted change. Keep the contracts platform neutral and expose them through 
    authentication, endpoint and protocol failures separately.
 6. **Conversation controls and storage.** Surface steer, queue and resume on the session with explicit run state.
    Persist chat metadata and transcript separately from task history, including reopen, list, title and delete.
-   Connect `HistoryStore` to SQLite and test restart recovery for both paths.
+   Connect `HistoryStore` to SQLite and test restart recovery for both paths *(storage backend implemented via
+   `SqliteChatStore` / `CHATS_MODULE` in `crates/mc-runtime/src/chat_store.rs` and `SqliteHistoryStore` in
+   `crates/mc-runtime/src/history_store.rs`, implementing `SessionSnapshotStore` and `HistoryStore` with
+   restart-recovery tests in `crates/mc-runtime/tests/chat_store.rs` and `crates/mc-runtime/tests/history_sqlite.rs`)*.
 7. **Attachments and task interaction.** Add typed text/file/image inputs with size and capability checks.
    Follow with structured questions and replies, checklist events, and live task history events for delegated
    and background runs.

@@ -97,7 +97,7 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 - [ ] Map provider kinds and external model metadata to runtime protocol and model configuration.
 - [ ] Add an explicit provider connection probe with typed diagnostics.
 - [ ] Expose steer, queue and resume through the session facade.
-- [ ] Persist and restore chats and wire `HistoryStore` to SQLite.
+- [X] Persist and restore chats and wire `HistoryStore` to SQLite ([chat store](crates/mc-runtime/src/chat_store.rs), [history store](crates/mc-runtime/src/history_store.rs)).
 - [ ] Validate and submit bounded file and image attachments.
 - [ ] Expose questions, checklist updates and live task history through session events.
 

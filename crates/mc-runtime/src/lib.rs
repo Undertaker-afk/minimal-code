@@ -22,8 +22,8 @@ mod capture;
 
 pub use chat_store::{
     ArchiveFilter, CHAT_DEFAULT_PAGE, CHAT_PAGE_MAX, CHATS_MODULE, CHATS_SCHEMA_OWNER, ChatCursor, ChatListQuery,
-    ChatPage, ChatRecord, ChatStoreError, NewChat, SqliteChatStore, TranscriptRow, TranscriptRowPage, WorkspaceFilter,
-    open_minimal_db,
+    ChatPage, ChatRecord, ChatStoreError, NewChat, ReopenedChat, SqliteChatStore, TranscriptPage, TranscriptRow,
+    TranscriptRowPage, WorkspaceFilter, open_minimal_db,
 };
 pub use history_store::SqliteHistoryStore;
 

@@ -2,18 +2,23 @@
 
 use std::path::PathBuf;
 
+use mc_agent::{AssistantBlock, CallRecord, CallResult, Entry};
 use mc_db::{
     Database, DbError, Migration, SchemaModule,
     rusqlite::{Connection, TransactionBehavior},
 };
+use mc_llm::OpaqueBlock;
 use mc_runtime::{
-    ArchiveFilter, CHATS_MODULE, CHATS_SCHEMA_OWNER, ChatListQuery, ChatStoreError, Mode, NewChat, SqliteChatStore,
-    SqliteHistoryStore, WorkspaceFilter, open_minimal_db,
+    ArchiveFilter, CHATS_MODULE, CHATS_SCHEMA_OWNER, ChatListQuery, ChatStoreError, Mode, NewChat, QueuedPrompt,
+    RunRecord, RunState, SNAPSHOT_VERSION, SessionSnapshot, SessionSnapshotStore, SnapshotError, SqliteChatStore,
+    SqliteHistoryStore, TranscriptRecord, WorkspaceFilter, open_minimal_db,
 };
 use mc_task_history::{
     AttemptId, Budget, Checks, Draft, EventKey, HistoryStore, Phase, Query, RecordKind, Role, Sandbox, SessionId,
     TaskId,
 };
+use mc_tokens::Usage;
+use serde_json::json;
 use tempfile::TempDir;
 
 fn db_path(dir: &TempDir) -> PathBuf {
@@ -361,4 +366,202 @@ fn chats_schema_versioning_and_incremental_owner_migration() {
         ),
         "{err:?}"
     );
+}
+
+fn sample_snapshot(session_id: &str, workspace: PathBuf) -> SessionSnapshot {
+    SessionSnapshot {
+        version: SNAPSHOT_VERSION,
+        session_id: session_id.to_owned(),
+        revision: 1,
+        workspace,
+        model: "mock-a".into(),
+        mode: Mode::Build,
+        turns: 2,
+        usage: Usage {
+            input: 120,
+            cache_write: 40,
+            cache_read: 80,
+            output: 35,
+            reasoning: 10,
+        },
+        usd: 0.0125,
+        last_run: 2,
+        runs: vec![
+            RunRecord {
+                run: 1,
+                prompt: "Inspect README.md".into(),
+                state: RunState::Finished,
+                detail: None,
+            },
+            RunRecord {
+                run: 2,
+                prompt: "Fix bug".into(),
+                state: RunState::Running,
+                detail: None,
+            },
+        ],
+        transcript: vec![
+            TranscriptRecord {
+                seq: 0,
+                run: 1,
+                turn: 1,
+                entry: Entry::User("Inspect README.md".into()),
+            },
+            TranscriptRecord {
+                seq: 1,
+                run: 1,
+                turn: 1,
+                entry: Entry::Assistant(vec![
+                    AssistantBlock::Thinking(OpaqueBlock {
+                        value: json!({"sig": "abc"}),
+                    }),
+                    AssistantBlock::Text("Reading file".into()),
+                    AssistantBlock::Call(CallRecord {
+                        id: "c1".into(),
+                        name: "read".into(),
+                        args: json!({"path": "README.md"}),
+                    }),
+                ]),
+            },
+            TranscriptRecord {
+                seq: 2,
+                run: 1,
+                turn: 2,
+                entry: Entry::ToolResults {
+                    results: vec![CallResult {
+                        id: "c1".into(),
+                        text: "hello".into(),
+                        is_error: false,
+                    }],
+                    notes: vec!["stay concise".into()],
+                },
+            },
+            TranscriptRecord {
+                seq: 3,
+                run: 2,
+                turn: 2,
+                entry: Entry::System("budget warning".into()),
+            },
+        ],
+        queue: vec![QueuedPrompt {
+            id: 1,
+            text: "Follow up".into(),
+        }],
+        queue_held: true,
+        next_queue_id: 2,
+    }
+}
+
+#[test]
+fn snapshot_store_roundtrip_reopen_revision_and_restart_recovery() {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir);
+    let ws = PathBuf::from("/repo/workspace");
+    let mut snap = sample_snapshot("sess-snap", ws.clone());
+
+    {
+        let store = SqliteChatStore::open(&path).unwrap();
+        assert_eq!(store.load_snapshot("missing").unwrap(), None);
+        assert_eq!(store.load_snapshot("").unwrap(), None);
+
+        // Save snapshot without pre-creating chat -> auto-creates metadata row with derived title.
+        store.save_snapshot(&snap).unwrap();
+        let loaded = store.load_snapshot("sess-snap").unwrap().unwrap();
+        assert_eq!(loaded, snap);
+        assert_eq!(loaded.validate(), Ok(()));
+
+        // User renames and archives the chat; subsequent snapshot save preserves title and archived flag.
+        store.rename("sess-snap", "Custom Title").unwrap();
+        store.set_archived("sess-snap", true).unwrap();
+
+        // Stale or equal revision is ignored without touching stored state.
+        let mut stale = snap.clone();
+        stale.model = "stale-model".into();
+        store.save_snapshot(&stale).unwrap();
+        assert_eq!(store.load_snapshot("sess-snap").unwrap().unwrap().model, "mock-a");
+
+        // Advance revision and append new transcript entry incrementally.
+        snap.revision = 2;
+        snap.model = "mock-b".into();
+        snap.mode = Mode::Plan;
+        snap.turns = 3;
+        snap.runs[1].state = RunState::Failed;
+        snap.runs[1].detail = Some("interrupted".into());
+        snap.transcript.push(TranscriptRecord {
+            seq: 4,
+            run: 2,
+            turn: 3,
+            entry: Entry::User("retry".into()),
+        });
+        store.save_snapshot(&snap).unwrap();
+    }
+
+    // Reopen database after simulated restart.
+    let reopened_store = SqliteChatStore::open(&path).unwrap();
+    let reopened = reopened_store.reopen("sess-snap").unwrap().unwrap();
+    assert_eq!(reopened.chat.title, "Custom Title");
+    assert!(reopened.chat.archived);
+    assert_eq!(reopened.chat.model, "mock-b");
+    assert_eq!(reopened.chat.mode, Mode::Plan);
+    assert_eq!(reopened.snapshot, snap);
+    assert_eq!(reopened.snapshot.validate(), Ok(()));
+
+    // Typed transcript paging works after restart.
+    let page = reopened_store.transcript("sess-snap", Some(1), None, None, 2).unwrap();
+    assert_eq!(page.records.len(), 2);
+    assert_eq!(page.next_seq, Some(1));
+    let page2 = reopened_store
+        .transcript("sess-snap", Some(1), None, page.next_seq, 2)
+        .unwrap();
+    assert_eq!(page2.records.len(), 1);
+    assert_eq!(page2.records[0].seq, 2);
+    assert_eq!(page2.next_seq, None);
+
+    // Typed append_entry continues sequentially.
+    let appended = reopened_store
+        .append_entry(
+            "sess-snap",
+            3,
+            4,
+            &Entry::Assistant(vec![AssistantBlock::Text("resumed".into())]),
+            None,
+        )
+        .unwrap();
+    assert_eq!(appended.seq, 5);
+    assert_eq!(
+        reopened_store
+            .load_snapshot("sess-snap")
+            .unwrap()
+            .unwrap()
+            .transcript
+            .len(),
+        6
+    );
+}
+
+#[test]
+fn snapshot_store_reports_corruption_on_invalid_json_and_shrunk_transcript() {
+    let store = SqliteChatStore::open_in_memory().unwrap();
+    let mut snap = sample_snapshot("sess-bad", PathBuf::from("/w"));
+    store.save_snapshot(&snap).unwrap();
+
+    // Shrinking an append-only transcript is rejected.
+    snap.revision = 2;
+    snap.transcript.pop();
+    assert!(matches!(store.save_snapshot(&snap), Err(SnapshotError::Corrupt(_))));
+
+    // Corrupting runs_json is surfaced as SnapshotError::Corrupt on load.
+    {
+        let db = store.database().lock().unwrap();
+        db.connection()
+            .execute(
+                "UPDATE chats SET runs_json = '{bad json' WHERE chat_id = 'sess-bad'",
+                [],
+            )
+            .unwrap();
+    }
+    assert!(matches!(
+        store.load_snapshot("sess-bad"),
+        Err(SnapshotError::Corrupt(_))
+    ));
 }

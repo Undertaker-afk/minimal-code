@@ -6,6 +6,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use mc_agent::Entry;
 use mc_db::{
     Database, DbError, Migration, SchemaModule, history,
     rusqlite::{self, OptionalExtension, Row, types::ToSqlOutput},
@@ -13,7 +14,13 @@ use mc_db::{
 use mc_tokens::Usage;
 use thiserror::Error;
 
-use crate::session::{Mode, RunId};
+use crate::{
+    session::{Mode, RunId},
+    snapshot::{
+        QueueId, QueuedPrompt, RunRecord, SNAPSHOT_VERSION, SessionSnapshot, SessionSnapshotStore, SnapshotError,
+        TranscriptRecord,
+    },
+};
 
 /// Schema owner name in `mc_migrations` (`chats`).
 pub const CHATS_SCHEMA_OWNER: &str = "chats";
@@ -227,6 +234,21 @@ pub struct TranscriptRowPage {
     pub rows: Vec<TranscriptRow>,
     pub applied_limit: u32,
     pub next_seq: Option<u64>,
+}
+
+/// Typed keyset-paged transcript entries.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TranscriptPage {
+    pub records: Vec<TranscriptRecord>,
+    pub applied_limit: u32,
+    pub next_seq: Option<u64>,
+}
+
+/// Both chat metadata and the full resumable session snapshot returned by [`SqliteChatStore::reopen`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReopenedChat {
+    pub chat: ChatRecord,
+    pub snapshot: SessionSnapshot,
 }
 
 const CHAT_COLUMNS: &str = "chat_id, workspace, title, model, mode, archived, \
@@ -566,6 +588,62 @@ impl SqliteChatStore {
         })
     }
 
+    /// Appends one typed [`Entry`] keyed by `(chat_id, seq)` with `run_id` and `turn`.
+    pub fn append_entry(
+        &self,
+        chat_id: &str,
+        run_id: RunId,
+        turn: u32,
+        entry: &Entry,
+        created_at_ms: Option<u64>,
+    ) -> Result<TranscriptRecord, ChatStoreError> {
+        let payload_json =
+            serde_json::to_string(entry).map_err(|e| ChatStoreError::Corrupt(format!("serialize entry: {e}")))?;
+        let row = self.append_transcript_raw(
+            chat_id,
+            run_id,
+            turn,
+            entry_kind_str(entry),
+            &payload_json,
+            created_at_ms,
+        )?;
+        Ok(TranscriptRecord {
+            seq: row.seq,
+            run: row.run_id,
+            turn: row.turn,
+            entry: entry.clone(),
+        })
+    }
+
+    /// Reads typed paged transcript entries for `chat_id`, optionally filtered by `run_id` and `turn`.
+    pub fn transcript(
+        &self,
+        chat_id: &str,
+        run_id: Option<RunId>,
+        turn: Option<u32>,
+        after_seq: Option<u64>,
+        limit: u32,
+    ) -> Result<TranscriptPage, ChatStoreError> {
+        let raw = self.transcript_rows(chat_id, run_id, turn, after_seq, limit)?;
+        let records = raw
+            .rows
+            .into_iter()
+            .map(decode_transcript_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(TranscriptPage {
+            records,
+            applied_limit: raw.applied_limit,
+            next_seq: raw.next_seq,
+        })
+    }
+
+    /// Reopens a persisted chat, returning its metadata and full resumable [`SessionSnapshot`].
+    pub fn reopen(&self, chat_id: &str) -> Result<Option<ReopenedChat>, ChatStoreError> {
+        let chat_id = validate_id(chat_id)?;
+        let mut db = self.lock();
+        db.transaction(|tx| load_reopened_from_conn(tx, &chat_id))
+    }
+
     fn update_chat<F>(&self, chat_id: &str, f: F) -> Result<ChatRecord, ChatStoreError>
     where
         F: FnOnce(&rusqlite::Transaction<'_>, u64) -> rusqlite::Result<usize>,
@@ -587,6 +665,305 @@ impl SqliteChatStore {
             }
             select_chat(tx, chat_id)?.ok_or_else(|| ChatStoreError::NotFound(chat_id.to_owned()))
         })
+    }
+}
+
+impl From<ChatStoreError> for SnapshotError {
+    fn from(err: ChatStoreError) -> Self {
+        match err {
+            ChatStoreError::Corrupt(msg) => SnapshotError::Corrupt(msg),
+            other => SnapshotError::Io(other.to_string()),
+        }
+    }
+}
+
+impl SessionSnapshotStore for SqliteChatStore {
+    fn save_snapshot(&self, snapshot: &SessionSnapshot) -> Result<(), SnapshotError> {
+        let chat_id = validate_id(&snapshot.session_id)?;
+        let model = validate_model(&snapshot.model)?;
+        let workspace = if snapshot.workspace.as_os_str().is_empty() {
+            None
+        } else {
+            validate_workspace(Some(snapshot.workspace.as_path()))?
+        };
+        let revision_i64 =
+            i64::try_from(snapshot.revision).map_err(|_| SnapshotError::Io("snapshot revision exceeds i64".into()))?;
+        let last_run_i64 =
+            i64::try_from(snapshot.last_run).map_err(|_| SnapshotError::Io("last_run exceeds i64".into()))?;
+        let next_queue_i64 =
+            i64::try_from(snapshot.next_queue_id).map_err(|_| SnapshotError::Io("next_queue_id exceeds i64".into()))?;
+        if !snapshot.usd.is_finite() || snapshot.usd < 0.0 {
+            return Err(SnapshotError::Io(format!("invalid cost {}", snapshot.usd)));
+        }
+
+        let runs_json = serde_json::to_string(&snapshot.runs).map_err(|e| SnapshotError::Io(e.to_string()))?;
+        let queue_json = serde_json::to_string(&snapshot.queue).map_err(|e| SnapshotError::Io(e.to_string()))?;
+
+        // Serialize new transcript entries outside the lock? Inside tx we know stored_count,
+        // or pre-serialize only once we check revision. Transaction holds lock briefly.
+        let mut db = self.lock();
+        db.transaction(|tx| -> Result<(), ChatStoreError> {
+            let existing: Option<(i64, i64)> = tx
+                .query_row(
+                    "SELECT revision, updated_at_ms FROM chats WHERE chat_id = ?1",
+                    [&chat_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+
+            if let Some((stored_rev, _)) = existing
+                && stored_rev >= revision_i64
+            {
+                return Ok(());
+            }
+
+            let now = now_ms();
+            if let Some((_, prev_updated)) = existing {
+                let bumped = (now as i64).max(prev_updated);
+                tx.execute(
+                    "UPDATE chats SET
+                        workspace = ?2,
+                        model = ?3,
+                        mode = ?4,
+                        updated_at_ms = ?5,
+                        revision = ?6,
+                        turns = ?7,
+                        last_run = ?8,
+                        usage_input = ?9,
+                        usage_cache_write = ?10,
+                        usage_cache_read = ?11,
+                        usage_output = ?12,
+                        usage_reasoning = ?13,
+                        usd = ?14,
+                        queue_held = ?15,
+                        next_queue_id = ?16,
+                        runs_json = ?17,
+                        queue_json = ?18
+                     WHERE chat_id = ?1",
+                    rusqlite::params![
+                        chat_id,
+                        workspace,
+                        model,
+                        mode_str(snapshot.mode),
+                        bumped,
+                        revision_i64,
+                        i64::from(snapshot.turns),
+                        last_run_i64,
+                        i64::from(snapshot.usage.input),
+                        i64::from(snapshot.usage.cache_write),
+                        i64::from(snapshot.usage.cache_read),
+                        i64::from(snapshot.usage.output),
+                        i64::from(snapshot.usage.reasoning),
+                        snapshot.usd,
+                        i64::from(snapshot.queue_held),
+                        next_queue_i64,
+                        runs_json,
+                        queue_json,
+                    ],
+                )?;
+            } else {
+                let title = derive_title(snapshot);
+                tx.execute(
+                    "INSERT INTO chats (
+                        chat_id, workspace, title, model, mode, archived,
+                        created_at_ms, updated_at_ms, revision, turns, last_run,
+                        usage_input, usage_cache_write, usage_cache_read, usage_output, usage_reasoning, usd,
+                        queue_held, next_queue_id, runs_json, queue_json
+                     ) VALUES (
+                        ?1, ?2, ?3, ?4, ?5, 0,
+                        ?6, ?6, ?7, ?8, ?9,
+                        ?10, ?11, ?12, ?13, ?14, ?15,
+                        ?16, ?17, ?18, ?19
+                     )",
+                    rusqlite::params![
+                        chat_id,
+                        workspace,
+                        title,
+                        model,
+                        mode_str(snapshot.mode),
+                        now as i64,
+                        revision_i64,
+                        i64::from(snapshot.turns),
+                        last_run_i64,
+                        i64::from(snapshot.usage.input),
+                        i64::from(snapshot.usage.cache_write),
+                        i64::from(snapshot.usage.cache_read),
+                        i64::from(snapshot.usage.output),
+                        i64::from(snapshot.usage.reasoning),
+                        snapshot.usd,
+                        i64::from(snapshot.queue_held),
+                        next_queue_i64,
+                        runs_json,
+                        queue_json,
+                    ],
+                )?;
+            }
+
+            let stored_next_seq: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(seq) + 1, 0) FROM chats_transcript WHERE chat_id = ?1",
+                [&chat_id],
+                |r| r.get(0),
+            )?;
+            let stored_count = usize::try_from(stored_next_seq)
+                .map_err(|_| ChatStoreError::Corrupt("negative transcript seq".into()))?;
+            if snapshot.transcript.len() < stored_count {
+                return Err(ChatStoreError::Corrupt(format!(
+                    "snapshot transcript shrank from {stored_count} to {}",
+                    snapshot.transcript.len()
+                )));
+            }
+
+            let mut stmt = tx.prepare(
+                "INSERT INTO chats_transcript (chat_id, seq, run_id, turn, entry_kind, payload_json, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+            for (offset, rec) in snapshot.transcript[stored_count..].iter().enumerate() {
+                let expected_seq = (stored_count + offset) as u64;
+                if rec.seq != expected_seq {
+                    return Err(ChatStoreError::Corrupt(format!(
+                        "transcript record at {expected_seq} has non-contiguous seq {}",
+                        rec.seq
+                    )));
+                }
+                let seq_i64 =
+                    i64::try_from(rec.seq).map_err(|_| ChatStoreError::Corrupt("transcript seq exceeds i64".into()))?;
+                let run_i64 =
+                    i64::try_from(rec.run).map_err(|_| ChatStoreError::Corrupt("transcript run exceeds i64".into()))?;
+                let payload_json = serde_json::to_string(&rec.entry)
+                    .map_err(|e| ChatStoreError::Corrupt(format!("serialize entry: {e}")))?;
+                stmt.execute(rusqlite::params![
+                    chat_id,
+                    seq_i64,
+                    run_i64,
+                    i64::from(rec.turn),
+                    entry_kind_str(&rec.entry),
+                    payload_json,
+                    now as i64,
+                ])?;
+            }
+            Ok(())
+        })
+        .map_err(SnapshotError::from)
+    }
+
+    fn load_snapshot(&self, session_id: &str) -> Result<Option<SessionSnapshot>, SnapshotError> {
+        if validate_id(session_id).is_err() {
+            return Ok(None);
+        }
+        let mut db = self.lock();
+        db.transaction(|tx| load_reopened_from_conn(tx, session_id))
+            .map(|opt| opt.map(|r| r.snapshot))
+            .map_err(SnapshotError::from)
+    }
+}
+
+fn load_reopened_from_conn(conn: &rusqlite::Connection, chat_id: &str) -> Result<Option<ReopenedChat>, ChatStoreError> {
+    let sql = format!(
+        "SELECT {CHAT_COLUMNS}, revision, queue_held, next_queue_id, runs_json, queue_json
+         FROM chats WHERE chat_id = ?1"
+    );
+    let row = conn
+        .query_row(&sql, [chat_id], |r| {
+            let chat = row_to_chat(r)?;
+            let revision_raw: i64 = r.get(16)?;
+            let queue_held_raw: i64 = r.get(17)?;
+            let next_queue_raw: i64 = r.get(18)?;
+            let runs_json: String = r.get(19)?;
+            let queue_json: String = r.get(20)?;
+            Ok((
+                chat,
+                revision_raw,
+                queue_held_raw,
+                next_queue_raw,
+                runs_json,
+                queue_json,
+            ))
+        })
+        .optional()?;
+
+    let Some((chat, revision_raw, queue_held_raw, next_queue_raw, runs_json, queue_json)) = row else {
+        return Ok(None);
+    };
+
+    let revision = u64::try_from(revision_raw).map_err(|_| ChatStoreError::Corrupt("negative revision".into()))?;
+    let next_queue_id: QueueId =
+        u64::try_from(next_queue_raw).map_err(|_| ChatStoreError::Corrupt("negative next_queue_id".into()))?;
+    let runs: Vec<RunRecord> =
+        serde_json::from_str(&runs_json).map_err(|e| ChatStoreError::Corrupt(format!("runs_json: {e}")))?;
+    let queue: Vec<QueuedPrompt> =
+        serde_json::from_str(&queue_json).map_err(|e| ChatStoreError::Corrupt(format!("queue_json: {e}")))?;
+
+    let mut stmt = conn.prepare(
+        "SELECT chat_id, seq, run_id, turn, entry_kind, payload_json, created_at_ms
+         FROM chats_transcript WHERE chat_id = ?1 ORDER BY seq ASC",
+    )?;
+    let raw_rows = stmt
+        .query_map([chat_id], row_to_transcript_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    let transcript = raw_rows
+        .into_iter()
+        .map(decode_transcript_row)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let snapshot = SessionSnapshot {
+        version: SNAPSHOT_VERSION,
+        session_id: chat.chat_id.clone(),
+        revision,
+        workspace: chat.workspace.clone().unwrap_or_default(),
+        model: chat.model.clone(),
+        mode: chat.mode,
+        turns: chat.turns,
+        usage: chat.usage,
+        usd: chat.usd,
+        last_run: chat.last_run,
+        runs,
+        transcript,
+        queue,
+        queue_held: queue_held_raw != 0,
+        next_queue_id,
+    };
+
+    Ok(Some(ReopenedChat { chat, snapshot }))
+}
+
+fn decode_transcript_row(row: TranscriptRow) -> Result<TranscriptRecord, ChatStoreError> {
+    let entry: Entry = serde_json::from_str(&row.payload_json)
+        .map_err(|e| ChatStoreError::Corrupt(format!("transcript seq {}: {e}", row.seq)))?;
+    Ok(TranscriptRecord {
+        seq: row.seq,
+        run: row.run_id,
+        turn: row.turn,
+        entry,
+    })
+}
+
+fn entry_kind_str(entry: &Entry) -> &'static str {
+    match entry {
+        Entry::User(_) => "user",
+        Entry::Assistant(_) => "assistant",
+        Entry::ToolResults { .. } => "tool_results",
+        Entry::System(_) => "system",
+    }
+}
+
+fn derive_title(snapshot: &SessionSnapshot) -> String {
+    let raw = snapshot
+        .runs
+        .first()
+        .map(|r| r.prompt.as_str())
+        .or_else(|| {
+            snapshot.transcript.iter().find_map(|rec| match &rec.entry {
+                Entry::User(text) => Some(text.as_str()),
+                _ => None,
+            })
+        })
+        .unwrap_or("New chat");
+    let first_line = raw.lines().next().unwrap_or_default().trim();
+    let cleaned: String = first_line.chars().filter(|c| !c.is_control()).take(200).collect();
+    if cleaned.trim().is_empty() {
+        "New chat".to_owned()
+    } else {
+        cleaned.trim().to_owned()
     }
 }
 
