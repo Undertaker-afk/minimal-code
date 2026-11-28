@@ -46,20 +46,19 @@ source files.
 | **A command-output compressor or redaction rule** | [`mc-shape::compress`](../crates/mc-shape/src/compress.rs) / [`redact`](../crates/mc-shape/src/redact.rs). | Record a `StepSaving` in `shape()` and keep the `out://` handle; add fixture tests. |
 | **A guard, budget or scheduling rule** | [`mc-agent::guard`](../crates/mc-agent/src/guard.rs), [`budget`](../crates/mc-agent/src/budget.rs), [`scheduler`](../crates/mc-agent/src/scheduler.rs). | Emit an `AgentEvent` and a ledger row; add tests under `crates/mc-agent/tests/`. |
 | **A front-end** | Consume [`mc_runtime::Session`](../crates/mc-runtime/src/session.rs) and its `SessionEvents`. | Keep provider/filesystem work off the UI thread; key events by run id; do not add core dependencies to UI-only logic (except the intended host boundary). |
-| **Storage, settings or history** | See the in-progress boundary below. | Agree on ownership of the SQLite path and schema with the owners before editing; do not duplicate path resolution or DDL. |
+| **Storage, settings or history** | See the storage boundary below. | Agree on ownership of the SQLite path and schema with the owners before editing; do not duplicate path resolution or DDL. |
 
-## Storage / settings / history boundary (in progress at this baseline)
+## Storage, settings and history boundary
 
-These areas were being implemented in parallel when this documentation set was written. They are **not** part of the
-verified baseline tree, so check the current `Cargo.toml` before relying on them.
+The libraries below are available to backend callers.
 
-- **Storage (`mc-db`, implemented on a branch, pending merge, commit `46e2238`)** — owns opening the database, file
+- **Storage (`mc-db`)** — owns opening the database, file
   identity (`application_id` "mcdb", `user_version = FORMAT_VERSION = 1`), the migration ledger
   (`mc_migrations`), per-owner append-only migrations, one `BEGIN IMMEDIATE` transaction for all pending migrations,
   and the `history` schema module. Public entry points: `Database::open(path, modules)`, `open_in_memory(modules)`,
   `transaction(|tx| ...)`, `connection()`, `applied_migrations()`, `close()`; `Migration`, `SchemaModule`,
-  `DbError`, `mc_db::rusqlite`, and `mc_db::history::{MODULE, next_seq}`. See `crates/mc-db/src/lib.rs` once merged.
-- **Settings (`mc-settings`, landed locally at commit `91a7edb` on `t3/d4db0dee`, 36/36 tests green, clippy clean, not pushed)** — owns app paths
+  `DbError`, `mc_db::rusqlite`, and `mc_db::history::{MODULE, next_seq}`. See `crates/mc-db/src/lib.rs`.
+- **Settings (`mc-settings`)** — owns app paths
   and typed `config.toml` preferences per [PLAN §23.3](../PLAN.md#233-layout). Exact API:
   `Paths::platform() -> Self`, `Paths::new(data_base, config_base) -> Self` (appends `minimal-code`),
   `Paths::app_dirs(data_dir, config_dir) -> Self`, `data_dir()/config_dir() -> &Path`, and `config_file()`,
@@ -78,7 +77,7 @@ verified baseline tree, so check the current `Cargo.toml` before relying on them
   `mc-*` dependencies** (external `serde`/`toml`/`thiserror`, dev `tempfile`); no current crate depends on it.
   `mc-db` deliberately has no platform/env logic and defines no schema from settings: settings own `config.toml`,
   while SQLite owns mutable session state, task history, findings, integration intents and artifact indexes.
-- **History (`mc-task-history`, owner-reported API, local commit `2ce20cd`)** — owns idempotency (`event_key` plus
+- **History (`mc-task-history`)** — owns idempotency (`event_key` plus
   identical payload returns the original seq; a different payload is `Error::IdempotencyConflict`), keyset queries
   (`query`/`tasks`/`get`, session required, exclusive `after`, `limit` 1..=100, `Order::SeqAsc`/`SeqDesc`) and the
   latest-task projection (`MAX(seq)` per task). It depends on no crate, ships no SQL and never opens SQLite:

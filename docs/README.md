@@ -7,7 +7,7 @@ this repository today. The full design â€” including everything still to build â
 > **Status legend.** Every page separates **Current** (verified against a source file linked in the page) from
 > **Planned** (design only, with a link to the plan section). Do not treat a planned API as available.
 >
-> Baseline: verified against a clean working tree at commit `03e04354` (`cargo` workspace members `crates/*`).
+> This guide covers the workspace crates under `crates/*`, including the storage and review foundations.
 > Parallel work may add crates after that commit; the root [Cargo.toml](../Cargo.toml) is authoritative for the
 > member list, and each crate's `Cargo.toml` for its dependencies.
 

@@ -91,10 +91,9 @@ and sorted, so the whole prefix stays byte-stable and cache-friendly.
 ## Planned — not current
 
 - User settings file (`config.toml`) with model defaults, provider definitions, theme and keybindings, plus
-  credential references resolved from an OS store — [PLAN.md §23.3](../PLAN.md#233-layout). An `mc-settings` API is
-  landed locally (commit `91a7edb`, not pushed / not in baseline): `SettingsStore::{new, load, save, update}`
+  credential references resolved from an OS store — [PLAN.md §23.3](../PLAN.md#233-layout). Client adoption of the available `mc-settings` API is pending. The crate provides `SettingsStore::{new, load, save, update}`
   with revision-checked atomic saves, `CredentialRef` that cannot deserialize raw secrets, and
-  `EffectiveSettings::resolve` precedence session > project > user. See the in-progress section of
+  `EffectiveSettings::resolve` precedence session > project > user. See the storage section of
   [architecture.md](architecture.md).
 - Per-model tool routing, deferred/freeform tool loading and `edit_format` fallback selection —
   [§10.5](../PLAN.md#105-deferred-tools-across-providers), [§9.6](../PLAN.md#96-model-registry-modelstoml).

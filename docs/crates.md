@@ -277,10 +277,6 @@ not an exhaustive API dump. Dependency direction and the layering rule are in [a
 
 ### `mc-db`
 
-- **Status:** **Implemented, pending merge** at local commit `46e2238` (owner-reported: `cargo test -p mc-db` green,
-  clippy `-D warnings` and fmt clean). It was not a workspace member in the verified baseline; check
-  [Cargo.toml](../Cargo.toml) before treating it as present. Authoritative prose: `crates/mc-db/src/lib.rs` after
-  merge.
 - **Purpose:** SQLite database open/identity, migration framework/ledger, transaction boundary, and the history DDL.
 - **Dependencies:** none on workspace crates; `rusqlite` 0.43 (bundled, FTS5) and `thiserror` 2; dev `tempfile`.
 - **Public surface:** `Database::{open, open_in_memory, transaction, connection, applied_migrations, close}`,
@@ -297,10 +293,6 @@ not an exhaustive API dump. Dependency direction and the layering rule are in [a
 
 ### `mc-settings`
 
-- **Status:** **landed locally** at commit `91a7edb` on `t3/d4db0dee` (`cargo test -p mc-settings` 36/36 green,
-  clippy `-D warnings` clean, `cargo check --workspace --all-targets` green), not pushed and not in the verified
-  baseline tree; its `Cargo.lock` entry exists on that branch. Check [Cargo.toml](../Cargo.toml) before treating it
-  as present in your checkout. Crate root `crates/mc-settings/src/lib.rs`; per [PLAN §23.3](../PLAN.md#233-layout).
 - **Purpose:** shared app paths and typed user preferences, independent of SQLite. All seven implementation modules
   (`credential`, `error`, `paths`, `project`, `session`, `settings`, `store`) are **private**; everything public is
   re-exported flat at the crate root, so callers use `mc_settings::Paths`, `use mc_settings::*`, etc. — there is no
@@ -330,8 +322,6 @@ not an exhaustive API dump. Dependency direction and the layering rule are in [a
 
 ### `mc-task-history`
 
-- **Status:** owner-reported API, local commit `2ce20cd` (`cargo test -p mc-task-history` green, clippy `-D warnings`
-  clean), not merged at baseline. Check [Cargo.toml](../Cargo.toml) before treating it as present.
 - **Purpose:** task-event history queries and idempotent appends. **No SQL of its own, no SQLite open**: `mc-db` owns
   owner `history`, `history_records`, `mc_db::history::MODULE` and `next_seq`.
 - **Public surface:** `HistoryStore`, in-memory `MemoryHistory::{new, with_capacity}` (`DEFAULT_CAPACITY` 10_000),
@@ -352,3 +342,9 @@ not an exhaustive API dump. Dependency direction and the layering rule are in [a
   cancelling|succeeded|failed|cancelled|interrupted`; role `explore|review|implement`; sandbox `off|pending|
   enforced|unavailable`; checks `none|pending|passed|failed`. `attempt_id` is text; a retry keeps `task_id` and uses a
   new `attempt_id` at phase `queued`.
+
+### `mc-review`
+
+- **Purpose:** Read-only review of pinned local Git commits, with bounded per-file patches and revision metadata.
+- **Entry points:** `review_commits` and `inspect_diff` in [lib.rs](../crates/mc-review/src/lib.rs).
+- **Verification:** [local Git fixtures](../crates/mc-review/tests/diff_review.rs) cover renames, binary files, limits and dirty checkouts.
