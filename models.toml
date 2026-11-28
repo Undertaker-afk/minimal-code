@@ -1,0 +1,7 @@
+# Provider endpoint and credentials are read from MC_BASE_URL / MC_API_KEY or
+# ~/.config/opencode/opencode.json. Add model-specific pricing when known.
+[models."mimo-2.6-flash"]
+provider = "tnt-flo"
+tokenizer = "o200k"
+edit_format = "linepatch"
+prompt_variant = "compact"
