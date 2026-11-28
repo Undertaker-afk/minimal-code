@@ -17,7 +17,7 @@ use mc_fs::WorkspaceFs;
 use mc_llm::{AnthropicProvider, OpenAiCompatibleProvider, OpenAiResponsesProvider, Provider};
 use mc_store::{CallId, Store};
 use mc_tokens::{ModelRegistry, ModelSpec};
-use mc_tools::{ToolContext, read, search, write};
+use mc_tools::{SyntaxOutline, ToolContext, read, search, write};
 use serde_json::{Value, json};
 
 #[derive(Debug)]
@@ -54,7 +54,9 @@ fn args() -> Result<Args, String> {
             }
             "--bare" => bare = true,
             "-h" | "--help" => {
-                return Err("usage: mc -p <task> [--json] [--model ID] [--models FILE] [--max-usd USD] [--bare]".into());
+                return Err(
+                    "usage: mc -p <task> [--json] [--model ID] [--models FILE] [--max-usd USD] [--bare]".into(),
+                );
             }
             x if x.starts_with('-') => return Err(format!("unknown option: {x}")),
             x => {
@@ -268,7 +270,9 @@ async fn run(args: Args) -> Result<u8, String> {
         ..Budget::default()
     };
     let fs = WorkspaceFs::new(env::current_dir().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let tools_ctx = Arc::new(Mutex::new(ToolContext::new(fs, Store::default())));
+    let mut tools_ctx = ToolContext::new(fs, Store::default());
+    tools_ctx.outlines = Some(Box::new(SyntaxOutline::new()));
+    let tools_ctx = Arc::new(Mutex::new(tools_ctx));
     let next_call = Arc::new(AtomicU64::new(0));
     let mut tools = ToolRegistry::new();
     for name in ["read", "search", "edit", "write"] {
