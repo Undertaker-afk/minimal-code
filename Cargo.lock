@@ -4493,6 +4493,7 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "mc-agent",
+ "mc-attach",
  "mc-changes",
  "mc-core",
  "mc-edit",

@@ -119,7 +119,9 @@ pub fn validate_turn(
     limits: &AttachmentLimits,
     caps: &MediaCaps,
 ) -> Result<ValidatedTurn, AttachmentError> {
-    if inputs.iter().any(|input| matches!(input, UserInput::Image { .. } | UserInput::ImageBytes { .. }))
+    if inputs
+        .iter()
+        .any(|input| matches!(input, UserInput::Image { .. } | UserInput::ImageBytes { .. }))
         && !caps.vision
     {
         return Err(AttachmentError::Unsupported {
@@ -183,11 +185,7 @@ pub fn validate_turn(
 }
 
 /// Convenience entry point using the default limits.
-pub fn validate(
-    root: &Path,
-    inputs: &[UserInput],
-    caps: &MediaCaps,
-) -> Result<ValidatedTurn, AttachmentError> {
+pub fn validate(root: &Path, inputs: &[UserInput], caps: &MediaCaps) -> Result<ValidatedTurn, AttachmentError> {
     validate_turn(root, inputs, &AttachmentLimits::default(), caps)
 }
 

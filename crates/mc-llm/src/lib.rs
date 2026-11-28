@@ -497,6 +497,7 @@ fn block_text(block: &ContentBlock) -> Value {
         ContentBlock::Opaque(o) => o.value.clone(),
     }
 }
+
 /// OpenAI Responses uses a bare data-URL string in an `input_image` item.
 fn data_url(media_type: &str, data: &str) -> String {
     format!("data:{media_type};base64,{data}")
@@ -515,27 +516,25 @@ fn responses_block(block: &ContentBlock) -> Value {
 /// Chat Completions accepts plain text as a string, but images require a multimodal content array. Switching
 /// only when a non-text block is present keeps text-only requests byte-stable while never dropping an image.
 fn compatible_content(blocks: &[ContentBlock]) -> Value {
-    let text = || {
-        blocks
+    if blocks.iter().all(|block| matches!(block, ContentBlock::Text(_))) {
+        let text = blocks
             .iter()
             .filter_map(|block| match block {
                 ContentBlock::Text(t) => Some(t.as_str()),
                 _ => None,
             })
             .collect::<Vec<_>>()
-            .join("\n")
-    };
-    if blocks.iter().all(|block| matches!(block, ContentBlock::Text(_))) {
-        return Value::String(text());
+            .join("\n");
+        return Value::String(text);
     }
     Value::Array(
         blocks
             .iter()
             .filter_map(|block| match block {
                 ContentBlock::Text(t) => Some(json!({"type":"text","text":t})),
-                ContentBlock::Image { media_type, data } => Some(
-                    json!({"type":"image_url","image_url":{"url":data_url(media_type, data)}}),
-                ),
+                ContentBlock::Image { media_type, data } => {
+                    Some(json!({"type":"image_url","image_url":{"url":data_url(media_type, data)}}))
+                }
                 _ => None,
             })
             .collect(),
@@ -710,7 +709,8 @@ fn responses_request(req: &Request) -> Value {
                     input.push(json!({"type":typ,"call_id":result.tool_call_id,"output":result.content}));
                 }
                 if !content.is_empty() {
-                    input.push(json!({"role":"user","content":content.iter().map(responses_block).collect::<Vec<_>>()}));
+                    input
+                        .push(json!({"role":"user","content":content.iter().map(responses_block).collect::<Vec<_>>()}));
                 }
             }
         }
@@ -751,36 +751,59 @@ fn compatible_request(req: &Request) -> Value {
     }
     for m in &req.messages {
         match m {
-        Message::User{content} => messages.push(json!({"role":"user","content":compatible_content(content)})),
-        Message::Assistant{content} => {
-            let text = content.iter().filter_map(|b| if let ContentBlock::Text(t)=b {Some(t.as_str())} else {None}).collect::<Vec<_>>().join("\n");
-            let calls = content.iter().filter_map(|b| match b {
-                ContentBlock::ToolUse { id, name, input } => Some(json!({"id":id,"type":"function","function":{"name":name,"arguments":input.to_string()}})),
-                _ => None,
-            }).collect::<Vec<_>>();
-            let mut message = json!({"role":"assistant","content":if text.is_empty() { Value::Null } else { Value::String(text) }});
-            if !calls.is_empty() { message["tool_calls"] = json!(calls); }
-            for opaque in content.iter().filter_map(|block| match block {
-                ContentBlock::Opaque(opaque) => opaque.value.as_object(),
-                _ => None,
-            }) {
-                if let Some(fields) = message.as_object_mut() {
-                    for (key, value) in opaque {
-                        if !matches!(key.as_str(), "role" | "content" | "tool_calls") {
-                            fields.insert(key.clone(), value.clone());
+            Message::User { content } => messages.push(json!({"role":"user","content":compatible_content(content)})),
+            Message::Assistant { content } => {
+                let text = content
+                    .iter()
+                    .filter_map(|b| {
+                        if let ContentBlock::Text(t) = b {
+                            Some(t.as_str())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let calls = content
+                    .iter()
+                    .filter_map(|b| match b {
+                        ContentBlock::ToolUse { id, name, input } => Some(
+                            json!({"id":id,"type":"function","function":{"name":name,"arguments":input.to_string()}}),
+                        ),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                let mut message = json!({"role":"assistant","content":if text.is_empty() { Value::Null } else { Value::String(text) }});
+                if !calls.is_empty() {
+                    message["tool_calls"] = json!(calls);
+                }
+                for opaque in content.iter().filter_map(|block| match block {
+                    ContentBlock::Opaque(opaque) => opaque.value.as_object(),
+                    _ => None,
+                }) {
+                    if let Some(fields) = message.as_object_mut() {
+                        for (key, value) in opaque {
+                            if !matches!(key.as_str(), "role" | "content" | "tool_calls") {
+                                fields.insert(key.clone(), value.clone());
+                            }
                         }
                     }
                 }
+                messages.push(message);
             }
-            messages.push(message);
-        },
-        Message::System{content} => messages.push(json!({"role":"system","content":content})),
-        Message::ToolResult{tool_call_id,content,..} => messages.push(json!({"role":"tool","tool_call_id":tool_call_id,"content":content})),
-        Message::ToolResults{results,content} => {
-            for result in results { messages.push(json!({"role":"tool","tool_call_id":result.tool_call_id,"content":result.content})); }
-            if !content.is_empty() { messages.push(json!({"role":"user","content":compatible_content(content)})); }
-        },
-    }
+            Message::System { content } => messages.push(json!({"role":"system","content":content})),
+            Message::ToolResult {
+                tool_call_id, content, ..
+            } => messages.push(json!({"role":"tool","tool_call_id":tool_call_id,"content":content})),
+            Message::ToolResults { results, content } => {
+                for result in results {
+                    messages.push(json!({"role":"tool","tool_call_id":result.tool_call_id,"content":result.content}));
+                }
+                if !content.is_empty() {
+                    messages.push(json!({"role":"user","content":compatible_content(content)}));
+                }
+            }
+        }
     }
     let tools=sorted_tools(req).into_iter().map(|t| json!({"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.schema,"strict":t.strict}})).collect::<Vec<_>>();
     let mut out = json!({"model":req.model,"messages":messages,"stream":true,"stream_options":{"include_usage":true},"tools":tools,"max_tokens":req.max_tokens});

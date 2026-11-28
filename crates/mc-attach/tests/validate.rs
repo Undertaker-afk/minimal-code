@@ -23,10 +23,7 @@ fn text_only_turn_needs_no_capability_and_counts_no_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let turn = validate(
         dir.path(),
-        &[
-            UserInput::Text("first".into()),
-            UserInput::Text("second".into()),
-        ],
+        &[UserInput::Text("first".into()), UserInput::Text("second".into())],
         &caps(false),
     )
     .unwrap();
@@ -43,7 +40,9 @@ fn workspace_file_is_resolved_and_attached_as_labelled_text() {
         dir.path(),
         &[
             UserInput::Text("read this".into()),
-            UserInput::File { path: "note.txt".into() },
+            UserInput::File {
+                path: "note.txt".into(),
+            },
         ],
         &caps(false),
     )
@@ -57,10 +56,7 @@ fn file_paths_obey_the_workspace_policy() {
     let dir = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     fs::write(outside.path().join("secret.txt"), "no").unwrap();
-    let relative = format!(
-        "../{}",
-        outside.path().file_name().unwrap().to_string_lossy()
-    );
+    let relative = format!("../{}", outside.path().file_name().unwrap().to_string_lossy());
     let error = validate(
         dir.path(),
         &[UserInput::File {
@@ -131,13 +127,7 @@ fn total_limit_names_actual_and_limit() {
         &caps(false),
     )
     .unwrap_err();
-    assert_eq!(
-        error,
-        AttachmentError::TotalTooLarge {
-            actual: 6,
-            limit: 5
-        }
-    );
+    assert_eq!(error, AttachmentError::TotalTooLarge { actual: 6, limit: 5 });
 }
 
 #[test]
@@ -164,13 +154,7 @@ fn image_count_limit_names_actual_and_limit() {
         &caps(true),
     )
     .unwrap_err();
-    assert_eq!(
-        error,
-        AttachmentError::TooManyImages {
-            actual: 2,
-            limit: 1
-        }
-    );
+    assert_eq!(error, AttachmentError::TooManyImages { actual: 2, limit: 1 });
 }
 
 #[test]
@@ -242,6 +226,24 @@ fn inline_image_is_sniffed_and_base64_encoded() {
     assert_eq!((image.width, image.height), (2, 3));
     assert_eq!(image.data, base64::engine::general_purpose::STANDARD.encode(bytes));
     assert_eq!(turn.total_bytes, image.data.len() as u64 * 3 / 4);
+}
+
+#[test]
+fn workspace_image_path_is_resolved_and_sniffed() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("pixel.png"), png(7, 9)).unwrap();
+    let turn = validate(
+        dir.path(),
+        &[UserInput::Image {
+            path: "pixel.png".into(),
+        }],
+        &caps(true),
+    )
+    .unwrap();
+    assert_eq!(turn.images.len(), 1);
+    assert_eq!(turn.images[0].media_type, "image/png");
+    assert_eq!((turn.images[0].width, turn.images[0].height), (7, 9));
+    assert_eq!(turn.total_bytes, 24);
 }
 
 #[test]

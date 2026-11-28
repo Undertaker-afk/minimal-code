@@ -2715,6 +2715,14 @@ uncommitted change. Keep the contracts platform neutral and expose them through 
    Follow with structured questions and replies, checklist events, and live task history events for delegated
    and background runs.
 
+   The attachment half is implemented: `mc-attach` supplies a typed `UserInput` (text, workspace file reference
+   resolved through the `mc-fs` path policy, image sniffed by magic bytes), `AttachmentLimits` (per-file bytes,
+   total bytes, image count, pixel dimensions) and typed errors that name both limit and actual value. Missing
+   vision capability is refused before dispatch as `AttachmentError::Unsupported`. `mc-llm` encodes images for
+   each backend (Anthropic image blocks, Responses `input_image`, Chat Completions `image_url` data URLs), and
+   `Session::submit` exposes bounded attachment turns through `mc-runtime`. Structured questions, checklist
+   events and live task history events remain deferred.
+
 ### 22.2 ACP agent
 
 - `agent-client-protocol` 5.6.x (Apache-2.0), pinned.

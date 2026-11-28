@@ -293,6 +293,7 @@ impl Agent {
     /// Appends `blocks` as a user message (text plus attachments) and runs until the model stops, the user
     /// interrupts or a budget trips. Same lifecycle as [`run`](Self::run), without flattening content to text.
     pub async fn run_blocks(&mut self, blocks: Vec<ContentBlock>, events: &EventSink) -> RunSummary {
+        self.transcript.set_turn(self.state.turns + 1);
         self.transcript.push(Entry::UserBlocks(blocks));
         self.drive(events).await
     }

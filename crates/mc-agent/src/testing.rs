@@ -123,8 +123,13 @@ pub struct ScriptedProvider {
 
 impl ScriptedProvider {
     pub fn new(scripts: Vec<Vec<Step>>) -> Arc<Self> {
+        Self::with_caps(Caps::default(), scripts)
+    }
+
+    /// Like [`new`](Self::new) with explicit provider capabilities, for tests that exercise capability gates.
+    pub fn with_caps(caps: Caps, scripts: Vec<Vec<Step>>) -> Arc<Self> {
         Arc::new(Self {
-            caps: Caps::default(),
+            caps,
             scripts: Mutex::new(scripts.into()),
             requests: Mutex::new(Vec::new()),
         })

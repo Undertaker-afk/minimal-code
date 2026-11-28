@@ -18,8 +18,8 @@ pub mod tools;
 
 pub use approval::{ApprovalDecision, ApprovalError, ApprovalId, ApprovalOutcome, ApprovalRequest};
 pub use mc_attach::{
-    AttachmentError, AttachmentLimits, Capability, FileRefError, ImageAttachment, MediaCaps, UserInput,
-    ValidatedTurn, validate, validate_turn,
+    AttachmentError, AttachmentLimits, Capability, FileRefError, ImageAttachment, MediaCaps, UserInput, ValidatedTurn,
+    validate, validate_turn,
 };
 mod capture;
 

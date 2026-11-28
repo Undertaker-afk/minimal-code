@@ -49,7 +49,11 @@ impl From<FsError> for FileRefError {
                 path: query,
                 reason: format!(
                     "ambiguous; candidates: {}",
-                    candidates.iter().map(|key| key.0.as_str()).collect::<Vec<_>>().join(", ")
+                    candidates
+                        .iter()
+                        .map(|key| key.0.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ),
             },
             FsError::Protected { path, reason } => Self::InvalidPath {
@@ -105,9 +109,7 @@ pub enum AttachmentError {
     #[error("turn has {actual} images; the image-count limit is {limit}")]
     TooManyImages { actual: u32, limit: u32 },
 
-    #[error(
-        "image '{label}' is {actual_width}x{actual_height} px; the pixel limit is {limit_width}x{limit_height} px"
-    )]
+    #[error("image '{label}' is {actual_width}x{actual_height} px; the pixel limit is {limit_width}x{limit_height} px")]
     ImageTooLarge {
         label: String,
         actual_width: u32,
@@ -127,10 +129,7 @@ pub enum AttachmentError {
     },
 
     #[error("model '{model}' does not support {capability}; the attachment was not sent")]
-    Unsupported {
-        capability: Capability,
-        model: String,
-    },
+    Unsupported { capability: Capability, model: String },
 
     #[error("workspace file rejected: {0}")]
     File(#[from] FileRefError),

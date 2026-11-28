@@ -34,7 +34,9 @@ use std::{
 };
 
 use mc_agent::{Agent, AgentEvent, AgentHandle, FinishReason, RestoredTotals, Transcript};
+use mc_attach::{AttachmentError, AttachmentLimits, MediaCaps, UserInput, validate_turn};
 use mc_changes::UncommittedChange;
+use mc_llm::ContentBlock;
 use mc_tokens::Usage;
 use tokio::{
     runtime::Handle,
@@ -164,6 +166,14 @@ pub enum SessionError {
     QueueIndexOutOfRange { index: usize, len: usize },
     /// The active run cannot move from `from` to `to` (e.g. a second cancel).
     InvalidTransition { from: RunState, to: RunState },
+    /// A text/file/image attachment was rejected by validation (limit or missing capability). Nothing was sent.
+    Attachment(AttachmentError),
+}
+
+impl From<AttachmentError> for SessionError {
+    fn from(error: AttachmentError) -> Self {
+        Self::Attachment(error)
+    }
 }
 
 impl fmt::Display for SessionError {
@@ -180,6 +190,7 @@ impl fmt::Display for SessionError {
                 write!(f, "queue position {index} is out of range (the queue has {len} items)")
             }
             Self::InvalidTransition { from, to } => write!(f, "a {from} run cannot become {to}"),
+            Self::Attachment(error) => write!(f, "invalid attachment: {error}"),
         }
     }
 }
@@ -316,6 +327,11 @@ impl RunTracker {
 /// What a run starts from. Private seam: other input kinds add a variant and a match arm in [`run_task`].
 enum RunInput {
     Text(String),
+    /// A validated turn: text plus file contents in one text block, then images as content blocks.
+    Blocks {
+        blocks: Vec<ContentBlock>,
+        label: String,
+    },
 }
 
 impl RunInput {
@@ -323,6 +339,7 @@ impl RunInput {
     fn label(&self) -> &str {
         match self {
             Self::Text(text) => text,
+            Self::Blocks { label, .. } => label,
         }
     }
 }
@@ -923,6 +940,52 @@ impl Session {
         self.start(RunInput::Text(text.into()))
     }
 
+    /// Validates and submits a typed user turn: plain text, workspace file references and images, in order.
+    /// Files are resolved through the `mc-fs` path policy; images are sniffed from magic bytes. Every configured
+    /// limit is enforced before dispatch with a typed [`AttachmentError`], and images are refused up front when
+    /// the current model lacks vision. Returns at once; follow the run through the event stream.
+    ///
+    /// Uses [`AttachmentLimits::default`]. Text is sent as written (no `@file` expansion).
+    pub fn submit(&self, inputs: Vec<UserInput>) -> Result<RunId, SessionError> {
+        self.submit_with_limits(inputs, AttachmentLimits::default())
+    }
+
+    /// Like [`submit`](Self::submit) with explicit resource limits.
+    pub fn submit_with_limits(&self, inputs: Vec<UserInput>, limits: AttachmentLimits) -> Result<RunId, SessionError> {
+        let caps = {
+            let s = self.shared.lock();
+            if s.closed {
+                return Err(SessionError::Closed);
+            }
+            let agent = s.agent.as_ref().ok_or(SessionError::Busy)?;
+            MediaCaps {
+                model: agent.config().model.clone(),
+                vision: agent.supports_vision(),
+            }
+        };
+        let validated = validate_turn(self.root(), &inputs, &limits, &caps)?;
+        let mut blocks = Vec::with_capacity(1 + validated.images.len());
+        blocks.push(ContentBlock::Text(validated.text));
+        for image in validated.images {
+            blocks.push(ContentBlock::Image {
+                media_type: image.media_type,
+                data: image.data,
+            });
+        }
+        let label: String = inputs
+            .iter()
+            .map(|input| match input {
+                UserInput::Text(text) => text.clone(),
+                UserInput::File { path } => format!("[file: {path}]"),
+                UserInput::Image { path } => format!("[image: {path}]"),
+                UserInput::ImageBytes { name, .. } => format!("[image: {name}]"),
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let label: String = label.chars().take(240).collect();
+        self.start(RunInput::Blocks { blocks, label })
+    }
+
     fn start(&self, input: RunInput) -> Result<RunId, SessionError> {
         let mut s = self.shared.lock();
         self.shared.start_locked(&mut s, input, None)
@@ -1298,6 +1361,7 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
     let execute = async move {
         let _summary = match input {
             RunInput::Text(text) => agent_ref.run(text, &tx).await,
+            RunInput::Blocks { blocks, .. } => agent_ref.run_blocks(blocks, &tx).await,
         };
         // `tx` drops here, which ends the forwarder below.
     };
