@@ -1,4 +1,4 @@
-[package]
+﻿[package]
 name = "mc-patch"
 description = "LinePatch incremental parser, AST and recoveries"
 version.workspace = true
@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+mc-core = { path = "../mc-core" }
+
+[dev-dependencies]
+proptest = "1.11.0"
 
 [lints]
 workspace = true
