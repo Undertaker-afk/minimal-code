@@ -37,7 +37,8 @@ use crate::{
 pub type RunId = u64;
 
 /// What the agent may do. Mirrors the CLI's `/plan` and `/build`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Mode {
     /// Full toolset.
     #[default]
