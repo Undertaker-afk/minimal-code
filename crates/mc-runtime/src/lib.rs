@@ -7,14 +7,18 @@
 //!   plus model switching. The CLI and the TUI use this directly.
 //! * [`RuntimeSettings`]: TOML settings (user + project layers), host construction from settings and the platform
 //!   credential store (resolve/save/delete, never exposing secrets in settings, events or `Debug`).
+//! * [`catalog`] / [`probe`]: explicit provider-kind to protocol-adapter mapping, a Models.dev catalog with
+//!   local overrides, and a user-triggered connection probe.
 //! * [`Session`]: a UI-safe facade for GPUI: open a workspace, nonblocking live events, one prompt in flight,
 //!   explicit run state, steer, follow-up queue, cancel, mode and model controls, clean shutdown.
 //! * [`snapshot`]: serializable session snapshots, the [`SessionSnapshotStore`] trait and resume.
 
 pub mod approval;
+pub mod catalog;
 pub mod chat_store;
 pub mod history_store;
 pub mod host;
+pub mod probe;
 pub mod provider;
 pub mod session;
 pub mod settings;
@@ -22,6 +26,11 @@ pub mod snapshot;
 pub mod tools;
 
 pub use approval::{ApprovalDecision, ApprovalError, ApprovalId, ApprovalOutcome, ApprovalRequest};
+pub use catalog::{
+    Catalog, CatalogError, CatalogFetcher, CatalogModel, EndpointForm, FetchPolicy, Known, ModelOrigin, ModelOverride,
+    OpenAiApi, ProbeKey, ProtocolAdapter, ReqwestFetcher, adapter_for, build_provider, overrides_from_json,
+    overrides_from_models_toml, request_url,
+};
 pub use mc_attach::{
     AttachmentError, AttachmentLimits, Capability, FileRefError, ImageAttachment, MediaCaps, UserInput, ValidatedTurn,
     validate, validate_turn,
@@ -43,6 +52,7 @@ pub use mc_settings::{
     CredentialError, CredentialRef, CredentialSource, CredentialStore, EffectiveSettings, Paths, SecretString,
     SessionOverrides, Settings, SettingsError,
 };
+pub use probe::{ProbeFailure, ProbeOutcome, ProbeReport, ProbeTarget, probe_connection, probe_saved_provider};
 pub use provider::{ProviderFactory, default_provider_factory, provider, provider_with};
 pub use session::{
     INTERRUPTED_BY_RESTART, Mode, RunId, Session, SessionError, SessionEvent, SessionEvents, SessionInfo,

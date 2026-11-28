@@ -1,4 +1,8 @@
-//! Streaming clients for Anthropic Messages, OpenAI Responses, and compatible chat APIs.
+//! Streaming clients for Anthropic Messages, OpenAI Responses, compatible chat APIs, and Ollama.
+
+mod ollama;
+
+pub use ollama::OllamaProvider;
 
 use std::{collections::BTreeMap, pin::Pin};
 

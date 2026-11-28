@@ -90,12 +90,12 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 
 ## Frontend and verification
 
-- [ ] Implement one-shot live approval requests and responses, with cancellation and late-response tests.
-- [ ] Emit uncommitted edit/write diffs and provide version-checked Undo with conflict reporting.
-- [ ] Expose command exit code, elapsed time and truncation as typed runtime data.
+- [X] Implement one-shot live approval requests and responses, with cancellation and late-response tests ([approvals](crates/mc-runtime/src/approval.rs)).
+- [X] Emit uncommitted edit/write diffs and provide version-checked Undo with conflict reporting ([changes](crates/mc-changes), [undo](crates/mc-undo)).
+- [X] Expose command exit code, elapsed time and truncation as typed runtime data ([run](crates/mc-tools/src/run.rs)).
 - [X] Connect runtime provider setup to TOML settings and add OS credential resolve/save/delete ([settings](crates/mc-runtime/src/settings.rs), [credentials](crates/mc-settings/src/credential_store.rs)).
-- [ ] Map provider kinds and external model metadata to runtime protocol and model configuration.
-- [ ] Add an explicit provider connection probe with typed diagnostics.
+- [X] Map provider kinds and external model metadata to runtime protocol and model configuration ([catalog](crates/mc-runtime/src/catalog.rs)).
+- [X] Add an explicit provider connection probe with typed diagnostics ([probe](crates/mc-runtime/src/probe.rs)).
 - [X] Expose explicit run state, steer, a follow-up queue and resume through the session facade ([session](crates/mc-runtime/src/session.rs), [snapshot](crates/mc-runtime/src/snapshot.rs), [tests](crates/mc-runtime/tests/controls.rs)).
 - [X] Persist and restore chats and wire `HistoryStore` to SQLite ([chat store](crates/mc-runtime/src/chat_store.rs), [history store](crates/mc-runtime/src/history_store.rs)).
 - [X] Validate and submit bounded file and image attachments ([attachment types](crates/mc-attach/src/lib.rs), [session submission](crates/mc-runtime/src/session.rs)).
