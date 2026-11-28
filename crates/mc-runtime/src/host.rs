@@ -1,0 +1,181 @@
+//! Agent construction shared by every front-end: model registry, project instructions, provider and tools.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use mc_agent::{Agent, AgentConfig, Budget, NullLedger};
+use mc_llm::Provider;
+use mc_tokens::{ModelRegistry, ModelSpec};
+
+use crate::{
+    provider::{ProviderFactory, default_provider_factory},
+    tools::workspace_registry,
+};
+
+/// Project instruction files, first match wins (relative to the workspace root).
+const INSTRUCTION_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
+
+/// Loads a `models.toml`, with the error text the CLI has always printed.
+pub fn load_registry(path: impl AsRef<Path>) -> Result<ModelRegistry, String> {
+    ModelRegistry::load(path).map_err(|e| format!("models config: {e}"))
+}
+
+/// Everything needed to host an agent on one workspace.
+#[derive(Clone)]
+pub struct HostConfig {
+    /// Workspace root; tools cannot reach outside it.
+    pub root: PathBuf,
+    pub registry: ModelRegistry,
+    /// Initial model id (a key of `registry`).
+    pub model: String,
+    /// Skip `AGENTS.md` / `CLAUDE.md` project instructions.
+    pub bare: bool,
+    /// Hard USD cap; needs a priced model.
+    pub max_usd: Option<f64>,
+    /// Exact shell commands the `run` tool may execute. Empty = the tool is not registered.
+    pub run_commands: Vec<String>,
+    /// How providers are created. Defaults to [`default_provider_factory`].
+    pub providers: ProviderFactory,
+}
+
+impl HostConfig {
+    pub fn new(root: impl Into<PathBuf>, registry: ModelRegistry, model: impl Into<String>) -> Self {
+        Self {
+            root: root.into(),
+            registry,
+            model: model.into(),
+            bare: false,
+            max_usd: None,
+            run_commands: Vec::new(),
+            providers: default_provider_factory(),
+        }
+    }
+
+    /// Like [`HostConfig::new`] but reads the registry from a `models.toml`.
+    pub fn from_models_file(
+        root: impl Into<PathBuf>,
+        models: impl AsRef<Path>,
+        model: impl Into<String>,
+    ) -> Result<Self, String> {
+        Ok(Self::new(root, load_registry(models)?, model))
+    }
+}
+
+/// A provider and config prepared off-thread, ready to be applied to an idle agent.
+pub struct ModelSwitch {
+    model: String,
+    provider: Arc<dyn Provider>,
+    config: AgentConfig,
+}
+
+impl ModelSwitch {
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+}
+
+/// Builds agents (and switches their model) for one workspace. Cheap to share behind an `Arc`.
+pub struct AgentHost {
+    root: PathBuf,
+    registry: ModelRegistry,
+    model: String,
+    instructions: Option<String>,
+    max_usd: Option<f64>,
+    run_commands: Vec<String>,
+    providers: ProviderFactory,
+}
+
+impl AgentHost {
+    /// Validates the model id and reads the project instructions.
+    pub fn new(config: HostConfig) -> Result<Self, String> {
+        config.registry.require(&config.model).map_err(|e| e.to_string())?;
+        let instructions = if config.bare {
+            None
+        } else {
+            INSTRUCTION_FILES
+                .iter()
+                .find_map(|p| std::fs::read_to_string(config.root.join(p)).ok())
+        };
+        Ok(Self {
+            root: config.root,
+            registry: config.registry,
+            model: config.model,
+            instructions,
+            max_usd: config.max_usd,
+            run_commands: config.run_commands,
+            providers: config.providers,
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn registry(&self) -> &ModelRegistry {
+        &self.registry
+    }
+
+    /// The model new agents start with.
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    /// Spec of the initial model.
+    pub fn spec(&self) -> &ModelSpec {
+        self.registry
+            .models
+            .get(&self.model)
+            .expect("model validated in AgentHost::new")
+    }
+
+    /// Every configured model id, sorted.
+    pub fn model_ids(&self) -> Vec<String> {
+        self.registry.models.keys().cloned().collect()
+    }
+
+    /// Builds the provider (may read files and the environment) and the tools, then the [`Agent`].
+    pub fn build_agent(&self) -> Result<Agent, String> {
+        let provider = (self.providers)(self.spec())?;
+        let mut cfg = AgentConfig::from_registry(&self.registry, &self.model, self.instructions.clone())
+            .map_err(|e| e.to_string())?;
+        cfg.budget = Budget {
+            max_usd: self.max_usd,
+            ..Budget::default()
+        };
+        let tools = workspace_registry(&self.root, self.run_commands.clone())?;
+        Agent::new(provider, tools, cfg, Arc::new(NullLedger)).map_err(|e| e.to_string())
+    }
+
+    /// First half of a model switch: resolves the spec and builds the provider. Blocking; safe to run on any
+    /// thread. Returns `None` when `id` is already the agent's model.
+    pub fn prepare_switch(&self, current: &str, id: &str) -> Result<Option<ModelSwitch>, String> {
+        if current == id {
+            return Ok(None);
+        }
+        let spec = self.registry.require(id).map_err(|e| e.to_string())?;
+        let config =
+            AgentConfig::from_registry(&self.registry, id, self.instructions.clone()).map_err(|e| e.to_string())?;
+        Ok(Some(ModelSwitch {
+            model: id.to_owned(),
+            provider: (self.providers)(spec)?,
+            config,
+        }))
+    }
+
+    /// Second half of a model switch; keeps the conversation, usage and budget.
+    pub fn apply_switch(&self, agent: &mut Agent, switch: ModelSwitch) -> Result<(), String> {
+        agent
+            .switch_model(switch.provider, switch.config)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Switches `agent` to model `id` (no-op when it already uses it).
+    pub fn switch_model(&self, agent: &mut Agent, id: &str) -> Result<(), String> {
+        match self.prepare_switch(&agent.config().model, id)? {
+            Some(switch) => self.apply_switch(agent, switch),
+            None => Ok(()),
+        }
+    }
+}

@@ -1,25 +1,13 @@
 use std::{
     env,
     io::{self, BufRead, IsTerminal, Write},
-    path::Path,
     path::PathBuf,
     process::ExitCode,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
 };
 
-use async_trait::async_trait;
-use mc_agent::{
-    Agent, AgentConfig, AgentEvent, Budget, FinishReason, NullLedger, Tool, ToolCtx, ToolRegistry, ToolResult,
-};
-use mc_edit::{EditCtx, PatchInput, apply as apply_patch};
+use mc_agent::{Agent, AgentEvent, FinishReason};
 use mc_fs::WorkspaceFs;
-use mc_llm::{AnthropicProvider, OpenAiCompatibleProvider, OpenAiResponsesProvider, Provider};
-use mc_store::{CallId, Store};
-use mc_tokens::{ModelRegistry, ModelSpec};
-use mc_tools::{RunApproval, RunTool, SyntaxOutline, ToolContext, read, search, write};
+use mc_runtime::{AgentHost, HostConfig, load_registry};
 use serde_json::{Value, json};
 
 #[derive(Debug)]
@@ -102,164 +90,6 @@ fn args() -> Result<Args, String> {
     })
 }
 
-fn provider(spec: &ModelSpec) -> Result<Arc<dyn Provider>, String> {
-    let opencode = opencode_provider(&spec.provider);
-    let endpoint_env = match spec.provider.as_str() {
-        "anthropic" => "MC_ANTHROPIC_BASE_URL",
-        "openai" => "MC_OPENAI_BASE_URL",
-        _ => "MC_BASE_URL",
-    };
-    let endpoint = env::var(endpoint_env)
-        .ok()
-        .or_else(|| opencode.as_ref().and_then(|p| p.0.clone()));
-    let key = env::var("MC_API_KEY")
-        .ok()
-        .or_else(|| match spec.provider.as_str() {
-            "anthropic" => env::var("ANTHROPIC_API_KEY").ok(),
-            "openai" => env::var("OPENAI_API_KEY").ok(),
-            _ => env::var("TNT_FLO_API_KEY").ok(),
-        })
-        .or_else(|| opencode.and_then(|p| p.1));
-    let missing = || {
-        format!(
-            "provider `{}` needs an API key (set MC_API_KEY or the provider-specific key variable)",
-            spec.provider
-        )
-    };
-    match spec.provider.as_str() {
-        "anthropic" => {
-            let key = key.ok_or_else(missing)?;
-            let p = match endpoint {
-                Some(u) => AnthropicProvider::with_endpoint(key, u),
-                None => AnthropicProvider::new(key),
-            };
-            Ok(Arc::new(p) as Arc<dyn Provider>)
-        }
-        "openai" => {
-            let key = key.ok_or_else(missing)?;
-            let p = match endpoint {
-                Some(u) => OpenAiResponsesProvider::with_endpoint(key, u),
-                None => OpenAiResponsesProvider::new(key),
-            };
-            Ok(Arc::new(p) as Arc<dyn Provider>)
-        }
-        _ => {
-            let url = endpoint
-                .or_else(|| env::var("OPENAI_BASE_URL").ok())
-                .ok_or_else(|| format!("provider `{}` needs MC_BASE_URL", spec.provider))?;
-            Ok(Arc::new(OpenAiCompatibleProvider::new(chat_endpoint(&url), key)))
-        }
-    }
-}
-
-fn chat_endpoint(url: &str) -> String {
-    let base = url.trim_end_matches('/');
-    if base.ends_with("/v1") {
-        format!("{base}/chat/completions")
-    } else {
-        url.to_owned()
-    }
-}
-
-/// Reads provider options from the OpenCode config used by the project's tnt-flo benchmarks.
-/// Secret values stay in memory and are never formatted into errors or logs.
-fn opencode_provider(name: &str) -> Option<(Option<String>, Option<String>)> {
-    let home = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME"))?;
-    let path = PathBuf::from(home)
-        .join(".config")
-        .join("opencode")
-        .join("opencode.json");
-    let text = std::fs::read_to_string(path).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    let options = value.get("provider")?.get(name)?.get("options")?;
-    Some((
-        options.get("baseURL").and_then(Value::as_str).map(str::to_owned),
-        options.get("apiKey").and_then(Value::as_str).map(str::to_owned),
-    ))
-}
-
-struct ApprovedCommands(Vec<String>);
-
-impl RunApproval for ApprovedCommands {
-    fn approve(&self, command: &str, _cwd: &Path) -> bool {
-        self.0.iter().any(|approved| approved == command)
-    }
-}
-
-struct WorkspaceTool {
-    name: &'static str,
-    ctx: Arc<Mutex<ToolContext>>,
-    next_call: Arc<AtomicU64>,
-}
-#[async_trait]
-impl Tool for WorkspaceTool {
-    fn name(&self) -> &str {
-        self.name
-    }
-    fn description(&self) -> &str {
-        match self.name {
-            "read" => "Read files and ranges from the workspace.",
-            "search" => "Search workspace files and return edit-ready lines.",
-            "write" => "Create or overwrite a workspace file after it has been read.",
-            _ => "Apply a LinePatch edit to workspace files.",
-        }
-    }
-    fn schema(&self) -> Value {
-        match self.name {
-            "read" => json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
-            "search" => {
-                json!({"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"},"opts":{"type":"string"}},"required":["pattern"]})
-            }
-            "write" => {
-                json!({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]})
-            }
-            _ => json!({"type":"object","properties":{"input":{"type":"string"}},"required":["input"]}),
-        }
-    }
-    fn parallel_safe(&self) -> bool {
-        self.name == "read" || self.name == "search"
-    }
-    async fn execute(&self, args: Value, call: ToolCtx) -> ToolResult {
-        let Ok(mut ctx) = self.ctx.lock() else {
-            return ToolResult::error("workspace tool lock poisoned");
-        };
-        let call_id = self.next_call.fetch_add(1, Ordering::Relaxed) + 1;
-        let arg_json = args.to_string();
-        let output = match self.name {
-            "read" => {
-                ctx.turn = call.turn;
-                read(&mut ctx, &arg_json)
-            }
-            "search" => {
-                ctx.turn = call.turn;
-                search(&mut ctx, &arg_json)
-            }
-            "write" => {
-                ctx.turn = call.turn;
-                ctx.call_id = call_id;
-                write(&mut ctx, &arg_json)
-            }
-            _ => {
-                let mc_tools::ToolContext { fs, store, .. } = &mut *ctx;
-                let mut edit = EditCtx::new(fs, store, CallId(call_id));
-                let input = args.get("input").and_then(Value::as_str).unwrap_or("");
-                let result = apply_patch(&mut edit, PatchInput::Text(input));
-                let is_error = !result.is_ok();
-                mc_tools::ToolOutput {
-                    text: result.text,
-                    is_error,
-                    seen: Vec::new(),
-                }
-            }
-        };
-        if output.is_error {
-            ToolResult::error(output.text)
-        } else {
-            ToolResult::ok(output.text)
-        }
-    }
-}
-
 fn emit(jsonl: bool, event: &AgentEvent) {
     if jsonl {
         let value = match event {
@@ -297,62 +127,24 @@ fn emit(jsonl: bool, event: &AgentEvent) {
 }
 
 async fn run(args: Args) -> Result<u8, String> {
-    let registry = ModelRegistry::load(&args.models).map_err(|e| format!("models config: {e}"))?;
+    let registry = load_registry(&args.models)?;
     let model = args
         .model
         .or_else(|| env::var("MC_MODEL").ok())
         .ok_or("select a model with --model or MC_MODEL")?;
-    let spec = registry.require(&model).map_err(|e| e.to_string())?;
-    let initial_provider = provider(spec)?;
-    let instructions = if args.bare {
-        None
-    } else {
-        ["AGENTS.md", "CLAUDE.md"]
-            .iter()
-            .find_map(|p| std::fs::read_to_string(p).ok())
-    };
-    let mut cfg = AgentConfig::from_registry(&registry, &model, instructions.clone()).map_err(|e| e.to_string())?;
-    cfg.budget = Budget {
-        max_usd: args.max_usd,
-        ..Budget::default()
-    };
     let root = env::current_dir().map_err(|e| e.to_string())?;
-    let fs = WorkspaceFs::new(&root).map_err(|e| e.to_string())?;
-    let mut tools_ctx = ToolContext::new(fs, Store::default());
-    tools_ctx.outlines = Some(Box::new(SyntaxOutline::new()));
-    let tools_ctx = Arc::new(Mutex::new(tools_ctx));
-    let next_call = Arc::new(AtomicU64::new(0));
-    let mut tools = ToolRegistry::new();
-    if !args.run_commands.is_empty() {
-        let run = RunTool::new(&root)
-            .map_err(|e| e.to_string())?
-            .with_approval(Arc::new(ApprovedCommands(args.run_commands)))
-            .with_workspace(tools_ctx.clone());
-        tools.register(Arc::new(run)).map_err(|e| e.to_string())?;
-    }
-    for name in ["read", "search", "edit", "write"] {
-        tools
-            .register(Arc::new(WorkspaceTool {
-                name,
-                ctx: tools_ctx.clone(),
-                next_call: next_call.clone(),
-            }))
-            .map_err(|e| e.to_string())?;
-    }
-    let mut agent = Agent::new(initial_provider, tools, cfg, Arc::new(NullLedger)).map_err(|e| e.to_string())?;
-    let switch_model = |agent: &mut Agent, id: &str| -> Result<(), String> {
-        if agent.config().model == id {
-            return Ok(());
-        }
-        let spec = registry.require(id).map_err(|e| e.to_string())?;
-        let config = AgentConfig::from_registry(&registry, id, instructions.clone()).map_err(|e| e.to_string())?;
-        agent.switch_model(provider(spec)?, config).map_err(|e| e.to_string())
-    };
+    let mut config = HostConfig::new(&root, registry, model.clone());
+    config.bare = args.bare;
+    config.max_usd = args.max_usd;
+    config.run_commands = args.run_commands;
+    let host = AgentHost::new(config)?;
+    let mut agent = host.build_agent()?;
+    let switch_model = |agent: &mut Agent, id: &str| host.switch_model(agent, id);
     if args.tui {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err("--tui requires an interactive terminal".into());
         }
-        let models: Vec<_> = registry.models.keys().cloned().collect();
+        let models = host.model_ids();
         let result = mc_tui::run_tui(
             agent,
             model,
@@ -367,7 +159,7 @@ async fn run(args: Args) -> Result<u8, String> {
     }
     let jsonl = args.json;
     if !jsonl {
-        eprintln!("Using {} ({})", model, spec.provider);
+        eprintln!("Using {} ({})", model, host.spec().provider);
     }
     println_if_json(jsonl, json!({"type":"thread.started"}));
     let fs = WorkspaceFs::new(&root).map_err(|e| e.to_string())?;
@@ -392,7 +184,7 @@ async fn run(args: Args) -> Result<u8, String> {
                 "/model" => eprintln!(
                     "Current model: {}. Available: {}",
                     agent.config().model,
-                    registry.models.keys().cloned().collect::<Vec<_>>().join(", ")
+                    host.model_ids().join(", ")
                 ),
                 "/plan" => {
                     agent.set_plan_mode(true);
@@ -499,43 +291,31 @@ async fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use mc_agent::{
-        AgentEvent,
-        testing::{Script, ScriptedProvider},
-    };
+    use std::sync::Arc;
+
+    use mc_agent::testing::{Script, ScriptedProvider};
     use mc_llm::StopReason;
+    use mc_tokens::ModelRegistry;
+
+    use super::*;
 
     #[tokio::test]
-    async fn scripted_provider_reads_file_then_finishes() {
+    async fn host_agent_reads_file_then_finishes() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("note.txt"), "hello from fixture\n").unwrap();
-        let scripts = vec![
+        let provider = ScriptedProvider::new(vec![
             Script::new()
                 .call("c1", "read", r#"{"path":"note.txt"}"#)
                 .stop(StopReason::ToolUse)
                 .build(),
             Script::new().text("done").stop(StopReason::EndTurn).build(),
-        ];
-        let provider = ScriptedProvider::new(scripts);
-        let fs = WorkspaceFs::new(dir.path()).unwrap();
-        let ctx = Arc::new(Mutex::new(ToolContext::new(fs, Store::default())));
-        let counter = Arc::new(AtomicU64::new(0));
-        let mut registry = ToolRegistry::new();
-        registry
-            .register(Arc::new(WorkspaceTool {
-                name: "read",
-                ctx,
-                next_call: counter,
-            }))
-            .unwrap();
-        let mut agent = Agent::new(
-            provider,
-            registry,
-            AgentConfig::new("mock", "test"),
-            Arc::new(NullLedger),
-        )
-        .unwrap();
+        ]);
+        let registry = ModelRegistry::from_toml_str("[models.mock]\nprovider = \"mock\"\n").unwrap();
+        let mut config = HostConfig::new(dir.path(), registry, "mock");
+        config.bare = true;
+        let scripted = provider.clone();
+        config.providers = Arc::new(move |_| Ok(scripted.clone()));
+        let mut agent = AgentHost::new(config).unwrap().build_agent().unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let summary = agent.run("read note.txt", &tx).await;
         let mut result = String::new();

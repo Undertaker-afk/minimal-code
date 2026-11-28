@@ -1,0 +1,26 @@
+[package]
+name = "mc-runtime"
+description = "Shared host runtime for minimal code front-ends: workspace tools, provider setup, agent construction and a session facade"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mc-agent = { path = "../mc-agent" }
+mc-edit = { path = "../mc-edit" }
+mc-fs = { path = "../mc-fs" }
+mc-llm = { path = "../mc-llm" }
+mc-store = { path = "../mc-store" }
+mc-tokens = { path = "../mc-tokens" }
+mc-tools = { path = "../mc-tools" }
+async-trait = "0.1.89"
+serde_json = "1.0.138"
+tokio = { version = "1.43.0", features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.43.0", features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true

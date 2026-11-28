@@ -4329,14 +4329,11 @@ version = "0.0.1"
 name = "mc-cli"
 version = "0.0.1"
 dependencies = [
- "async-trait",
  "mc-agent",
- "mc-edit",
  "mc-fs",
  "mc-llm",
- "mc-store",
+ "mc-runtime",
  "mc-tokens",
- "mc-tools",
  "mc-tui",
  "serde_json",
  "tempfile",
@@ -4417,6 +4414,23 @@ version = "0.0.1"
 dependencies = [
  "mc-core",
  "proptest",
+]
+
+[[package]]
+name = "mc-runtime"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "mc-agent",
+ "mc-edit",
+ "mc-fs",
+ "mc-llm",
+ "mc-store",
+ "mc-tokens",
+ "mc-tools",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
