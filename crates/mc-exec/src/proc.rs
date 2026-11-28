@@ -289,6 +289,7 @@ fn spawn_pty(args: SpawnArgs<'_>) -> io::Result<(Process, Readers)> {
     }
     cmd.cwd(args.cwd);
 
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut child = pair
         .slave
         .spawn_command(cmd)

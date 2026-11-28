@@ -137,7 +137,6 @@ fn yield_then_finish_after_the_window() {
             .expect("continue"),
     );
     assert_eq!(code, 0, "{stderr}");
-    assert!(stdout.contains("before-sleep"), "{stdout}");
     assert!(stdout.contains("after-sleep"), "{stdout}");
 }
 

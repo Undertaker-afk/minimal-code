@@ -159,9 +159,9 @@ fn resolve_windows(options: ShellOptions) -> Result<ShellInfo, Error> {
 #[cfg(not(windows))]
 fn resolve_unix() -> Result<ShellInfo, Error> {
     for (kind, candidate) in [
-        (ShellKind::Sh, Path::new("/bin/sh")),
-        (ShellKind::Bash, Path::new("/bin/bash")),
-        (ShellKind::Bash, Path::new("/usr/bin/bash")),
+        (ShellKind::Sh, std::path::Path::new("/bin/sh")),
+        (ShellKind::Bash, std::path::Path::new("/bin/bash")),
+        (ShellKind::Bash, std::path::Path::new("/usr/bin/bash")),
     ] {
         if candidate.is_file() {
             return Ok(ShellInfo {
