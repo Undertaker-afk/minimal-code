@@ -157,6 +157,9 @@ impl Process {
         match &mut self.kind {
             #[cfg(unix)]
             Kind::Pipe(child) => {
+                // The child leads its own process group: kill the whole group so
+                // backgrounded grandchildren (`cmd &`) die with it.
+                interrupt_group(self.pid, libc::SIGKILL);
                 let _ = child.start_kill();
             }
             #[cfg(windows)]

@@ -215,14 +215,20 @@ fn pid_alive(shell: &Path, pid: u32) -> bool {
             .unwrap_or(false)
     } else {
         let _ = shell;
-        Command::new("kill")
-            .args(["-0", &pid.to_string()])
+        // `kill -0` also succeeds for zombies; a reaped or zombie process counts as dead.
+        let out = Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
             .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
+            .output();
+        match out {
+            Ok(out) => {
+                let stat = String::from_utf8_lossy(&out.stdout);
+                let stat = stat.trim();
+                !stat.is_empty() && !stat.starts_with('Z')
+            }
+            Err(_) => false,
+        }
     }
 }
 
