@@ -10,7 +10,7 @@ use crate::composer::{COLUMN_WIDTH, FLOAT_GAP};
 use crate::status;
 use crate::theme::{color, control, float_shadow, radius, space, text};
 
-const HEADLINE: &str = "Was willst du heute bauen?";
+const HEADLINE: &str = "What do you want to build today?";
 /// Scrolled further up than this, the button to jump down appears.
 const JUMP_AFTER: f32 = 80.;
 
@@ -22,8 +22,8 @@ fn is_scrolled_up(scroll: &ScrollHandle) -> bool {
 impl App {
     pub(crate) fn start_page(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         // As large as the page allows.
-        let page_width = f32::from(window.viewport_size().width) - self.sidebar_width(window);
-        let font_size = (page_width / 15.).clamp(text::HEADLINE.0, text::HEADLINE.1);
+        let page_width = f32::from(window.viewport_size().width) - self.sidebar_width(window) - space::S2;
+        let font_size = (page_width / 18.).clamp(text::HEADLINE.0, text::HEADLINE.1);
         let headline = div()
             .w_full()
             .mb(px(space::S4))
@@ -174,7 +174,7 @@ impl App {
                             .border_1()
                             .border_color(color::BORDER_STRONG)
                             .icon(IconName::ArrowDown)
-                            .tooltip("Nach unten springen")
+                            .tooltip("Jump to latest")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.messages_scroll.scroll_to_bottom();
                                 cx.notify();

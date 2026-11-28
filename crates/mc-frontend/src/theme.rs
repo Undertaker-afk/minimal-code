@@ -20,10 +20,11 @@ pub mod color {
     use super::gray;
     use gpui_kit::Hsla;
 
-    /// The window and the page.
-    pub const BACKGROUND: Hsla = gray(0.04, 1.);
-    /// The sidebar and the title bar.
-    pub const SURFACE: Hsla = gray(0.06, 1.);
+    /// The page: the panel the work happens in.
+    pub const BACKGROUND: Hsla = gray(0.062, 1.);
+    /// The frame around the page: sidebar and title bar. Darker, so it recedes.
+    pub const SURFACE: Hsla = gray(0.035, 1.);
+    pub const NONE: Hsla = gray(0., 0.);
     /// The user's messages, code blocks, the input field.
     pub const RAISED: Hsla = gray(0.11, 1.);
     /// Hovered and selected rows.
@@ -127,13 +128,14 @@ pub fn install(cx: &mut App) {
     theme.border = color::BORDER;
     theme.input = color::BORDER_STRONG;
     theme.ring = color::BORDER_STRONG;
-    theme.popover = color::SURFACE;
+    theme.popover = color::BACKGROUND;
     theme.list_active = color::HOVER;
     theme.sidebar = color::SURFACE;
-    theme.sidebar_foreground = color::TEXT;
-    theme.sidebar_border = color::BORDER;
+    // Rows at rest are dim; hovered and open ones light up.
+    theme.sidebar_foreground = color::TEXT_MUTED;
+    theme.sidebar_border = color::NONE;
     theme.sidebar_accent = color::HOVER;
     theme.sidebar_accent_foreground = color::TEXT;
     theme.title_bar = color::SURFACE;
-    theme.title_bar_border = color::BORDER;
+    theme.title_bar_border = color::NONE;
 }

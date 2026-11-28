@@ -1,12 +1,12 @@
 # Frontend: minimal code
 
-Grundlage: Abschnitt 12 und 21 in `../minimal-code/PLAN.md`.
+Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend verbunden.
 
 ## Starten
 
-- Normal: `cargo run --release`
-- Mit Beispiel-Chats und Beispielzahlen zum Design-Prüfen: `cargo run --release -- --mock`
-- Tests: `cargo test --bin mc-frontend`
+- Normal (im Repo-Ordner): `cargo run --release -p mc-frontend`
+- Mit Beispiel-Chats und Beispielzahlen zum Design-Prüfen: `cargo run --release -p mc-frontend -- --mock`
+- Tests: `cargo test -p mc-frontend`
 - Ohne `--release` reagiert die App sehr träge.
 
 ## Aufbau (`src/`)
@@ -29,6 +29,9 @@ Grundlage: Abschnitt 12 und 21 in `../minimal-code/PLAN.md`.
 
 - Nur Dark Mode, schwarz-weiß, kein Akzent.
 - Werte nur aus `theme.rs`, keine losen Zahlen für Farben, Ecken, Abstände.
+- Der Rahmen (Titelleiste, Seitenleiste) ist dunkler als die Seite und tritt zurück.
+- Alle Texte in der App sind Englisch.
+- Klickflächen groß genug: Zeilen 40 hoch (`control` in `theme.rs`).
 - Rundungen: 6 klein (Buttons, Zeilen), 10 mittel (Nachrichten, Code), 22 Eingabefeld.
 - Schriften: DM Sans, Code in JetBrains Mono. Punktschrift nur für das Logo.
 - Punktraster nur auf der Startseite.
@@ -38,7 +41,7 @@ Grundlage: Abschnitt 12 und 21 in `../minimal-code/PLAN.md`.
 
 ## Tastenkürzel
 
-Strg+N neuer Chat · Strg+K suchen · Strg+B Seitenleiste · Enter senden ·
+Ctrl+N neuer Chat · Ctrl+K suchen · Strg+B Seitenleiste · Enter senden ·
 Shift+Enter neue Zeile · Esc schließt das Menü
 
 ## Nächste Schritte

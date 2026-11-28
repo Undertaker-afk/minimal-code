@@ -30,7 +30,8 @@ fn icon(name: IconName) -> Icon {
 /// A sidebar row, larger than the component's default so it is easy to hit.
 fn row(item: SidebarMenuItem) -> SidebarMenuItem {
     // A minimum height, because the component sets its own fixed height.
-    item.min_h(px(control::ROW)).px(px(space::S3)).text_size(px(text::BASE))
+    // The default side padding keeps icons in line with the logo and label.
+    item.min_h(px(control::ROW)).text_size(px(text::BASE))
 }
 
 impl App {
@@ -42,11 +43,11 @@ impl App {
             .child(dot_matrix::logo(LOGO_TEXT, LOGO_WIDTH, color::TEXT));
 
         let actions = SidebarMenu::new()
-            .child(row(SidebarMenuItem::new("Neuer Chat")
+            .child(row(SidebarMenuItem::new("New chat")
                 .icon(icon(IconName::Plus))
                 .suffix(shortcut("ctrl-n"))
                 .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx)))))
-            .child(row(SidebarMenuItem::new("Suchen")
+            .child(row(SidebarMenuItem::new("Search")
                 .icon(icon(IconName::Search))
                 .suffix(shortcut("ctrl-k"))
                 .on_click(
@@ -69,7 +70,7 @@ impl App {
 
         let mut groups = vec![SidebarGroup::new("").child(actions)];
         if !recent.is_empty() {
-            groups.push(SidebarGroup::new("Letzte Chats").child(SidebarMenu::new().children(recent)));
+            groups.push(SidebarGroup::new("Recent chats").child(SidebarMenu::new().children(recent)));
         }
 
         Sidebar::new("sidebar")

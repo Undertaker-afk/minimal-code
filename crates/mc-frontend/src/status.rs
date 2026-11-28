@@ -97,8 +97,8 @@ fn gauge(label: &'static str, share: Option<f32>, detail: Option<String>) -> Div
 pub fn panel(status: Status) -> impl IntoElement {
     let usage = status.usage;
     let prompts = match status.prompts {
-        1 => "1 Prompt".to_string(),
-        n => format!("{n} Prompts"),
+        1 => "1 prompt".to_string(),
+        n => format!("{n} prompts"),
     };
     let cost = usage.map_or(DASH.to_string(), |u| format!("${:.2}", u.cost_usd));
 
@@ -112,7 +112,7 @@ pub fn panel(status: Status) -> impl IntoElement {
             div()
                 .flex_shrink_0()
                 .text_color(color::TEXT_MUTED)
-                .child(format!("Sitzung {} · {prompts} · {cost}", duration(status.session))),
+                .child(format!("Session {} · {prompts} · {cost}", duration(status.session))),
         );
 
     let context = usage.map(|u| u.context_used as f32 / u.context_max.max(1) as f32);
@@ -123,24 +123,24 @@ pub fn panel(status: Status) -> impl IntoElement {
         .gap_x(px(space::S6))
         .gap_y(px(space::S1))
         .child(gauge(
-            "Kontext",
+            "Context",
             context,
             usage.map(|u| format!("{} / {}", tokens(u.context_used), tokens(u.context_max))),
         ))
         .child(gauge(
-            "5 Std.",
+            "5 h",
             usage.map(|u| u.five_hour),
             usage.map(|u| format!("↻ {}", duration(u.five_hour_reset))),
         ))
         .child(gauge(
-            "Woche",
+            "Week",
             usage.map(|u| u.weekly),
             usage.map(|u| format!("↻ {}", duration(u.weekly_reset))),
         ));
 
     let last_turn = usage.map(|u| {
         div().text_color(color::TEXT_MUTED).child(format!(
-            "Letzter Zug {} mit {} · Cache {:.0}%",
+            "Last turn {} with {} · cache {:.0}%",
             duration(u.last_turn),
             u.model,
             u.cache_hit * 100.
