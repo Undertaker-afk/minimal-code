@@ -1065,6 +1065,8 @@ fn load_reopened_from_conn(conn: &rusqlite::Connection, chat_id: &str) -> Result
         .map(decode_transcript_row)
         .collect::<Result<Vec<_>, _>>()?;
 
+    // No column of its own: the reason lives on the run, inside runs_json.
+    let last_finish = runs.iter().rev().find_map(|run| run.finish.clone());
     let snapshot = SessionSnapshot {
         version: SNAPSHOT_VERSION,
         session_id: chat.chat_id.clone(),
@@ -1081,6 +1083,7 @@ fn load_reopened_from_conn(conn: &rusqlite::Connection, chat_id: &str) -> Result
         queue,
         queue_held: queue_held_raw != 0,
         next_queue_id,
+        last_finish,
     };
 
     Ok(Some(ReopenedChat { chat, snapshot }))

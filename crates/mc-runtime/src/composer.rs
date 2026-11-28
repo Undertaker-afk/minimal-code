@@ -45,8 +45,9 @@ pub struct CommandSpec {
     pub modes: &'static [Mode],
 }
 
-/// The command table shared by the GPUI palette, the TUI and the CLI. Matches the 8 commands the terminal
-/// clients support today; `/quit` and `/exit` are two spellings of the same exit action.
+/// The command table shared by the GPUI palette, the TUI and the CLI. Includes the commands the terminal
+/// clients support today, plus `/continue` (maps to [`Session::continue_run`](crate::Session::continue_run)).
+/// `/quit` and `/exit` are two spellings of the same exit action.
 pub fn commands() -> &'static [CommandSpec] {
     &[
         CommandSpec {
@@ -74,6 +75,13 @@ pub fn commands() -> &'static [CommandSpec] {
             name: "/build",
             args_hint: "",
             description: "Enable workspace changes and approved commands",
+            available_while_running: false,
+            modes: BOTH_MODES,
+        },
+        CommandSpec {
+            name: "/continue",
+            args_hint: "",
+            description: "Continue the last stopped run",
             available_while_running: false,
             modes: BOTH_MODES,
         },
@@ -146,6 +154,8 @@ pub enum ParsedCommand {
     Model(Option<String>),
     /// `/plan` or `/build`; both stay available so the client can switch either way.
     Mode(Mode),
+    /// `/continue`. The client calls [`Session::continue_run`](crate::Session::continue_run).
+    Continue,
     Thinking,
     Clear,
     /// Both `/quit` and `/exit`.
@@ -166,6 +176,7 @@ pub fn parse_command(line: &str) -> Option<ParsedCommand> {
         )),
         "/plan" => Some(ParsedCommand::Mode(Mode::Plan)),
         "/build" => Some(ParsedCommand::Mode(Mode::Build)),
+        "/continue" => Some(ParsedCommand::Continue),
         "/thinking" => Some(ParsedCommand::Thinking),
         "/clear" => Some(ParsedCommand::Clear),
         "/quit" | "/exit" => Some(ParsedCommand::Quit),
@@ -535,6 +546,7 @@ mod tests {
                 "/model",
                 "/plan",
                 "/build",
+                "/continue",
                 "/thinking",
                 "/clear",
                 "/quit",
@@ -547,6 +559,14 @@ mod tests {
         let model = commands().iter().find(|spec| spec.name == "/model").expect("model");
         assert!(!model.available_while_running);
         assert_eq!(model.args_hint, "<id>");
+        let continue_run = commands()
+            .iter()
+            .find(|spec| spec.name == "/continue")
+            .expect("continue");
+        assert!(!continue_run.available_while_running);
+        assert_eq!(continue_run.args_hint, "");
+        assert_eq!(continue_run.description, "Continue the last stopped run");
+        assert_eq!(continue_run.modes, BOTH_MODES);
     }
 
     #[test]
@@ -560,6 +580,8 @@ mod tests {
         );
         assert_eq!(parse_command("/plan"), Some(ParsedCommand::Mode(Mode::Plan)));
         assert_eq!(parse_command("/build"), Some(ParsedCommand::Mode(Mode::Build)));
+        assert_eq!(parse_command("/continue"), Some(ParsedCommand::Continue));
+        assert_eq!(parse_command("  /continue  "), Some(ParsedCommand::Continue));
         assert_eq!(parse_command("/thinking"), Some(ParsedCommand::Thinking));
         assert_eq!(parse_command("/clear"), Some(ParsedCommand::Clear));
         assert_eq!(parse_command("/quit"), Some(ParsedCommand::Quit));

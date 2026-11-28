@@ -26,6 +26,8 @@
 //! * **Undo** ([`Session::undo_call`], [`Session::undo_path`]): restores workspace files for one call or one path
 //!   through `mc-undo`, then drops those records. Refused while a run is in flight. A conflict leaves every file
 //!   and every record as they were.
+//! * **Continue** ([`Session::continue_run`]): starts another run after one that stopped (interrupted, over budget,
+//!   truncated, needs the user, or an error). A held queue stays held.
 
 use std::{
     collections::VecDeque,
@@ -69,6 +71,10 @@ pub type RunId = u64;
 
 /// Detail recorded on a run that was still active when its session's process stopped.
 pub const INTERRUPTED_BY_RESTART: &str = "interrupted: the session closed before the run finished";
+
+/// Operator text [`Session::continue_run`] sends when [`Agent::resume`](mc_agent::Agent::resume) cannot re-issue
+/// the transcript. The run record uses this label either way.
+pub const CONTINUE_TEXT: &str = "Continue.";
 
 /// What the agent may do. Mirrors the CLI's `/plan` and `/build`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -194,6 +200,9 @@ pub enum SessionError {
     InvalidTransition { from: RunState, to: RunState },
     /// A text/file/image attachment was rejected by validation (limit or missing capability). Nothing was sent.
     Attachment(AttachmentError),
+    /// Idle, but there is no stopped run to continue: the session is fresh, or the last run finished with
+    /// [`FinishReason::Done`] or [`FinishReason::Refused`].
+    NothingToContinue,
 }
 
 impl From<AttachmentError> for SessionError {
@@ -217,6 +226,7 @@ impl fmt::Display for SessionError {
             }
             Self::InvalidTransition { from, to } => write!(f, "a {from} run cannot become {to}"),
             Self::Attachment(error) => write!(f, "invalid attachment: {error}"),
+            Self::NothingToContinue => f.write_str("there is no stopped run to continue"),
         }
     }
 }
@@ -241,6 +251,10 @@ pub struct SessionInfo {
     pub queued: usize,
     pub queue_held: bool,
     pub closed: bool,
+    /// Why the last finished run stopped. `None` before the first finish, and on a snapshot that predates
+    /// the field. [`Session::continue_run`] is allowed when this is interrupted, over budget, truncated,
+    /// needs the user, or an error.
+    pub last_finish: Option<FinishReason>,
 }
 
 /// How [`Session::open_with`] identifies and persists the session.
@@ -361,6 +375,8 @@ enum RunInput {
         blocks: Vec<ContentBlock>,
         label: String,
     },
+    /// Re-issue the transcript with [`Agent::resume`](mc_agent::Agent::resume). No new user message.
+    Resume,
 }
 
 impl RunInput {
@@ -369,6 +385,7 @@ impl RunInput {
         match self {
             Self::Text(text) => text,
             Self::Blocks { label, .. } => label,
+            Self::Resume => CONTINUE_TEXT,
         }
     }
 }
@@ -401,6 +418,8 @@ struct State {
     transcript: Vec<TranscriptRecord>,
     /// True once the first turn has been named (or a resumed session already had turns).
     title_done: bool,
+    /// Finish reason of the last run that emitted [`AgentEvent::Finished`].
+    last_finish: Option<FinishReason>,
     revision: u64,
     saver: Option<UnboundedSender<SaveMsg>>,
 }
@@ -503,6 +522,7 @@ impl Shared {
             prompt: input.label().to_owned(),
             state: RunState::Running,
             detail: None,
+            finish: None,
         });
         self.approvals.begin_run(run);
         if let Some(id) = queued {
@@ -555,6 +575,7 @@ impl Shared {
             queue: s.queue.iter().cloned().collect(),
             queue_held: s.queue_held,
             next_queue_id: s.next_queue_id,
+            last_finish: s.last_finish.clone(),
         }
     }
 
@@ -627,6 +648,7 @@ struct Init {
     queue: VecDeque<QueuedPrompt>,
     queue_held: bool,
     next_queue_id: QueueId,
+    last_finish: Option<FinishReason>,
     revision: u64,
 }
 
@@ -648,6 +670,7 @@ impl Init {
             queue: VecDeque::new(),
             queue_held: false,
             next_queue_id: 0,
+            last_finish: None,
             revision: 0,
         })
     }
@@ -771,8 +794,10 @@ impl Session {
             transcript,
             queue,
             mut next_queue_id,
+            last_finish,
             ..
         } = snapshot;
+        let last_finish = last_finish.or_else(|| runs.iter().rev().find_map(|run| run.finish.clone()));
         let mut queue: VecDeque<QueuedPrompt> = queue.into();
         if let Some(last) = runs.last_mut()
             && !last.state.is_terminal()
@@ -797,6 +822,7 @@ impl Session {
             queue,
             queue_held: true,
             next_queue_id,
+            last_finish,
             revision,
         };
         let (session, events) = Self::from_parts(host, agent, rt, channel, init);
@@ -880,6 +906,7 @@ impl Session {
             runs: init.runs,
             transcript: init.transcript,
             title_done: init.title_done,
+            last_finish: init.last_finish,
             revision: init.revision,
             saver,
         };
@@ -999,6 +1026,7 @@ impl Session {
             queued: s.queue.len(),
             queue_held: s.queue_held,
             closed: s.closed,
+            last_finish: s.last_finish.clone(),
         }
     }
 
@@ -1028,6 +1056,44 @@ impl Session {
     /// (no `@file` expansion). A held queue stays held.
     pub fn prompt(&self, text: impl Into<String>) -> Result<RunId, SessionError> {
         self.start(RunInput::Text(text.into()))
+    }
+
+    /// Continues the last stopped run. Returns at once; follow the new run through the event stream.
+    ///
+    /// Allowed only while idle, and only when that run's [`FinishReason`] is [`Interrupted`](FinishReason::Interrupted),
+    /// [`Budget`](FinishReason::Budget), [`Truncated`](FinishReason::Truncated), [`NeedsUser`](FinishReason::NeedsUser)
+    /// or [`Error`](FinishReason::Error) — the same set as the desktop `can_resume`. A fresh session, a run that
+    /// finished with [`Done`](FinishReason::Done) or [`Refused`](FinishReason::Refused), returns
+    /// [`SessionError::NothingToContinue`]. A run that is still active returns [`SessionError::Busy`].
+    ///
+    /// When the transcript does not end on an assistant message, the new run calls
+    /// [`Agent::resume`](mc_agent::Agent::resume) and does not append a user message (the case after a provider
+    /// error or a stop that left tool results or the original prompt as the tail). Otherwise it starts like
+    /// [`prompt`](Self::prompt) with the operator text [`CONTINUE_TEXT`] (`"Continue."`):
+    /// [`Agent::resume`](mc_agent::Agent::resume) refuses a transcript that ends on an assistant message, which is
+    /// how an interrupted reply usually ends.
+    /// Either way the run record's prompt is [`CONTINUE_TEXT`]. A held queue stays held.
+    ///
+    /// The reason is stored on the session and on the snapshot (`last_finish`, plus [`RunRecord::finish`]).
+    /// Snapshots written before the field load as "nothing to continue". A process restart still requeues a run
+    /// that was in flight; that path does not invent a finish reason.
+    pub fn continue_run(&self) -> Result<RunId, SessionError> {
+        let mut s = self.shared.lock();
+        if s.closed {
+            return Err(SessionError::Closed);
+        }
+        if s.running.is_some() || s.agent.is_none() {
+            return Err(SessionError::Busy);
+        }
+        if !s.last_finish.as_ref().is_some_and(finish_can_continue) {
+            return Err(SessionError::NothingToContinue);
+        }
+        let input = if s.agent.as_ref().is_some_and(transcript_can_resume) {
+            RunInput::Resume
+        } else {
+            RunInput::Text(CONTINUE_TEXT.to_owned())
+        };
+        self.shared.start_locked(&mut s, input, None)
     }
 
     /// Validates and submits a typed user turn: plain text, workspace file references and images, in order.
@@ -1392,6 +1458,24 @@ fn same_workspace(a: &Path, b: &Path) -> bool {
     a == b || canonical(a) == canonical(b)
 }
 
+/// Whether the desktop Resume button would offer another run for `reason`.
+fn finish_can_continue(reason: &FinishReason) -> bool {
+    matches!(
+        reason,
+        FinishReason::Interrupted
+            | FinishReason::Budget(_)
+            | FinishReason::Truncated
+            | FinishReason::NeedsUser(_)
+            | FinishReason::Error(_)
+    )
+}
+
+/// Same guard as [`Agent::resume`](mc_agent::Agent::resume): an empty transcript or a trailing assistant
+/// message cannot be re-issued.
+fn transcript_can_resume(agent: &Agent) -> bool {
+    !matches!(agent.transcript().entries().last(), None | Some(Entry::Assistant(_)))
+}
+
 /// Terminal state and failure detail for a run's finish reason.
 fn terminal_state(reason: Option<&FinishReason>) -> (RunState, Option<String>) {
     match reason {
@@ -1467,6 +1551,7 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
         let _summary = match input {
             RunInput::Text(text) => agent_ref.run(text, &tx).await,
             RunInput::Blocks { blocks, .. } => agent_ref.run_blocks(blocks, &tx).await,
+            RunInput::Resume => agent_ref.resume(&tx).await,
         };
         // `tx` drops here, which ends the forwarder below.
     };
@@ -1492,11 +1577,11 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
     };
     let ((), finished) = tokio::join!(execute, forward);
     shared.approvals.end_run(run);
-    let reason = match &finished {
-        Some(AgentEvent::Finished(summary)) => Some(&summary.reason),
+    let finish_reason = match &finished {
+        Some(AgentEvent::Finished(summary)) => Some(summary.reason.clone()),
         _ => None,
     };
-    let (terminal, detail) = terminal_state(reason);
+    let (terminal, detail) = terminal_state(finish_reason.as_ref());
     let mut s = shared.lock();
     s.turns = agent.turns();
     s.usage = agent.usage();
@@ -1529,9 +1614,13 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
     if !s.closed {
         s.agent = Some(agent);
     }
+    if let Some(reason) = &finish_reason {
+        s.last_finish = Some(reason.clone());
+    }
     if let Some(record) = s.runs.last_mut().filter(|r| r.run == run) {
         record.state = terminal;
         record.detail = detail;
+        record.finish = finish_reason;
     }
     let cancelled = s.cancel_requested.take() == Some(run);
     shared.tracker.finish(run, terminal);

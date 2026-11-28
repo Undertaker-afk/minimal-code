@@ -2,6 +2,7 @@
 
 use mc_llm::StopReason;
 use mc_tokens::Usage;
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::budget::BudgetKind;
@@ -34,7 +35,8 @@ pub enum InjectKind {
 }
 
 /// Why `run` returned.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FinishReason {
     /// The model finished without further tool calls.
     Done,

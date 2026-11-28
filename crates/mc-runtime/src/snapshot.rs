@@ -22,7 +22,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use mc_agent::Entry;
+use mc_agent::{Entry, FinishReason};
 use mc_tokens::Usage;
 use serde::{Deserialize, Serialize};
 
@@ -112,6 +112,11 @@ pub struct RunRecord {
     pub state: RunState,
     /// Why a [`RunState::Failed`] run failed.
     pub detail: Option<String>,
+    /// Why the run finished. Absent while it is still active, and absent on snapshots written
+    /// before this field. The SQLite chat store keeps this inside `runs_json` and restores
+    /// [`SessionSnapshot::last_finish`] from the latest one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<FinishReason>,
 }
 
 /// One committed transcript entry with its stable coordinates.
@@ -154,6 +159,12 @@ pub struct SessionSnapshot {
     pub queue_held: bool,
     /// Highest queue ID issued.
     pub next_queue_id: QueueId,
+    /// Why the last finished run stopped. Older snapshots omit it and deserialize as `None`,
+    /// so [`Session::continue_run`](crate::Session::continue_run) refuses until a new run finishes.
+    /// The SQLite chat store has no column for this; load fills it from the latest
+    /// [`RunRecord::finish`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_finish: Option<FinishReason>,
 }
 
 impl SessionSnapshot {
@@ -405,12 +416,14 @@ mod tests {
                     prompt: "a".into(),
                     state: RunState::Finished,
                     detail: None,
+                    finish: Some(FinishReason::Done),
                 },
                 RunRecord {
                     run: 2,
                     prompt: "b".into(),
                     state: RunState::Running,
                     detail: None,
+                    finish: None,
                 },
             ],
             transcript: vec![TranscriptRecord {
@@ -425,6 +438,7 @@ mod tests {
             }],
             queue_held: false,
             next_queue_id: 2,
+            last_finish: Some(FinishReason::Done),
         }
     }
 
@@ -453,8 +467,23 @@ mod tests {
         let s = snapshot();
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains("\"mode\":\"plan\"") && json.contains("\"state\":\"running\""));
+        assert!(json.contains("\"last_finish\":\"done\""));
         let back: SessionSnapshot = serde_json::from_str(&json).unwrap();
         assert_eq!(back, s);
+        assert_eq!(back.validate(), Ok(()));
+    }
+
+    #[test]
+    fn snapshot_without_finish_fields_deserializes() {
+        let s = snapshot();
+        let mut json = serde_json::to_value(&s).unwrap();
+        json.as_object_mut().unwrap().remove("last_finish");
+        for run in json["runs"].as_array_mut().unwrap() {
+            run.as_object_mut().unwrap().remove("finish");
+        }
+        let back: SessionSnapshot = serde_json::from_value(json).unwrap();
+        assert_eq!(back.last_finish, None);
+        assert!(back.runs.iter().all(|run| run.finish.is_none()));
         assert_eq!(back.validate(), Ok(()));
     }
 

@@ -3,7 +3,8 @@
 use mc_tokens::Usage;
 
 /// Resource a budget limits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BudgetKind {
     Usd,
     Tokens,
