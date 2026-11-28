@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+mc-core = { path = "../mc-core" }
 
 [lints]
 workspace = true
