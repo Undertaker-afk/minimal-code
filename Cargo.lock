@@ -4334,6 +4334,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "mc-tools"
+version = "0.0.1"
+dependencies = [
+ "ignore",
+ "mc-core",
+ "mc-fs",
+ "mc-search",
+ "mc-store",
+ "mc-text",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "md-5"
 version = "0.10.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
