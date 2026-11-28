@@ -159,3 +159,19 @@ Ideen für uns, selbst nachzubauen:
 | [Gestapelte Hinweise](https://motion.dev/examples/vue-toast-stack) für "fertig" und "Freigabe nötig" | mit Agent |
 
 Nicht für Strg+K: oft per Tastatur ausgelöste Dinge nicht animieren.
+
+## 11. Linear (angesehen am 28.11.2026)
+
+Quellen: [linear.app](https://linear.app),
+[A calmer interface for a product in motion](https://linear.app/now/behind-the-latest-design-refresh) (März 2026),
+[How we redesigned the Linear UI, Teil 2](https://linear.app/now/how-we-redesigned-the-linear-ui) (2024).
+Übernommen sind nur Gestaltungsideen, keine Farben, Grafiken oder Texte.
+
+| Idee bei Linear | Bei uns |
+| --- | --- |
+| Was nur zur Orientierung dient, tritt zurück; die Seitenleiste ist gedimmt | Rahmen dunkler als die Seite, ruhende Zeilen gedämpft |
+| Struktur soll man spüren, nicht sehen: weniger und weichere Linien | Keine Linien an Titelleiste und Seitenleiste; die Seite ist eine abgerundete Fläche |
+| Icons und Beschriftungen exakt ausgerichtet | Logo, Icons und Gruppenüberschrift beginnen auf einer Linie |
+
+Bewusst nicht übernommen: kleinere Icons und dichtere Zeilen. Chef fand die
+Buttons zu klein.

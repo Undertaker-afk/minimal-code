@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use chat::{Author, Chats};
 use gpui_kit::component::{
-    ActiveTheme, IconName, Sizable, TitleBar, WindowExt,
+    ActiveTheme, IconName, TitleBar, WindowExt,
     button::{Button, ButtonVariants},
     command::{Command, CommandItem, CommandState},
     input::{InputEvent, TextareaState},
@@ -27,20 +27,22 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sidebar::SidebarEdge;
 use sidebar_size::SidebarSize;
-use theme::{color, space, text};
+use theme::{color, radius, space, text};
 
 actions!(minimal_code, [OpenPalette, NewChat, ToggleSidebar]);
 
 /// The smallest window size the layout is built for: width, height.
 const MIN_WINDOW: (f32, f32) = (760., 480.);
-const START_PLACEHOLDER: &str = "Beschreib, was du bauen willst …";
-const CHAT_PLACEHOLDER: &str = "Antworten …";
+const START_PLACEHOLDER: &str = "Describe what you want to build …";
+const CHAT_PLACEHOLDER: &str = "Reply …";
 
 struct App {
     chats: Chats,
     prompt: Entity<TextareaState>,
     focus: FocusHandle,
     messages_scroll: ScrollHandle,
+    /// How far the messages could be scrolled in the last frame.
+    messages_max_offset: Rc<Cell<Pixels>>,
     dot_field: Entity<dot_matrix::DotField>,
     sidebar_size: SidebarSize,
     /// The input field's last measured height; the messages leave room for it.
@@ -78,6 +80,7 @@ impl App {
             prompt,
             focus: cx.focus_handle(),
             messages_scroll,
+            messages_max_offset: Rc::default(),
             dot_field: cx.new(|cx| dot_matrix::DotField::new(window, cx)),
             sidebar_size: SidebarSize::default(),
             composer_height: Rc::new(Cell::new(120.)),
@@ -167,8 +170,8 @@ impl App {
             // Row 0 is "new chat", the chats follow.
             let indices: Vec<usize> = titles.iter().map(|(index, _)| *index).collect();
             let command = Command::new(&state)
-                .placeholder("Chat suchen oder Befehl wählen …")
-                .item(CommandItem::new().label("Neuer Chat").icon(IconName::Plus))
+                .placeholder("Search chats or choose a command …")
+                .item(CommandItem::new().label("New chat").icon(IconName::Plus))
                 .items(titles.iter().map(|(_, title)| CommandItem::new().label(title.clone())))
                 .on_confirm(move |path, window, cx| {
                     window.close_dialog(cx);
@@ -209,9 +212,9 @@ impl App {
     /// The window's own title bar: the sidebar button and the open chat's title.
     fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (icon, tooltip) = if self.sidebar_size.is_open() {
-            (IconName::PanelLeftClose, "Seitenleiste ausblenden (Strg+B)")
+            (IconName::PanelLeftClose, "Hide sidebar (Ctrl+B)")
         } else {
-            (IconName::PanelLeftOpen, "Seitenleiste einblenden (Strg+B)")
+            (IconName::PanelLeftOpen, "Show sidebar (Ctrl+B)")
         };
         let title = self.chats.active().map(|chat| chat.title.clone());
         TitleBar::new().child(
@@ -223,7 +226,6 @@ impl App {
                 .child(
                     Button::new("toggle-sidebar")
                         .ghost()
-                        .small()
                         .icon(icon)
                         .tooltip(tooltip)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
@@ -249,7 +251,26 @@ impl Render for App {
             .when(self.sidebar_size.is_open(), |this| {
                 this.child(self.resizable_sidebar(sidebar_width, cx))
             })
-            .child(div().flex_1().min_w_0().h_full().child(page));
+            // The page is a panel set into the darker frame.
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .pr(px(space::S2))
+                    .pb(px(space::S2))
+                    .when(!self.sidebar_size.is_open(), |this| this.pl(px(space::S2)))
+                    .child(
+                        div()
+                            .size_full()
+                            .overflow_hidden()
+                            .bg(color::BACKGROUND)
+                            .border_1()
+                            .border_color(color::BORDER)
+                            .rounded(px(radius::MD))
+                            .child(page),
+                    ),
+            );
 
         div()
             .flex()
@@ -267,7 +288,7 @@ impl Render for App {
                 );
                 cx.notify();
             }))
-            .bg(color::BACKGROUND)
+            .bg(color::SURFACE)
             .font_family(cx.theme().font_family.clone())
             .text_size(px(text::BASE))
             .text_color(color::TEXT)

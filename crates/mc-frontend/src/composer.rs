@@ -74,7 +74,7 @@ impl App {
                     .primary()
                     .rounded(px(radius::FULL))
                     .icon(IconName::ArrowUp)
-                    .tooltip("Senden (Enter)")
+                    .tooltip("Send (Enter)")
                     .disabled(is_empty)
                     .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
             )

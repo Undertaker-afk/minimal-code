@@ -1,13 +1,13 @@
 //! The sidebar: logo, the two main actions and the recent chats.
 
 use gpui_kit::component::{
-    IconName,
+    Icon, IconName,
     kbd::Kbd,
     sidebar::{Sidebar, SidebarCollapsible, SidebarGroup, SidebarMenu, SidebarMenuItem},
 };
 use gpui_kit::*;
 
-use crate::theme::{color, space};
+use crate::theme::{color, control, space, text};
 use crate::{App, dot_matrix};
 
 pub const LOGO_TEXT: &str = "minimal code_";
@@ -23,6 +23,17 @@ fn shortcut(keys: &'static str) -> impl Fn(&mut Window, &mut gpui_kit::App) -> K
     move |_, _| Kbd::new(Keystroke::parse(keys).expect("valid shortcut")).appearance(false)
 }
 
+fn icon(name: IconName) -> Icon {
+    Icon::new(name).size(px(control::ICON))
+}
+
+/// A sidebar row, larger than the component's default so it is easy to hit.
+fn row(item: SidebarMenuItem) -> SidebarMenuItem {
+    // A minimum height, because the component sets its own fixed height.
+    // The default side padding keeps icons in line with the logo and label.
+    item.min_h(px(control::ROW)).text_size(px(text::BASE))
+}
+
 impl App {
     pub(crate) fn sidebar(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let logo = div()
@@ -32,18 +43,16 @@ impl App {
             .child(dot_matrix::logo(LOGO_TEXT, LOGO_WIDTH, color::TEXT));
 
         let actions = SidebarMenu::new()
-            .child(
-                SidebarMenuItem::new("Neuer Chat")
-                    .icon(IconName::Plus)
-                    .suffix(shortcut("ctrl-n"))
-                    .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx))),
-            )
-            .child(
-                SidebarMenuItem::new("Suchen")
-                    .icon(IconName::Search)
-                    .suffix(shortcut("ctrl-k"))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
-            );
+            .child(row(SidebarMenuItem::new("New chat")
+                .icon(icon(IconName::Plus))
+                .suffix(shortcut("ctrl-n"))
+                .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx)))))
+            .child(row(SidebarMenuItem::new("Search")
+                .icon(icon(IconName::Search))
+                .suffix(shortcut("ctrl-k"))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.open_palette(window, cx)),
+                )));
 
         let active = self.chats.active_index();
         let recent: Vec<SidebarMenuItem> = self
@@ -53,15 +62,15 @@ impl App {
             .enumerate()
             .rev()
             .map(|(index, chat)| {
-                SidebarMenuItem::new(chat.title.clone())
+                row(SidebarMenuItem::new(chat.title.clone())
                     .active(active == Some(index))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_chat(index, window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_chat(index, window, cx))))
             })
             .collect();
 
         let mut groups = vec![SidebarGroup::new("").child(actions)];
         if !recent.is_empty() {
-            groups.push(SidebarGroup::new("Letzte Chats").child(SidebarMenu::new().children(recent)));
+            groups.push(SidebarGroup::new("Recent chats").child(SidebarMenu::new().children(recent)));
         }
 
         Sidebar::new("sidebar")

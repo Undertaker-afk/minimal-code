@@ -7,103 +7,102 @@ use crate::chat::{Chat, Chats, Message};
 pub fn chats() -> Chats {
     Chats::with(vec![
         chat(
-            "Rezept-App Ideen",
+            "Recipe app ideas",
             vec![
-                Message::user("Hast du Ideen für eine kleine Rezept-App?"),
+                Message::user("Any ideas for a small recipe app?"),
                 Message::assistant(
-                    "Klar. Fang klein an:\n\n\
-                     1. Rezepte anlegen und anzeigen\n\
-                     2. Nach Zutaten suchen\n\
-                     3. Portionen umrechnen\n\n\
-                     Die Einkaufsliste kann später dazukommen.",
+                    "Sure. Start small:\n\n\
+                     1. Add and show recipes\n\
+                     2. Search by ingredient\n\
+                     3. Scale servings\n\n\
+                     The shopping list can come later.",
                 ),
             ],
         ),
         chat(
-            "Warum baut mein Rust-Projekt so langsam, obwohl es klein ist?",
+            "Why does my Rust project build so slowly even though it is small?",
             vec![
                 Message::user(
-                    "Warum baut mein Rust-Projekt so langsam, obwohl es klein ist? \
-                     Der erste Build hat mehrere Minuten gedauert, danach geht es viel \
-                     schneller. Ist da etwas falsch eingestellt?",
+                    "Why does my Rust project build so slowly even though it is small? \
+                     The first build took several minutes, after that it is much \
+                     faster. Is something set up wrong?",
                 ),
                 Message::assistant(
-                    "Das ist normal. Beim ersten Build übersetzt Cargo auch alle \
-                     Bibliotheken, die dein Projekt benutzt. Eine grafische Oberfläche \
-                     bringt davon sehr viele mit.\n\n\
-                     Danach werden nur noch die geänderten Teile neu gebaut. Ein \
-                     Release-Build dauert länger, läuft dafür aber schneller.",
+                    "That is normal. On the first build Cargo also compiles every \
+                     library your project uses. A graphical interface brings in a lot \
+                     of them.\n\n\
+                     After that only the changed parts are rebuilt. A release build \
+                     takes longer to compile but runs faster.",
                 ),
-                Message::user("Was ist der Unterschied zwischen Debug und Release?"),
+                Message::user("What is the difference between debug and release?"),
                 Message::assistant(
-                    "Ein Debug-Build ist schnell gebaut und gut zur Fehlersuche. Der \
-                     Compiler optimiert dabei kaum.\n\n\
-                     Ein Release-Build wird stark optimiert. Das Bauen dauert länger, \
-                     das Programm läuft aber deutlich schneller. Gerade bei einer \
-                     grafischen Oberfläche merkt man das.\n\n\
+                    "A debug build compiles quickly and is good for finding bugs. The \
+                     compiler barely optimizes it.\n\n\
+                     A release build is heavily optimized. It takes longer to build, \
+                     but the program runs much faster. You notice that especially with \
+                     a graphical interface.\n\n\
                      ```bash\n\
                      cargo run\n\
                      cargo run --release\n\
                      ```",
                 ),
-                Message::user("Kann ich den Debug-Build trotzdem etwas schneller machen?"),
+                Message::user("Can I still make the debug build a bit faster?"),
                 Message::assistant(
-                    "Ja. Du kannst nur die Bibliotheken optimieren lassen. Dein eigener \
-                     Code bleibt dann gut zu untersuchen. Trag das in `Cargo.toml` ein:\n\n\
+                    "Yes. You can optimize only the libraries, so your own code stays \
+                     easy to debug. Put this into `Cargo.toml`:\n\n\
                      ```toml\n\
                      [profile.dev.package.\"*\"]\n\
                      opt-level = 2\n\
                      ```\n\n\
-                     Der erste Build danach dauert länger, weil alle Bibliotheken neu \
-                     gebaut werden.",
+                     The next build takes longer because every library is rebuilt.",
                 ),
-                Message::user("Muss ich danach alles neu bauen?"),
+                Message::user("Do I have to rebuild everything afterwards?"),
                 Message::assistant(
-                    "Cargo erledigt das beim nächsten Start selbst. Du musst nichts \
-                     löschen.\n\n\
-                     Spätere Builds sind wieder kurz, solange sich an den Bibliotheken \
-                     nichts ändert.",
+                    "Cargo does that by itself on the next run. You do not have to \
+                     delete anything.\n\n\
+                     Later builds are short again as long as the libraries stay the \
+                     same.",
                 ),
-                Message::user("Alles klar, ich probiere es aus."),
+                Message::user("Got it, I will try it."),
             ],
         ),
         chat(
-            "Fehler im Parser",
+            "Parser crash",
             vec![
-                Message::user("Mein Parser stürzt bei leerer Eingabe ab. Kannst du helfen?"),
+                Message::user("My parser crashes on empty input. Can you help?"),
                 Message::assistant(
-                    "Die Ursache ist wahrscheinlich dieser Zugriff:\n\n\
+                    "The cause is probably this line:\n\n\
                      ```rust\n\
                      fn first_word(line: &str) -> &str {\n    \
                          line.split_whitespace().next().unwrap()\n\
                      }\n\
                      ```\n\n\
-                     Bei einer leeren Zeile gibt es kein erstes Wort, und `unwrap` bricht \
-                     ab. So bleibt die Funktion stabil:\n\n\
+                     An empty line has no first word, so `unwrap` panics. This keeps \
+                     the function safe:\n\n\
                      ```rust\n\
                      fn first_word(line: &str) -> Option<&str> {\n    \
                          line.split_whitespace().next()\n\
                      }\n\
                      ```",
                 ),
-                Message::user("Super. Schreibst du mir auch einen Test dafür?"),
+                Message::user("Great. Can you write a test for it too?"),
                 Message::assistant(
-                    "Gern:\n\n\
+                    "Here you go:\n\n\
                      ```rust\n\
                      #[test]\n\
                      fn empty_line_has_no_first_word() {\n    \
                          assert_eq!(first_word(\"   \"), None);\n\
                      }\n\
                      ```\n\n\
-                     Der Test prüft eine Zeile, die nur aus Leerzeichen besteht.",
+                     The test checks a line made of spaces only.",
                 ),
                 Message::user(
-                    "Jetzt soll der Parser auch Befehle mit Argumenten verstehen, \
-                     zum Beispiel `open datei.txt`.",
+                    "Now the parser should also understand commands with arguments, \
+                     for example `open file.txt`.",
                 ),
                 Message::assistant(
-                    "Dann lohnt sich ein eigener Typ für Befehle. So kann der Compiler \
-                     prüfen, dass du keinen Fall vergisst:\n\n\
+                    "Then a type for commands pays off. The compiler can check that \
+                     you do not forget a case:\n\n\
                      ```rust\n\
                      #[derive(Debug, PartialEq)]\n\
                      enum Command<'a> {\n    \
@@ -121,13 +120,12 @@ pub fn chats() -> Chats {
                          })\n\
                      }\n\
                      ```\n\n\
-                     `None` bedeutet hier: Die Zeile ist leer, oder bei `open` fehlt \
-                     der Dateiname.",
+                     Here `None` means the line is empty, or `open` has no file name.",
                 ),
-                Message::user("Kann man die beiden Fälle unterscheiden?"),
+                Message::user("Can the two cases be told apart?"),
                 Message::assistant(
-                    "Ja. Gib statt `Option` ein `Result` zurück und beschreibe die \
-                     Fehler mit einem zweiten Typ:\n\n\
+                    "Yes. Return a `Result` instead of an `Option` and describe the \
+                     errors with a second type:\n\n\
                      ```rust\n\
                      #[derive(Debug, PartialEq)]\n\
                      enum ParseError {\n    \
@@ -138,12 +136,11 @@ pub fn chats() -> Chats {
                      let name = words.next().ok_or(ParseError::Empty)?;\n\
                      let file = words.next().ok_or(ParseError::MissingFileName)?;\n\
                      ```\n\n\
-                     So kannst du für jeden Fehler eine eigene, verständliche Meldung \
-                     anzeigen.",
+                     Now every error can show its own clear message.",
                 ),
-                Message::user("Wie teste ich alle Fälle, ohne viel zu wiederholen?"),
+                Message::user("How do I test all cases without repeating myself?"),
                 Message::assistant(
-                    "Mit einer kleinen Tabelle aus Eingaben und erwarteten Ergebnissen:\n\n\
+                    "With a small table of inputs and expected results:\n\n\
                      ```rust\n\
                      #[test]\n\
                      fn parses_commands() {\n    \
@@ -158,13 +155,12 @@ pub fn chats() -> Chats {
                          }\n\
                      }\n\
                      ```\n\n\
-                     Für einen neuen Fall brauchst du dann nur eine weitere Zeile.",
+                     A new case is then just one more line.",
                 ),
-                Message::user("Und was ist mit Dateinamen, die Leerzeichen enthalten?"),
+                Message::user("And what about file names that contain spaces?"),
                 Message::assistant(
-                    "Dafür reicht das Trennen an Leerzeichen nicht mehr. Die einfachste \
-                     Lösung ist, nach dem Befehlsnamen den ganzen Rest als Dateinamen zu \
-                     nehmen:\n\n\
+                    "Splitting at spaces is not enough then. The simplest fix is to \
+                     take everything after the command name as the file name:\n\n\
                      ```rust\n\
                      let (name, rest) = line\n    \
                          .trim()\n    \
@@ -172,16 +168,15 @@ pub fn chats() -> Chats {
                          .unwrap_or((line.trim(), \"\"));\n\
                      let file = rest.trim();\n\
                      ```\n\n\
-                     Willst du später mehrere Argumente erlauben, brauchst du \
-                     Anführungszeichen. Dann ist eine fertige Bibliothek meist die \
-                     bessere Wahl.",
+                     If you want several arguments later, you need quoting. A ready-made \
+                     library is usually the better choice then.",
                 ),
-                Message::user("Danke!"),
-                Message::user("Bau das bitte direkt in meine Dateien ein."),
-                Message::activity(Activity::Thinking, "Denkt nach …"),
-                Message::activity(Activity::Subagent, "Subagent prüft die Tests …"),
-                Message::activity(Activity::Editing, "Bearbeitet src/parser.rs …"),
-                Message::activity(Activity::Searching, "Durchsucht das Web …"),
+                Message::user("Thanks!"),
+                Message::user("Please add that straight to my files."),
+                Message::activity(Activity::Thinking, "Thinking …"),
+                Message::activity(Activity::Subagent, "Subagent is checking the tests …"),
+                Message::activity(Activity::Editing, "Editing src/parser.rs …"),
+                Message::activity(Activity::Searching, "Searching the web …"),
             ],
         ),
     ])
