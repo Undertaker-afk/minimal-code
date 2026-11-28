@@ -290,6 +290,20 @@ impl Agent {
         self.drive(events).await
     }
 
+    /// Appends `blocks` as a user message (text plus attachments) and runs until the model stops, the user
+    /// interrupts or a budget trips. Same lifecycle as [`run`](Self::run), without flattening content to text.
+    pub async fn run_blocks(&mut self, blocks: Vec<ContentBlock>, events: &EventSink) -> RunSummary {
+        self.transcript.set_turn(self.state.turns + 1);
+        self.transcript.push(Entry::UserBlocks(blocks));
+        self.drive(events).await
+    }
+
+    /// Whether the current model accepts image content. Checked before an attachment is submitted so an
+    /// unsupported image is refused instead of being dropped by a provider encoder.
+    pub fn supports_vision(&self) -> bool {
+        self.provider.caps(&self.cfg.model).vision
+    }
+
     // ---- loop -----------------------------------------------------------------------------------------------
 
     async fn drive(&mut self, tx: &EventSink) -> RunSummary {

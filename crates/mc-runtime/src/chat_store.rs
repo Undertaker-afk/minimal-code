@@ -940,6 +940,7 @@ fn decode_transcript_row(row: TranscriptRow) -> Result<TranscriptRecord, ChatSto
 fn entry_kind_str(entry: &Entry) -> &'static str {
     match entry {
         Entry::User(_) => "user",
+        Entry::UserBlocks(_) => "user_blocks",
         Entry::Assistant(_) => "assistant",
         Entry::ToolResults { .. } => "tool_results",
         Entry::System(_) => "system",

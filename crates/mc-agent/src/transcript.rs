@@ -49,6 +49,9 @@ pub struct CallResult {
 #[serde(rename_all = "snake_case")]
 pub enum Entry {
     User(String),
+    /// A user turn with richer content (for example an attached image alongside its prompt text). Lowered to a
+    /// single `Message::User` with the blocks in order.
+    UserBlocks(Vec<ContentBlock>),
     Assistant(Vec<AssistantBlock>),
     /// Results of every call of the preceding assistant message (one message), plus steer notes delivered with
     /// them.
@@ -154,7 +157,7 @@ impl Transcript {
                     }
                     pending.clear();
                 }
-                Entry::User(_) | Entry::System(_) => {
+                Entry::User(_) | Entry::UserBlocks(_) | Entry::System(_) => {
                     if !pending.is_empty() {
                         return Err(format!("entry {i}: calls {pending:?} have no results"));
                     }
@@ -176,6 +179,9 @@ impl Transcript {
             match entry {
                 Entry::User(text) => out.push(Message::User {
                     content: vec![ContentBlock::Text(text.clone())],
+                }),
+                Entry::UserBlocks(blocks) => out.push(Message::User {
+                    content: blocks.clone(),
                 }),
                 Entry::System(text) => out.push(Message::System { content: text.clone() }),
                 Entry::Assistant(blocks) => {
@@ -270,6 +276,32 @@ mod tests {
             notes: vec!["steer".into()],
         });
         t
+    }
+
+    #[test]
+    fn user_blocks_lower_in_order_and_keep_the_transcript_valid() {
+        let mut t = Transcript::new();
+        t.push(Entry::UserBlocks(vec![
+            ContentBlock::Text("describe".into()),
+            ContentBlock::Image {
+                media_type: "image/png".into(),
+                data: "YWJj".into(),
+            },
+        ]));
+        assert!(t.check_valid().is_ok());
+        let msgs = t.lower(WireFormat::Responses);
+        assert_eq!(
+            msgs,
+            vec![Message::User {
+                content: vec![
+                    ContentBlock::Text("describe".into()),
+                    ContentBlock::Image {
+                        media_type: "image/png".into(),
+                        data: "YWJj".into(),
+                    },
+                ],
+            }]
+        );
     }
 
     #[test]

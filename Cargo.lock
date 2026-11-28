@@ -4411,6 +4411,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mc-attach"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "mc-fs",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "mc-changes"
 version = "0.0.1"
 dependencies = [
@@ -4539,6 +4549,7 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "mc-agent",
+ "mc-attach",
  "mc-changes",
  "mc-core",
  "mc-db",

@@ -1,0 +1,18 @@
+[package]
+name = "mc-attach"
+description = "Typed, bounded text/file/image inputs for one user turn"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64 = "0.22.1"
+mc-fs = { path = "../mc-fs" }
+thiserror = "2.0.11"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true
