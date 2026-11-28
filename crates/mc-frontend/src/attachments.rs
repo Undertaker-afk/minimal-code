@@ -1,7 +1,7 @@
 //! Files attached to the message being written. Only their paths are kept;
 //! nothing is read or sent until a backend is connected.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use gpui_kit::component::{
     Icon, IconName, Sizable,
@@ -27,15 +27,6 @@ pub fn file_name(path: &Path) -> String {
         .into_owned()
 }
 
-/// Adds the picked files, each of them once.
-fn add(list: &mut Vec<PathBuf>, picked: Vec<PathBuf>) {
-    for path in picked {
-        if !list.contains(&path) {
-            list.push(path);
-        }
-    }
-}
-
 /// A box with a file's name, as shown in the input field and in messages.
 pub fn chip(name: String) -> Div {
     div()
@@ -56,6 +47,7 @@ pub fn chip(name: String) -> Div {
 impl App {
     /// Opens the system's file dialog.
     pub(crate) fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.chats.active_index();
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -74,27 +66,55 @@ impl App {
             };
             // Fails only when the window is gone.
             let _ = this.update_in(cx, |this, window, cx| {
-                add(&mut this.attachments, files);
+                this.chats.draft_mut(target).add_files(files);
                 this.focus_prompt(window, cx);
             });
         })
         .detach();
     }
 
+    /// The start page's folder choice is reused for subsequent new chats.
+    pub(crate) fn pick_project_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose project folder".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let folder = match picked.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Err(error)) => {
+                    eprintln!("folder dialog failed: {error}");
+                    return;
+                }
+                _ => None,
+            };
+            if let Some(folder) = folder {
+                let _ = this.update_in(cx, |this, _, cx| {
+                    this.chats.new_project_folder = Some(folder);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     /// The attached files above the input, each with a button to remove it.
     pub(crate) fn attachment_chips(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.attachments.is_empty() {
+        if self.chats.draft().attachments.is_empty() {
             return None;
         }
-        let chips = self.attachments.iter().enumerate().map(|(index, path)| {
+        let chips = self.chats.draft().attachments.iter().enumerate().map(|(index, path)| {
             chip(file_name(path)).pr(px(space::S1)).child(
                 Button::new(("remove-file", index))
                     .ghost()
                     .icon(IconName::Close)
                     .tooltip("Remove file")
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if index < this.attachments.len() {
-                            this.attachments.remove(index);
+                        if index < this.chats.draft().attachments.len() {
+                            let target = this.chats.active_index();
+                            this.chats.draft_mut(target).attachments.remove(index);
                             cx.notify();
                         }
                     })),
@@ -106,14 +126,17 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{add, file_name};
+    use super::file_name;
     use std::path::PathBuf;
 
     #[test]
     fn a_file_is_attached_only_once() {
-        let mut list = vec![PathBuf::from("a/one.rs")];
-        add(&mut list, vec!["a/one.rs".into(), "b/one.rs".into(), "b/one.rs".into()]);
-        assert_eq!(list, [PathBuf::from("a/one.rs"), PathBuf::from("b/one.rs")]);
+        let mut draft = crate::chat::Draft::default();
+        draft.add_files(vec!["a/one.rs".into(), "b/one.rs".into(), "b/one.rs".into()]);
+        assert_eq!(
+            draft.attachments,
+            [PathBuf::from("a/one.rs"), PathBuf::from("b/one.rs")]
+        );
     }
 
     #[test]

@@ -13,7 +13,6 @@ mod sidebar_size;
 mod theme;
 
 use std::cell::Cell;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -42,8 +41,6 @@ struct App {
     chats: Chats,
     prompt: Entity<TextareaState>,
     focus: FocusHandle,
-    /// Files that go with the message being written.
-    attachments: Vec<PathBuf>,
     messages_scroll: ScrollHandle,
     /// How far the messages could be scrolled in the last frame.
     messages_max_offset: Rc<Cell<Pixels>>,
@@ -79,7 +76,6 @@ impl App {
             chats,
             prompt,
             focus: cx.focus_handle(),
-            attachments: Vec::new(),
             messages_scroll,
             messages_max_offset: Rc::default(),
             dot_field: cx.new(|cx| dot_matrix::DotField::new(window, cx)),
@@ -111,27 +107,42 @@ impl App {
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.prompt.read(cx).value();
         let files = self
+            .chats
+            .draft()
             .attachments
             .iter()
             .map(|path| attachments::file_name(path))
             .collect();
         if self.chats.send(&text, files) {
-            self.attachments.clear();
             self.prompt.update(cx, |state, cx| state.set_value("", window, cx));
             self.messages_scroll.scroll_to_bottom();
             self.focus_prompt(window, cx);
         }
     }
 
-    /// Opens the start page. A draft in the input field is kept, as when
-    /// switching between chats, so no typed text is lost.
+    fn save_draft(&mut self, cx: &Context<Self>) {
+        let text = self.prompt.read(cx).value().to_string();
+        let target = self.chats.active_index();
+        self.chats.draft_mut(target).text = text;
+    }
+
+    fn restore_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.chats.draft().text.clone();
+        self.prompt.update(cx, |state, cx| state.set_value(text, window, cx));
+    }
+
+    /// Opens the start page with its own draft.
     fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_draft(cx);
         self.chats.start_new();
+        self.restore_draft(window, cx);
         self.focus_prompt(window, cx);
     }
 
     fn open_chat(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_draft(cx);
         self.chats.select(index);
+        self.restore_draft(window, cx);
         self.messages_scroll.scroll_to_bottom();
         self.focus_prompt(window, cx);
     }
@@ -234,6 +245,7 @@ impl App {
             (IconName::PanelLeftOpen, "Show sidebar (Ctrl+B)")
         };
         let title = self.chats.active().map(|chat| chat.title.clone());
+        let folder = self.chats.active().and_then(|chat| chat.project_folder.as_ref());
         TitleBar::new().child(
             div()
                 .flex()
@@ -250,7 +262,15 @@ impl App {
                         .occlude()
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                 )
-                .children(title.map(|title| div().text_size(px(text::SM)).text_color(color::TEXT_MUTED).child(title))),
+                .children(title.map(|title| div().text_size(px(text::SM)).text_color(color::TEXT_MUTED).child(title)))
+                .children(folder.map(|path| {
+                    Button::new("chat-project-folder")
+                        .ghost()
+                        .icon(IconName::Folder)
+                        .label(attachments::file_name(path))
+                        .tooltip(path.to_string_lossy().into_owned())
+                        .occlude()
+                })),
         )
     }
 }

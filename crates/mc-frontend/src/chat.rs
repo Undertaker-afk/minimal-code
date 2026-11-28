@@ -1,6 +1,23 @@
 //! The chats of this session. They live in memory only.
 
 use crate::activity::Activity;
+use std::path::PathBuf;
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Draft {
+    pub text: String,
+    pub attachments: Vec<PathBuf>,
+}
+
+impl Draft {
+    pub fn add_files(&mut self, picked: Vec<PathBuf>) {
+        for path in picked {
+            if !self.attachments.contains(&path) {
+                self.attachments.push(path);
+            }
+        }
+    }
+}
 
 /// Longest title in the sidebar, in characters.
 const TITLE_LENGTH: usize = 24;
@@ -49,6 +66,8 @@ impl Message {
 }
 
 pub struct Chat {
+    pub draft: Draft,
+    pub project_folder: Option<PathBuf>,
     pub title: String,
     /// Oldest first.
     pub messages: Vec<Message>,
@@ -59,6 +78,8 @@ impl Chat {
     pub fn titled(title: &str, messages: Vec<Message>) -> Self {
         Self {
             title: title_from(title),
+            draft: Draft::default(),
+            project_folder: None,
             messages,
         }
     }
@@ -67,6 +88,9 @@ impl Chat {
 #[derive(Default)]
 pub struct Chats {
     list: Vec<Chat>,
+    start_draft: Draft,
+    /// The last folder chosen on the start page, reused for subsequent chats.
+    pub new_project_folder: Option<PathBuf>,
     /// `None` is the start page for a new chat.
     active: Option<usize>,
 }
@@ -75,7 +99,11 @@ impl Chats {
     /// Starts with these chats and opens the last one.
     pub fn with(list: Vec<Chat>) -> Self {
         let active = list.len().checked_sub(1);
-        Self { list, active }
+        Self {
+            list,
+            active,
+            ..Self::default()
+        }
     }
 
     /// All chats, oldest first.
@@ -89,6 +117,21 @@ impl Chats {
 
     pub fn active(&self) -> Option<&Chat> {
         self.active.and_then(|index| self.list.get(index))
+    }
+
+    pub fn draft(&self) -> &Draft {
+        match self.active {
+            Some(index) => &self.list[index].draft,
+            None => &self.start_draft,
+        }
+    }
+
+    /// Indices remain stable because chats are never removed.
+    pub fn draft_mut(&mut self, target: Option<usize>) -> &mut Draft {
+        match target {
+            Some(index) => &mut self.list[index].draft,
+            None => &mut self.start_draft,
+        }
     }
 
     pub fn start_new(&mut self) {
@@ -108,10 +151,13 @@ impl Chats {
         if text.is_empty() && files.is_empty() {
             return false;
         }
+        *self.draft_mut(self.active) = Draft::default();
         let index = *self.active.get_or_insert_with(|| {
             // A message of files only is named after the first one.
             let title = if text.is_empty() { &files[0] } else { text };
-            self.list.push(Chat::titled(title, Vec::new()));
+            let mut chat = Chat::titled(title, Vec::new());
+            chat.project_folder = self.new_project_folder.clone();
+            self.list.push(chat);
             self.list.len() - 1
         });
         let mut message = Message::user(text);
@@ -178,6 +224,63 @@ mod tests {
         assert_eq!(chats.active_index(), Some(0));
         assert_eq!(texts(&chats.list()[0]), ["a", "c"]);
         assert_eq!(texts(&chats.list()[1]), ["b"]);
+    }
+
+    #[test]
+    fn drafts_survive_switches_and_late_files_go_to_their_owner() {
+        use std::path::PathBuf;
+
+        let mut chats = Chats::default();
+        chats.send("first", Vec::new());
+        chats.draft_mut(Some(0)).text = "reply draft".into();
+        let dialog_owner = chats.active_index();
+        chats.start_new();
+        chats.draft_mut(None).text = "new chat draft".into();
+        chats.draft_mut(None).add_files(vec!["new.rs".into()]);
+        chats.draft_mut(dialog_owner).add_files(vec!["late.rs".into()]);
+        assert_eq!(chats.draft().text, "new chat draft");
+        assert_eq!(chats.draft().attachments, [PathBuf::from("new.rs")]);
+        chats.select(0);
+        assert_eq!(chats.draft().text, "reply draft");
+        assert_eq!(chats.draft().attachments, [PathBuf::from("late.rs")]);
+        assert!(!chats.send(" ", Vec::new()));
+        assert_eq!(chats.draft().text, "reply draft");
+        chats.send("reply", vec!["late.rs".into()]);
+        assert_eq!(chats.draft(), &super::Draft::default());
+        chats.start_new();
+        assert_eq!(chats.draft().text, "new chat draft");
+        chats.send("new chat draft", vec!["new.rs".into()]);
+        chats.start_new();
+        assert_eq!(chats.draft(), &super::Draft::default());
+        // A start-page file dialog still belongs to the start page after sending.
+        chats.select(0);
+        chats.draft_mut(None).add_files(vec!["start-late.rs".into()]);
+        assert!(chats.draft().attachments.is_empty());
+        chats.start_new();
+        assert_eq!(chats.draft().attachments, [PathBuf::from("start-late.rs")]);
+    }
+
+    #[test]
+    fn project_folder_is_optional_inherited_and_fixed_per_chat() {
+        use std::path::PathBuf;
+
+        let mut chats = Chats::default();
+        chats.send("no folder", Vec::new());
+        assert!(chats.active().unwrap().project_folder.is_none());
+        chats.start_new();
+        let folder = PathBuf::from(r"D:\Projects\parser");
+        chats.new_project_folder = Some(folder.clone());
+        chats.send("with folder", Vec::new());
+        assert_eq!(chats.active().unwrap().project_folder, Some(folder.clone()));
+        chats.start_new();
+        assert_eq!(chats.new_project_folder, Some(folder.clone()));
+        chats.send("next", Vec::new());
+        assert_eq!(chats.active().unwrap().project_folder, Some(folder.clone()));
+        chats.new_project_folder = Some(r"D:\Projects\other".into());
+        chats.select(1);
+        assert_eq!(chats.active().unwrap().project_folder, Some(folder));
+        chats.select(0);
+        assert!(chats.active().unwrap().project_folder.is_none());
     }
 
     #[test]

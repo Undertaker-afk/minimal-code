@@ -54,6 +54,28 @@ impl App {
             )
             .child(headline)
             .child(self.composer(window, cx))
+            .child({
+                let folder = self.chats.new_project_folder.as_ref();
+                Button::new("choose-project-folder")
+                    .outline()
+                    .icon(IconName::Folder)
+                    .rounded(px(radius::FULL))
+                    .px(px(space::S4))
+                    // Solid, so the moving dots do not cross the label.
+                    .bg(color::RAISED)
+                    .h(px(control::ROW))
+                    .label(
+                        folder
+                            .map(|path| attachments::file_name(path))
+                            .unwrap_or_else(|| "Choose project folder".into()),
+                    )
+                    .tooltip(
+                        folder
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "Choose project folder".into()),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_project_folder(window, cx)))
+            })
     }
 
     pub(crate) fn chat_page(&self, chat: &Chat, window: &mut Window, cx: &mut Context<Self>) -> Div {

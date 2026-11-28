@@ -183,5 +183,7 @@ pub fn chats() -> Chats {
 }
 
 fn chat(title: &str, messages: Vec<Message>) -> Chat {
-    Chat::titled(title, messages)
+    let mut chat = Chat::titled(title, messages);
+    chat.project_folder = Some(r"D:\Projects\parser".into());
+    chat
 }
