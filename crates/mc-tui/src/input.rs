@@ -17,13 +17,13 @@ pub(crate) fn handle_key(key: crossterm::event::KeyEvent, state: &mut TuiState, 
             state.scroll = 0;
         }
         (_, KeyCode::Enter) => {
-            if let Some(text) = state.take_input() {
-                if state.phase == Phase::Running {
-                    if handle.steer(text.clone()) {
-                        state.push_line(&format!("[steer queued] {text}"));
-                    } else {
-                        state.push_line("[cannot steer: agent not running]");
-                    }
+            if let Some(text) = state.take_input()
+                && state.phase == Phase::Running
+            {
+                if handle.steer(text.clone()) {
+                    state.push_line(&format!("[steer queued] {text}"));
+                } else {
+                    state.push_line("[cannot steer: agent not running]");
                 }
             }
         }
