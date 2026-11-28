@@ -7,6 +7,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
     input::{Input, InputContentType, InputEvent, InputState},
     scroll::Scrollbar,
+    scroll::ScrollbarMode,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -21,6 +22,8 @@ const THEME: &str = "Theme";
 const BASE_URL: &str = "Provider base URL";
 const API_KEY: &str = "API key";
 const MODEL: &str = "Model name";
+const THEME_SECTION: &str = "Color theme";
+const PROVIDER_SECTION: &str = "Provider connection";
 
 // No Debug: the key must not end up in a log.
 #[derive(Default, PartialEq)]
@@ -76,14 +79,21 @@ impl Category {
     fn matches(self, query: &str) -> bool {
         let titles: &[_] = match self {
             // The options are searchable too.
-            Self::Appearance => &[THEME, "Dark", "Light"],
-            Self::Providers => &[BASE_URL, API_KEY, MODEL],
+            Self::Appearance => &[THEME_SECTION, THEME, "Dark", "Light"],
+            Self::Providers => &[PROVIDER_SECTION, BASE_URL, API_KEY, MODEL],
         };
         titles.iter().any(|title| self.shows(query, title))
     }
 
+    /// A match on the category or its heading shows all of its rows.
     fn shows(self, query: &str, title: &str) -> bool {
-        self.label().to_ascii_lowercase().contains(query) || title.to_ascii_lowercase().contains(query)
+        let heading = match self {
+            Self::Appearance => THEME_SECTION,
+            Self::Providers => PROVIDER_SECTION,
+        };
+        [self.label(), heading, title]
+            .iter()
+            .any(|text| text.to_ascii_lowercase().contains(query))
     }
 }
 
@@ -98,12 +108,17 @@ fn valid_base_url(value: &str) -> bool {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     // Neither user info nor a port is a host.
     let host_and_port = authority.rsplit('@').next().unwrap_or_default();
-    let host = match host_and_port.strip_prefix('[') {
-        Some(ipv6) => ipv6.split_once(']').map_or("", |(address, _)| address),
-        None => host_and_port.split(':').next().unwrap_or_default(),
+    let (host, after_host) = match host_and_port.strip_prefix('[') {
+        Some(ipv6) => ipv6.split_once(']').unwrap_or_default(),
+        None => host_and_port.split_at(host_and_port.find(':').unwrap_or(host_and_port.len())),
     };
+    let port_ok = after_host.is_empty()
+        || after_host
+            .strip_prefix(':')
+            .is_some_and(|port| port.parse::<u16>().is_ok());
     (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
         && !host.is_empty()
+        && port_ok
         && !value.chars().any(char::is_whitespace)
 }
 
@@ -147,6 +162,8 @@ impl SettingsView {
         }
         self.close_blocked = false;
         self.error = None;
+        self.revealed = false;
+        self.api_key.update(cx, |state, cx| state.set_masked(true, window, cx));
         cx.notify();
     }
 
@@ -202,7 +219,20 @@ impl SettingsView {
                 .py(px(space::S2))
                 .border_t_1()
                 .border_color(colors.border)
-                .child(div().flex_1().min_w_0().text_size(px(text::SM)).child(message))
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(space::S2))
+                        .text_size(px(text::SM))
+                        .when(self.error.is_some() || self.close_blocked, |this| {
+                            this.font_weight(FontWeight::BOLD)
+                                .child(Icon::new(IconName::CircleAlert).size(px(control::ICON)))
+                        })
+                        .child(div().min_w_0().child(message)),
+                )
                 .child(
                     Button::new("discard-provider-settings")
                         .outline()
@@ -276,9 +306,11 @@ impl SettingsView {
                                     .flex()
                                     .flex_col()
                                     .items_start()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(category.label())
-                                    .children(unsaved.then(|| caption("Unsaved changes", colors))),
+                                    .text_size(px(text::BASE))
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(category.label()))
+                                    .children(
+                                        unsaved.then(|| caption("Unsaved changes", colors).text_size(px(text::XS))),
+                                    ),
                             ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -326,7 +358,7 @@ impl SettingsView {
                     }))
             }),
         );
-        section("Color theme", colors).child(card(colors).child(setting_row(
+        section(THEME_SECTION, colors).child(card(colors).child(setting_row(
             THEME,
             "Choose how the app looks for this run.",
             buttons,
@@ -392,7 +424,7 @@ impl SettingsView {
                 .when(index > 0, |this| this.border_t_1().border_color(colors.border))
         }));
 
-        section("Provider connection", colors)
+        section(PROVIDER_SECTION, colors)
             .child(
                 div()
                     .px(px(space::S4))
@@ -485,6 +517,9 @@ impl Render for SettingsView {
             .copied()
             .find(|&category| category == self.category)
             .or_else(|| categories.first().copied());
+        if let Some(category) = active {
+            self.category = category;
+        }
         let dirty = self.is_dirty(cx);
         let narrow = dialog_size(window).width - px(SETTINGS_NAV_WIDTH) < px(SETTINGS_STACK_BELOW);
         let content = match active {
@@ -562,7 +597,8 @@ impl Render for SettingsView {
                                     .right_0()
                                     .h_full()
                                     .w(px(space::S3))
-                                    .child(Scrollbar::vertical(&self.scroll)),
+                                    // Always there when content is cut off.
+                                    .child(Scrollbar::vertical(&self.scroll).mode(ScrollbarMode::Always)),
                             ),
                     )
                     .children(self.draft_bar(dirty, cx)),
@@ -654,6 +690,13 @@ mod tests {
     use super::{API_KEY, Category, MODEL, Settings};
 
     #[test]
+    fn headings_are_searchable_and_show_their_rows() {
+        assert!(Category::Appearance.matches("color theme"));
+        assert!(Category::Providers.matches("connection"));
+        assert!(Category::Providers.shows("connection", MODEL));
+    }
+
+    #[test]
     fn save_trims_every_field_and_rejects_a_bad_url() {
         let saved = Settings::cleaned(" https://provider.example/v1 ", " key \n", " model ").ok();
         let expected = Settings {
@@ -714,6 +757,9 @@ mod tests {
             "http://:80",
             "https://@",
             "http://[]:80",
+            "http://host:abc",
+            "http://host:70000",
+            "http://[::1]junk",
         ] {
             assert!(!super::valid_base_url(value));
         }

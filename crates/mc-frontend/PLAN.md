@@ -82,8 +82,8 @@ Der Einstellungsdialog sucht nach Kategorien und Einstellungsnamen. Unter
 „Appearance“ wechselt das Design sofort zwischen Dark und Light. Unter
 „Providers“ übernimmt erst „Save“ die geprüfte URL, den optionalen
 API-Schlüssel und den Modellnamen. Der Entwurf bleibt beim Kategorienwechsel
-erhalten. Esc und das X schließen den Dialog und verwerfen ungespeicherte
-Provider-Änderungen. Es gibt keine Speicherung auf der Festplatte und keine
+erhalten. Solange ein Entwurf ungespeichert ist, schließen Esc und das X den
+Dialog nicht: Die Leiste am unteren Rand bietet „Save“ und „Discard“ an. Es gibt keine Speicherung auf der Festplatte und keine
 Backend-Verbindung.
 
 ## Designregeln

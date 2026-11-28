@@ -65,7 +65,7 @@ const LIGHT: Palette = Palette {
     text_muted: gray(0.34, 1.),
     border: gray(0., 0.12),
     border_strong: gray(0., 0.43),
-    shadow: gray(0., 0.24),
+    shadow: gray(0., 0.12),
     selection: gray(0., 0.16),
     overlay: gray(0., 0.42),
     diff_added: hsla(0.40, 0.70, 0.23, 1.),
@@ -124,6 +124,8 @@ pub mod text {
     pub const XS: f32 = 12.;
     pub const SM: f32 = 13.;
     pub const BASE: f32 = 14.;
+    /// What you type into the message field.
+    pub const INPUT: f32 = 16.;
     pub const SECTION: f32 = 18.;
     /// The start page headline grows with the page, within these sizes.
     pub const HEADLINE: (f32, f32) = (36., 68.);
@@ -291,6 +293,17 @@ mod tests {
         let foreground = luminance(foreground, background);
         let background = luminance(background, background);
         (foreground.max(background) + 0.05) / (foreground.min(background) + 0.05)
+    }
+
+    #[test]
+    fn field_edges_can_be_found_in_both_palettes() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let p = Palette::for_mode(mode);
+            for under in [p.background, p.raised] {
+                let ratio = contrast(p.border_strong, under);
+                assert!(ratio >= 2.5, "{mode:?}: edge on {under:?} has contrast {ratio:.2}:1");
+            }
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
-use crate::theme::{FROST_OPACITY, control, float_shadow, palette, radius, space};
+use crate::theme::{FROST_OPACITY, control, float_shadow, palette, radius, space, text};
 use crate::{App, attachments, dot_matrix};
 
 /// The widest the input field and the messages get.
@@ -64,7 +64,7 @@ impl App {
         let input = div()
             .min_w_0()
             .px(px(space::S1))
-            .child(Textarea::new(&self.prompt).appearance(false));
+            .child(Textarea::new(&self.prompt).appearance(false).text_size(px(text::INPUT)));
         // Recording needs audio capture and the backend; neither exists yet.
         let voice = Button::new("voice")
             .outline()
