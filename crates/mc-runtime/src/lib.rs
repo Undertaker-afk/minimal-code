@@ -23,6 +23,7 @@ pub mod provider;
 pub mod session;
 pub mod settings;
 pub mod snapshot;
+pub mod title;
 pub mod tools;
 
 pub use approval::{ApprovalDecision, ApprovalError, ApprovalId, ApprovalOutcome, ApprovalRequest};
@@ -39,8 +40,8 @@ mod capture;
 
 pub use chat_store::{
     ArchiveFilter, CHAT_DEFAULT_PAGE, CHAT_PAGE_MAX, CHATS_MODULE, CHATS_SCHEMA_OWNER, ChatCursor, ChatListQuery,
-    ChatPage, ChatRecord, ChatStoreError, NewChat, ReopenedChat, SqliteChatStore, TranscriptPage, TranscriptRow,
-    TranscriptRowPage, WorkspaceFilter, open_minimal_db,
+    ChatPage, ChatRecord, ChatSearchHit, ChatSearchQuery, ChatStoreError, NewChat, ReopenedChat, SqliteChatStore,
+    TranscriptPage, TranscriptRow, TranscriptRowPage, WorkspaceFilter, open_minimal_db,
 };
 pub use history_store::SqliteHistoryStore;
 
@@ -63,4 +64,5 @@ pub use snapshot::{
     MemorySnapshotStore, QueueId, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION, SessionId,
     SessionSnapshot, SessionSnapshotStore, SnapshotError, TranscriptRecord, new_session_id,
 };
+pub use title::{ModelTitleGenerator, TITLE_MAX_CHARS, TitleGenerator, title_from_prompt};
 pub use tools::{ApprovedCommands, Workspace, WorkspaceTool, workspace_registry, workspace_registry_with};

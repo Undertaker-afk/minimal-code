@@ -14,6 +14,7 @@ use mc_tools::RunApproval;
 use crate::{
     capture,
     provider::{ProviderFactory, default_provider_factory},
+    title::{ModelTitleGenerator, TitleGenerator},
     tools::Workspace,
 };
 
@@ -43,6 +44,8 @@ pub struct HostConfig {
     /// [`SessionEvent::ApprovalRequested`](crate::SessionEvent::ApprovalRequested), before any command that is not
     /// in `run_commands` (PLAN.md §22.1.2). Off by default: the CLI keeps its allowlist-only behaviour.
     pub approve_commands: bool,
+    /// Model id for the optional `title` role (PLAN.md §21.9). `None` keeps titles local; no network call.
+    pub title_model: Option<String>,
     /// How providers are created. Defaults to [`default_provider_factory`].
     pub providers: ProviderFactory,
 }
@@ -57,6 +60,7 @@ impl HostConfig {
             max_usd: None,
             run_commands: Vec::new(),
             approve_commands: false,
+            title_model: None,
             providers: default_provider_factory(),
         }
     }
@@ -93,6 +97,8 @@ pub struct AgentHost {
     max_usd: Option<f64>,
     run_commands: Vec<String>,
     providers: ProviderFactory,
+    /// Built once here (off the UI thread in the session constructors). `None` means local fallback titles.
+    title_generator: Option<Arc<dyn TitleGenerator>>,
     changes: Arc<Mutex<ChangeLog>>,
 }
 
@@ -107,6 +113,16 @@ impl AgentHost {
                 .iter()
                 .find_map(|p| std::fs::read_to_string(config.root.join(p)).ok())
         };
+        // An unavailable title model is not fatal: fall back to the prompt without a network call.
+        let title_generator = config.title_model.as_deref().and_then(|model| {
+            let spec = config.registry.models.get(model)?;
+            match (config.providers)(spec) {
+                Ok(provider) => {
+                    Some(Arc::new(ModelTitleGenerator::new(model.to_owned(), provider)) as Arc<dyn TitleGenerator>)
+                }
+                Err(_) => None,
+            }
+        });
         Ok(Self {
             root: config.root,
             registry: config.registry,
@@ -115,6 +131,7 @@ impl AgentHost {
             max_usd: config.max_usd,
             run_commands: config.run_commands,
             providers: config.providers,
+            title_generator,
             changes: Arc::new(Mutex::new(ChangeLog::new())),
         })
     }
@@ -158,6 +175,11 @@ impl AgentHost {
     /// Every configured model id, sorted.
     pub fn model_ids(&self) -> Vec<String> {
         self.registry.models.keys().cloned().collect()
+    }
+
+    /// Optional generator for the `title` role; `None` means local fallback titles.
+    pub fn title_generator(&self) -> Option<Arc<dyn TitleGenerator>> {
+        self.title_generator.clone()
     }
 
     /// Builds the provider (may read files and the environment) and the tools, then the [`Agent`].

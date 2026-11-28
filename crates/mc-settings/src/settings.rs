@@ -20,6 +20,8 @@ pub struct Settings {
     pub general: GeneralSettings,
     /// Default sampling/limit values for models.
     pub models: ModelDefaults,
+    /// Optional model ids for background roles (PLAN.md §21.9).
+    pub roles: RoleSettings,
     /// Provider definitions. Keys are treated as trusted provider ids.
     pub providers: BTreeMap<String, ProviderDefinition>,
     /// Theme selection.
@@ -41,6 +43,7 @@ impl Settings {
             )));
         }
         self.models.validate()?;
+        self.roles.validate()?;
         for (id, provider) in &self.providers {
             if id.trim().is_empty() || id == "." || id == ".." || id.contains('/') || id.contains('\\') {
                 return Err(SettingsError::Validation(format!("invalid provider id `{id}`")));
@@ -127,6 +130,34 @@ impl ModelDefaults {
     }
 }
 
+/// Model ids for optional background roles (PLAN.md §21.9). A role without a model id is disabled: the
+/// host falls back to a local, network-free behaviour and never calls a provider for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RoleSettings {
+    /// Cheap model used to write a chat title from its first turn.
+    pub title: Option<String>,
+}
+
+impl RoleSettings {
+    pub(crate) fn validate(&self) -> Result<()> {
+        if let Some(model) = &self.title {
+            validate_role_model("title", model)?;
+        }
+        Ok(())
+    }
+}
+
+fn validate_role_model(role: &str, model: &str) -> Result<()> {
+    if model.trim().is_empty() {
+        return Err(SettingsError::Validation(format!("role `{role}` model is empty")));
+    }
+    if model.chars().count() > 256 || model.chars().any(char::is_control) {
+        return Err(SettingsError::Validation(format!("invalid model id for role `{role}`")));
+    }
+    Ok(())
+}
+
 /// Supported provider families.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -208,6 +239,9 @@ default_provider = "openai"
 temperature = 0.2
 max_tokens = 4096
 
+[roles]
+title = "gpt-4o-mini"
+
 [providers.openai]
 kind = "open_ai"
 base_url = "https://api.openai.com/v1"
@@ -232,6 +266,7 @@ allow_shell = true
         settings.validate().unwrap();
         assert_eq!(settings.revision, 1);
         assert_eq!(settings.general.default_model.as_deref(), Some("gpt-4o-mini"));
+        assert_eq!(settings.roles.title.as_deref(), Some("gpt-4o-mini"));
         assert_eq!(
             settings.providers["openai"].api_key,
             Some(CredentialRef::env("OPENAI_API_KEY"))
@@ -267,6 +302,17 @@ allow_shell = true
         let settings = Settings::default();
         assert_eq!(settings.revision, DEFAULT_REVISION);
         settings.validate().unwrap();
+    }
+
+    #[test]
+    fn roles_are_optional_and_validated() {
+        let settings = Settings::default();
+        assert_eq!(settings.roles, RoleSettings::default());
+        settings.validate().unwrap();
+
+        let bad = FULL.replace("title = \"gpt-4o-mini\"", "title = \"  \"");
+        let settings: Settings = toml::from_str(&bad).unwrap();
+        assert!(settings.validate().is_err());
     }
 
     #[test]

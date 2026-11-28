@@ -340,19 +340,21 @@ fn chats_schema_versioning_and_incremental_owner_migration() {
     let ledger = db.lock().unwrap().applied_migrations().unwrap();
     assert!(ledger.iter().any(|m| m.owner == "history" && m.version == 1));
     assert!(ledger.iter().any(|m| m.owner == CHATS_SCHEMA_OWNER && m.version == 1));
+    assert!(ledger.iter().any(|m| m.owner == CHATS_SCHEMA_OWNER && m.version == 2));
     drop(db);
 
-    // Simulate a newer chats schema v2 written by a newer binary -> older binary must refuse.
-    const CHATS_V2: &[Migration] = &[
+    // Simulate a newer chats schema v3 written by a newer binary -> older binary must refuse.
+    const CHATS_V3: &[Migration] = &[
         CHATS_MODULE.migrations[0],
+        CHATS_MODULE.migrations[1],
         Migration {
-            version: 2,
+            version: 3,
             name: "add_pinned",
             sql: "ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
         },
     ];
-    let v2_mod = SchemaModule::new(CHATS_SCHEMA_OWNER, CHATS_V2);
-    drop(Database::open(&path, &[v2_mod]).unwrap());
+    let v3_mod = SchemaModule::new(CHATS_SCHEMA_OWNER, CHATS_V3);
+    drop(Database::open(&path, &[v3_mod]).unwrap());
 
     let err = SqliteChatStore::open(&path).unwrap_err();
     assert!(
@@ -360,8 +362,8 @@ fn chats_schema_versioning_and_incremental_owner_migration() {
             err,
             ChatStoreError::Db(DbError::SchemaTooNew {
                 ref owner,
-                found: 2,
-                supported: 1
+                found: 3,
+                supported: 2
             }) if owner == CHATS_SCHEMA_OWNER
         ),
         "{err:?}"

@@ -591,6 +591,7 @@ fn resume_continues_with_stable_session_run_and_turn_ids() {
     let options = SessionOptions {
         id: Some("chat-1".into()),
         store: Some(store.clone()),
+        title_generator: None,
     };
     let mut first = open(&rt, dir.path(), vec![read("c1", "one.txt"), done("read one")], options);
     assert_eq!(first.session.id(), "chat-1");
@@ -682,6 +683,7 @@ fn a_run_cut_off_mid_flight_comes_back_failed_with_its_prompt_queued_and_held() 
     let options = SessionOptions {
         id: Some("chat-2".into()),
         store: Some(store.clone()),
+        title_generator: None,
     };
     let mut first = open(&rt, dir.path(), vec![blocker("r1")], options);
     let run = first.session.prompt("run it").unwrap();
@@ -796,6 +798,7 @@ fn snapshot_store_failures_are_reported_and_the_session_keeps_working() {
     let options = SessionOptions {
         id: None,
         store: Some(store.clone()),
+        title_generator: None,
     };
     let mut h = open(&rt, dir.path(), vec![done("one"), done("two")], options);
     let seen = h.until(|e| matches!(e, SessionEvent::SnapshotFailed { .. }));
@@ -830,6 +833,7 @@ fn open_with_rejects_an_empty_session_id() {
         SessionOptions {
             id: Some(" ".into()),
             store: None,
+            title_generator: None,
         },
     ));
     assert!(result.is_err());

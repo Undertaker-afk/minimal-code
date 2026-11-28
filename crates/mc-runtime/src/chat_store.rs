@@ -81,11 +81,88 @@ BEGIN
 END;
 ";
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "create_chats_and_transcript",
-    sql: V1,
-}];
+/// FTS5 index of chat titles and user/assistant transcript text (PLAN.md §21.8, §21.9). Tool output is
+/// deliberately excluded: `chats_transcript_search` only projects the `user`, `user_blocks` and `assistant`
+/// entry kinds, and `body` is built from their text blocks, never from tool results. Triggers keep the index
+/// in sync with appends, title changes and deletes; the statements at the end backfill an existing version-1
+/// database during the migration.
+const V2_FTS: &str = "
+CREATE VIRTUAL TABLE chats_fts USING fts5(
+    chat_id UNINDEXED,
+    seq     UNINDEXED,
+    title,
+    body,
+    tokenize = 'unicode61'
+);
+
+CREATE VIEW chats_transcript_search AS
+SELECT c.chat_id AS chat_id,
+       c.seq      AS seq,
+       COALESCE((
+           SELECT group_concat(part, ' ')
+           FROM (
+               SELECT json_extract(c.payload_json, '$.user') AS part
+               WHERE c.entry_kind = 'user'
+               UNION ALL
+               SELECT json_extract(block.value, '$.content') AS part
+               FROM json_each(json_extract(c.payload_json, '$.user_blocks')) AS block
+               WHERE c.entry_kind = 'user_blocks'
+                 AND json_extract(block.value, '$.type') = 'text'
+               UNION ALL
+               SELECT json_extract(block.value, '$.text') AS part
+               FROM json_each(json_extract(c.payload_json, '$.assistant')) AS block
+               WHERE c.entry_kind = 'assistant'
+                 AND json_extract(block.value, '$.text') IS NOT NULL
+           )
+           WHERE part IS NOT NULL AND part <> ''
+       ), '') AS body
+FROM chats_transcript AS c
+WHERE c.entry_kind IN ('user', 'user_blocks', 'assistant');
+
+CREATE TRIGGER chats_fts_chats_ai AFTER INSERT ON chats BEGIN
+    INSERT INTO chats_fts (chat_id, seq, title, body) VALUES (new.chat_id, -1, new.title, '');
+END;
+
+CREATE TRIGGER chats_fts_chats_au_title AFTER UPDATE OF title ON chats BEGIN
+    DELETE FROM chats_fts WHERE chat_id = old.chat_id AND seq = -1;
+    INSERT INTO chats_fts (chat_id, seq, title, body) VALUES (new.chat_id, -1, new.title, '');
+END;
+
+CREATE TRIGGER chats_fts_chats_ad AFTER DELETE ON chats BEGIN
+    DELETE FROM chats_fts WHERE chat_id = old.chat_id;
+END;
+
+CREATE TRIGGER chats_fts_transcript_ai AFTER INSERT ON chats_transcript
+WHEN new.entry_kind IN ('user', 'user_blocks', 'assistant') BEGIN
+    INSERT INTO chats_fts (chat_id, seq, title, body)
+    SELECT s.chat_id, s.seq, '', s.body
+    FROM chats_transcript_search AS s
+    WHERE s.chat_id = new.chat_id AND s.seq = new.seq;
+END;
+
+CREATE TRIGGER chats_fts_transcript_ad AFTER DELETE ON chats_transcript BEGIN
+    DELETE FROM chats_fts WHERE chat_id = old.chat_id AND seq = old.seq;
+END;
+
+INSERT INTO chats_fts (chat_id, seq, title, body)
+SELECT chat_id, -1, title, '' FROM chats;
+
+INSERT INTO chats_fts (chat_id, seq, title, body)
+SELECT chat_id, seq, '', body FROM chats_transcript_search;
+";
+
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "create_chats_and_transcript",
+        sql: V1,
+    },
+    Migration {
+        version: 2,
+        name: "fts_chats_title_and_transcript",
+        sql: V2_FTS,
+    },
+];
 
 /// Schema module for the `chats` owner. Pass alongside `mc_db::history::MODULE` when opening `minimal.db`.
 pub const CHATS_MODULE: SchemaModule = SchemaModule::new(CHATS_SCHEMA_OWNER, MIGRATIONS);
@@ -214,6 +291,41 @@ pub struct ChatPage {
     pub chats: Vec<ChatRecord>,
     pub applied_limit: u32,
     pub next_cursor: Option<ChatCursor>,
+}
+
+/// Query for [`SqliteChatStore::search`]. `text` is a plain phrase, not FTS5 syntax: operators, quotes and
+/// punctuation are escaped before it reaches `MATCH`. `workspace = None` searches every workspace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatSearchQuery {
+    pub text: String,
+    pub workspace: Option<PathBuf>,
+    pub limit: u32,
+    /// Include archived chats. Off by default, like [`ChatListQuery`].
+    pub include_archived: bool,
+}
+
+impl Default for ChatSearchQuery {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            workspace: None,
+            limit: CHAT_DEFAULT_PAGE,
+            include_archived: false,
+        }
+    }
+}
+
+/// One FTS5 hit. A hit is either a chat title (`seq = None`) or one user/assistant transcript entry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatSearchHit {
+    pub chat_id: String,
+    pub title: String,
+    /// Plain text around the match; markers are empty, matches are separated by `…`.
+    pub snippet: String,
+    /// SQLite FTS5 `bm25` score: lower (more negative) means more relevant.
+    pub rank: f64,
+    /// Sequence of the matching transcript entry; `None` for a title match.
+    pub seq: Option<u64>,
 }
 
 /// One raw stored row from `chats_transcript`.
@@ -387,6 +499,54 @@ impl SqliteChatStore {
             applied_limit: query.limit,
             next_cursor,
         })
+    }
+
+    /// Full-text search over chat titles and user/assistant transcript text, ordered by relevance
+    /// ([`ChatSearchHit::rank`], ascending). Archived chats are excluded unless `include_archived` is set.
+    /// An empty query (or one with no indexable terms) returns no hits rather than an FTS5 syntax error.
+    pub fn search(&self, query: &ChatSearchQuery) -> Result<Vec<ChatSearchHit>, ChatStoreError> {
+        check_page_limit(query.limit)?;
+        let match_expr = fts_match_expr(&query.text);
+        if match_expr.is_empty() {
+            return Ok(Vec::new());
+        }
+        let workspace = query
+            .workspace
+            .as_deref()
+            .map(|path| validate_workspace(Some(path)))
+            .transpose()?
+            .flatten();
+
+        let db = self.lock();
+        let mut stmt = db.connection().prepare(
+            "SELECT chats_fts.chat_id, c.title,
+                    snippet(chats_fts, -1, '', '', '…', 12) AS snippet,
+                    bm25(chats_fts) AS rank,
+                    chats_fts.seq
+             FROM chats_fts
+             JOIN chats AS c ON c.chat_id = chats_fts.chat_id
+             WHERE chats_fts MATCH ?1
+               AND (?2 IS NULL OR c.workspace = ?2)
+               AND (?3 OR c.archived = 0)
+             ORDER BY rank ASC, chats_fts.chat_id ASC, chats_fts.seq ASC
+             LIMIT ?4",
+        )?;
+        let hits = stmt
+            .query_map(
+                rusqlite::params![match_expr, workspace, query.include_archived, i64::from(query.limit)],
+                |r| {
+                    let seq_raw: i64 = r.get(4)?;
+                    Ok(ChatSearchHit {
+                        chat_id: r.get(0)?,
+                        title: r.get(1)?,
+                        snippet: r.get(2)?,
+                        rank: r.get(3)?,
+                        seq: u64::try_from(seq_raw).ok(),
+                    })
+                },
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(hits)
     }
 
     /// Renames a chat and refreshes `updated_at_ms`.
@@ -959,13 +1119,7 @@ fn derive_title(snapshot: &SessionSnapshot) -> String {
             })
         })
         .unwrap_or("New chat");
-    let first_line = raw.lines().next().unwrap_or_default().trim();
-    let cleaned: String = first_line.chars().filter(|c| !c.is_control()).take(200).collect();
-    if cleaned.trim().is_empty() {
-        "New chat".to_owned()
-    } else {
-        cleaned.trim().to_owned()
-    }
+    crate::title::title_from_prompt(raw)
 }
 
 fn select_chat(conn: &rusqlite::Connection, chat_id: &str) -> Result<Option<ChatRecord>, ChatStoreError> {
@@ -1162,6 +1316,30 @@ fn validate_workspace(workspace: Option<&Path>) -> Result<Option<String>, ChatSt
     Ok(Some(s.to_owned()))
 }
 
+/// Turns arbitrary user text into a safe FTS5 `MATCH` expression: every indexable character run becomes a
+/// separately quoted term, so operators (`OR`, `AND`, `NOT`, `NEAR`, `*`, `:`, `^`, `-`, `(` ...), stray quotes
+/// and column filters can never alter the query. Terms are implicitly ANDed. An empty result means "no hits".
+fn fts_match_expr(text: &str) -> String {
+    const MAX_TERMS: usize = 32;
+    let mut terms = Vec::new();
+    let mut term = String::new();
+    for ch in text.chars() {
+        if ch.is_alphanumeric() || ch == '_' {
+            term.push(ch);
+        } else if !term.is_empty() {
+            terms.push(format!("\"{}\"", term.replace('"', "\"\"")));
+            term.clear();
+            if terms.len() == MAX_TERMS {
+                break;
+            }
+        }
+    }
+    if !term.is_empty() && terms.len() < MAX_TERMS {
+        terms.push(format!("\"{}\"", term.replace('"', "\"\"")));
+    }
+    terms.join(" ")
+}
+
 fn check_page_limit(limit: u32) -> Result<(), ChatStoreError> {
     if (1..=CHAT_PAGE_MAX).contains(&limit) {
         Ok(())
@@ -1170,5 +1348,220 @@ fn check_page_limit(limit: u32) -> Result<(), ChatStoreError> {
             max: CHAT_PAGE_MAX,
             got: limit,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_agent::{AssistantBlock, CallResult, Entry};
+
+    fn create(store: &SqliteChatStore, id: &str, title: &str, workspace: Option<&str>) {
+        let mut new = NewChat::new(id, title, "m");
+        new.workspace = workspace.map(PathBuf::from);
+        store.create(new).unwrap();
+    }
+
+    fn append(store: &SqliteChatStore, id: &str, entry: Entry) -> u64 {
+        store.append_entry(id, 1, 1, &entry, None).unwrap().seq
+    }
+
+    fn user(store: &SqliteChatStore, id: &str, text: &str) -> u64 {
+        append(store, id, Entry::User(text.into()))
+    }
+
+    fn assistant(store: &SqliteChatStore, id: &str, text: &str) -> u64 {
+        append(store, id, Entry::Assistant(vec![AssistantBlock::Text(text.into())]))
+    }
+
+    fn search(store: &SqliteChatStore, text: &str) -> Vec<ChatSearchHit> {
+        store
+            .search(&ChatSearchQuery {
+                text: text.into(),
+                ..Default::default()
+            })
+            .unwrap()
+    }
+
+    fn fixture() -> SqliteChatStore {
+        let store = SqliteChatStore::open_in_memory().unwrap();
+        create(&store, "c1", "Rust search engine", Some("/w1"));
+        create(&store, "c2", "Rust search engine", Some("/w2"));
+        user(&store, "c1", "hello fts world");
+        assistant(&store, "c1", "the fts index works");
+        user(&store, "c1", "fts fts fts again");
+        user(&store, "c2", "unrelated message");
+        store
+    }
+
+    #[test]
+    fn fts5_index_is_created_by_the_bundled_sqlite() {
+        let store = SqliteChatStore::open_in_memory().unwrap();
+        let tables: i64 = store
+            .lock()
+            .connection()
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'chats_fts'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 1);
+    }
+
+    #[test]
+    fn search_ranks_transcript_hits_and_excludes_tool_output() {
+        let store = fixture();
+        append(
+            &store,
+            "c1",
+            Entry::ToolResults {
+                results: vec![CallResult {
+                    id: "call".into(),
+                    text: "fts secret tool output".into(),
+                    is_error: false,
+                }],
+                notes: vec![],
+            },
+        );
+        let hits = search(&store, "fts");
+        assert_eq!(hits.len(), 3, "tool output must not be indexed: {hits:#?}");
+        assert!(hits.iter().all(|hit| hit.chat_id == "c1"));
+        assert!(hits.iter().all(|hit| hit.seq.is_some()));
+        assert!(hits.iter().all(|hit| hit.snippet.to_lowercase().contains("fts")));
+        assert!(hits.windows(2).all(|pair| pair[0].rank <= pair[1].rank));
+    }
+
+    #[test]
+    fn search_indexes_titles_with_a_none_seq() {
+        let store = fixture();
+        let hits = search(&store, "Rust");
+        assert_eq!(hits.len(), 2);
+        assert!(
+            hits.iter()
+                .all(|hit| hit.seq.is_none() && hit.title == "Rust search engine")
+        );
+        let renamed = store.rename("c1", "Rust renamed").unwrap();
+        assert_eq!(renamed.title, "Rust renamed");
+        assert_eq!(search(&store, "Rust").len(), 2);
+        assert_eq!(search(&store, "renamed").len(), 1);
+        assert_eq!(search(&store, "engine").len(), 1);
+    }
+
+    #[test]
+    fn search_filters_workspace_and_archived_chats() {
+        let store = fixture();
+        let scoped = store
+            .search(&ChatSearchQuery {
+                text: "Rust".into(),
+                workspace: Some(PathBuf::from("/w1")),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].chat_id, "c1");
+
+        store.set_archived("c2", true).unwrap();
+        assert_eq!(search(&store, "Rust").len(), 1);
+        let all = store
+            .search(&ChatSearchQuery {
+                text: "Rust".into(),
+                include_archived: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(all.len(), 2);
+    }
+
+    #[test]
+    fn delete_removes_all_hits() {
+        let store = fixture();
+        assert_eq!(search(&store, "fts").len(), 3);
+        assert!(store.delete("c1").unwrap());
+        assert!(search(&store, "fts").is_empty());
+        assert_eq!(search(&store, "Rust").len(), 1);
+        assert!(!store.delete("c1").unwrap());
+    }
+
+    #[test]
+    fn search_escapes_fts_operators_and_special_characters() {
+        let store = fixture();
+        // None of these may become a syntax error or a query injection.
+        for text in [
+            "\"fts\" OR (-NEAR/2: *) ^",
+            "fts' OR chats_fts.body : 'engine",
+            "((()))",
+            "\"\"\"",
+            "-fts",
+            "fts*",
+            "",
+        ] {
+            store
+                .search(&ChatSearchQuery {
+                    text: text.into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        assert_eq!(search(&store, "fts!!!").len(), 3);
+        assert_eq!(search(&store, "\"fts\"").len(), 3);
+        assert_eq!(fts_match_expr("a\"b OR c"), "\"a\" \"b\" \"OR\" \"c\"");
+    }
+
+    #[test]
+    fn search_honours_the_limit() {
+        let store = fixture();
+        let hits = store
+            .search(&ChatSearchQuery {
+                text: "fts".into(),
+                limit: 2,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(hits.len(), 2);
+        assert!(
+            store
+                .search(&ChatSearchQuery {
+                    text: "fts".into(),
+                    limit: 0,
+                    ..Default::default()
+                })
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn migration_backfills_a_version_one_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        {
+            let mut db = Database::open(&path, &[SchemaModule::new(CHATS_SCHEMA_OWNER, &MIGRATIONS[..1])]).unwrap();
+            db.transaction(|tx| -> Result<(), ChatStoreError> {
+                tx.execute_batch(
+                    "INSERT INTO chats (chat_id, title, model, mode, created_at_ms, updated_at_ms)
+                     VALUES ('old', 'Legacy title', 'm', 'build', 1, 1);
+                     INSERT INTO chats_transcript
+                        (chat_id, seq, run_id, turn, entry_kind, payload_json, created_at_ms)
+                     VALUES ('old', 0, 1, 1, 'user', '{\"user\":\"ancient searchable phrase\"}', 1);",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        }
+
+        let store = SqliteChatStore::open(&path).unwrap();
+        let hits = search(&store, "ancient");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].chat_id, "old");
+        assert_eq!(hits[0].seq, Some(0));
+        assert!(hits[0].snippet.contains("ancient"));
+        let titles = search(&store, "Legacy");
+        assert_eq!(titles.len(), 1);
+        assert!(titles[0].seq.is_none());
+
+        // Reopening is idempotent and the newly migrated DB keeps indexing fresh appends.
+        let reopened = SqliteChatStore::open(&path).unwrap();
+        user(&reopened, "old", "a brand new phrase");
+        assert_eq!(search(&reopened, "brand").len(), 1);
     }
 }
