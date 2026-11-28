@@ -4499,6 +4499,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mc-settings"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
 name = "mc-shape"
 version = "0.0.1"
 
