@@ -1,37 +1,76 @@
-//! Byte-stable parse/validation message fragments (PLAN.md Appendix C,
-//! §7.3.4 recoveries).
+//! Byte-stable message templates (PLAN.md Appendix C) and their renderers.
+//!
+//! The `*_TEMPLATE` constants are copied verbatim from Appendix C (a test checks they still appear in PLAN.md);
+//! placeholders are filled by plain substitution so the surrounding bytes never drift.
 
-pub const MISSING_PUT_HEADER: &str =
-    "missing PUT header; write `PUT a.=b:` (or `PUT a:+k:`) on the line before the new rows";
+/// `parse`: generic rejection.
+pub const PARSE_TEMPLATE: &str =
+    "Error[parse] line {k}: {got:?} — expected PUT N.=M: · PUT <N: · PUT >N: · CUT N.=M · +row.";
+/// `parse` (diff rows).
+pub const PARSE_DIFF_ROWS_TEMPLATE: &str =
+    "Error[parse] line {k}: body rows are final content — write +text; drop -/context rows.";
+/// `parse` (read rows).
+pub const PARSE_READ_ROW_TEMPLATE: &str =
+    "Error[parse] line {k}: looks like a read row (\"{n}:…\"); body rows start with + and hold only new text.";
+/// Warning: lenient spelling rewritten.
+pub const NORMALISED_TEMPLATE: &str = "normalised \"{got}\" → \"{canonical}\"";
+/// Warning: rows taken without their `+`.
+pub const AUTO_PREFIXED_TEMPLATE: &str = "auto-prefixed {k} rows with +";
+/// Warning: empty `PUT` became a `CUT` (`{a}.={b}` is replaced by the location, also `N*` for blocks).
+pub const EMPTY_PUT_TEMPLATE: &str = "empty PUT treated as CUT {a}.={b}";
 
-pub fn missing_put_header_with_rows(n: usize) -> String {
-    format!("{MISSING_PUT_HEADER} ({n} row(s) follow)")
+/// Warning for a stripped ```` ``` ```` fence. Not in Appendix C (§7.3.4 only says "strip").
+pub const FENCE_STRIPPED: &str = "stripped ``` fence";
+/// Warning for dropped `…` rows. Not in Appendix C (§7.3.4 says "drop + warning").
+pub const ELIDED_TEMPLATE: &str = "dropped {k} copied elision rows (…)";
+
+/// Fill placeholders in one pass, so substituted text is never re-scanned.
+fn fill(template: &str, vars: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len() + 32);
+    let mut rest = template;
+    'outer: while !rest.is_empty() {
+        for (ph, val) in vars {
+            if let Some(tail) = rest.strip_prefix(ph) {
+                out.push_str(val);
+                rest = tail;
+                continue 'outer;
+            }
+        }
+        let c = rest.chars().next().unwrap_or_default();
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
 }
 
-pub const DIFF_ROWS: &str = "body rows are final content only";
-pub const READ_ROW: &str = "copied read row; body rows must start with `+`";
-pub const READ_ROW_COPY: &str = "copied read row; body rows are final content only, not `2: code`";
-pub const ELISION_ROW: &str = "dropped copied elision row \"…\"";
-pub const FENCE_STRIPPED: &str = "stripped markdown fence";
+pub fn parse(k: u32, got: &str) -> String {
+    fill(
+        PARSE_TEMPLATE,
+        &[("{k}", &k.to_string()), ("{got:?}", &format!("{got:?}"))],
+    )
+}
+
+pub fn parse_diff_rows(k: u32) -> String {
+    fill(PARSE_DIFF_ROWS_TEMPLATE, &[("{k}", &k.to_string())])
+}
+
+pub fn parse_read_row(k: u32, n: &str) -> String {
+    fill(PARSE_READ_ROW_TEMPLATE, &[("{k}", &k.to_string()), ("{n}", n)])
+}
 
 pub fn normalised(got: &str, canonical: &str) -> String {
-    format!("normalised \"{got}\" → \"{canonical}\"")
+    fill(NORMALISED_TEMPLATE, &[("{got}", got), ("{canonical}", canonical)])
 }
 
 pub fn auto_prefixed(k: usize) -> String {
-    format!("auto-prefixed {k} rows with +")
+    fill(AUTO_PREFIXED_TEMPLATE, &[("{k}", &k.to_string())])
 }
 
-pub fn empty_put_as_cut(loc: &str) -> String {
-    format!("empty PUT treated as CUT {loc}")
+/// `loc` is the cut location as displayed (`3.=5`, `9*`).
+pub fn empty_put(loc: &str) -> String {
+    fill(EMPTY_PUT_TEMPLATE, &[("{a}.={b}", loc)])
 }
 
-pub fn dropped_echoed(line_no: u32, loc: &str) -> String {
-    format!("dropped echoed line {line_no} above PUT {loc}")
+pub fn elided(k: usize) -> String {
+    fill(ELIDED_TEMPLATE, &[("{k}", &k.to_string())])
 }
-
-pub const BAD_HEADER: &str = "expected [path] or [path#TAG]";
-pub const BAD_OP: &str = "unknown op; expected PUT, CUT, MOVE, REPLACE, or EOF";
-pub const BAD_RANGE: &str = "bad range; use `a.=b`, `a:+k`, or `a:`";
-pub const BODY_AFTER_NON_PUT: &str = "body rows are only valid after PUT/REPLACE";
-pub const UNCLOSED_SECTION: &str = "section has no ops";
