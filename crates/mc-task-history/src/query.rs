@@ -87,7 +87,8 @@ impl TaskQuery {
     }
 }
 
-pub(crate) fn check_limit(limit: u32) -> Result<()> {
+/// Validate that `limit` is within `1..=100`.
+pub fn check_limit(limit: u32) -> Result<()> {
     if (PAGE_MIN..=PAGE_MAX).contains(&limit) {
         Ok(())
     } else {

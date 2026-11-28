@@ -94,8 +94,8 @@ pub const TABLE: &str = "history_records";
 pub use error::{Error, Result};
 pub use id::{AttemptId, EventKey, Seq, SessionId, TaskId};
 pub use memory::{DEFAULT_CAPACITY, MemoryHistory};
-pub use query::{DEFAULT_PAGE, Order, PAGE_MAX, PAGE_MIN, Query, TaskQuery};
-pub use record::{Budget, Checks, Draft, HistoryRecord, Phase, RecordKind, Role, Sandbox};
+pub use query::{DEFAULT_PAGE, Order, PAGE_MAX, PAGE_MIN, Query, TaskQuery, check_limit};
+pub use record::{Budget, Checks, Draft, HistoryRecord, Phase, RecordKind, Role, Sandbox, prepare as prepare_draft};
 pub use rules::{can_follow, check_append};
 pub use store::{Appended, HistoryStore, Page, open_reserved_tokens};
 

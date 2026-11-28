@@ -1,0 +1,796 @@
+//! Durable SQLite store for chat metadata and append-only transcripts (PLAN §22.1.2, §23.3).
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use mc_db::{
+    Database, DbError, Migration, SchemaModule, history,
+    rusqlite::{self, OptionalExtension, Row, types::ToSqlOutput},
+};
+use mc_tokens::Usage;
+use thiserror::Error;
+
+use crate::session::{Mode, RunId};
+
+/// Schema owner name in `mc_migrations` (`chats`).
+pub const CHATS_SCHEMA_OWNER: &str = "chats";
+
+/// Maximum page size for chat and transcript listings.
+pub const CHAT_PAGE_MAX: u32 = 100;
+/// Default page size for chat and transcript listings.
+pub const CHAT_DEFAULT_PAGE: u32 = 50;
+
+const V1: &str = "
+CREATE TABLE chats (
+    chat_id            TEXT    PRIMARY KEY,
+    workspace          TEXT,
+    title              TEXT    NOT NULL,
+    model              TEXT    NOT NULL,
+    mode               TEXT    NOT NULL DEFAULT 'build' CHECK (mode IN ('build', 'plan')),
+    archived           INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+    created_at_ms      INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    updated_at_ms      INTEGER NOT NULL CHECK (updated_at_ms >= 0),
+    revision           INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
+    turns              INTEGER NOT NULL DEFAULT 0 CHECK (turns >= 0),
+    last_run           INTEGER NOT NULL DEFAULT 0 CHECK (last_run >= 0),
+    usage_input        INTEGER NOT NULL DEFAULT 0 CHECK (usage_input >= 0),
+    usage_cache_write  INTEGER NOT NULL DEFAULT 0 CHECK (usage_cache_write >= 0),
+    usage_cache_read   INTEGER NOT NULL DEFAULT 0 CHECK (usage_cache_read >= 0),
+    usage_output       INTEGER NOT NULL DEFAULT 0 CHECK (usage_output >= 0),
+    usage_reasoning    INTEGER NOT NULL DEFAULT 0 CHECK (usage_reasoning >= 0),
+    usd                REAL    NOT NULL DEFAULT 0.0 CHECK (usd >= 0.0),
+    queue_held         INTEGER NOT NULL DEFAULT 0 CHECK (queue_held IN (0, 1)),
+    next_queue_id      INTEGER NOT NULL DEFAULT 1 CHECK (next_queue_id >= 0),
+    runs_json          TEXT    NOT NULL DEFAULT '[]',
+    queue_json         TEXT    NOT NULL DEFAULT '[]'
+) WITHOUT ROWID;
+
+CREATE INDEX chats_by_workspace_recency
+    ON chats (workspace, archived, updated_at_ms DESC, chat_id DESC);
+
+CREATE INDEX chats_by_recency
+    ON chats (archived, updated_at_ms DESC, chat_id DESC);
+
+CREATE TABLE chats_transcript (
+    chat_id       TEXT    NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
+    seq           INTEGER NOT NULL CHECK (seq >= 0),
+    run_id        INTEGER NOT NULL CHECK (run_id >= 0),
+    turn          INTEGER NOT NULL CHECK (turn >= 0),
+    entry_kind    TEXT    NOT NULL CHECK (length(entry_kind) > 0),
+    payload_json  TEXT    NOT NULL,
+    created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    PRIMARY KEY (chat_id, seq)
+) WITHOUT ROWID;
+
+CREATE INDEX chats_transcript_run_turn
+    ON chats_transcript (chat_id, run_id, turn, seq);
+
+CREATE TRIGGER chats_transcript_immutable BEFORE UPDATE ON chats_transcript
+BEGIN
+    SELECT RAISE(ABORT, 'chats_transcript rows are append-only');
+END;
+";
+
+const MIGRATIONS: &[Migration] = &[Migration {
+    version: 1,
+    name: "create_chats_and_transcript",
+    sql: V1,
+}];
+
+/// Schema module for the `chats` owner. Pass alongside `mc_db::history::MODULE` when opening `minimal.db`.
+pub const CHATS_MODULE: SchemaModule = SchemaModule::new(CHATS_SCHEMA_OWNER, MIGRATIONS);
+
+/// Opens `minimal.db` at `path` with both `history` and `chats` schema modules migrated.
+pub fn open_minimal_db(path: impl AsRef<Path>) -> Result<Arc<Mutex<Database>>, DbError> {
+    let db = Database::open(path, &[history::MODULE, CHATS_MODULE])?;
+    Ok(Arc::new(Mutex::new(db)))
+}
+
+/// Errors returned by [`SqliteChatStore`].
+#[derive(Debug, Error)]
+pub enum ChatStoreError {
+    #[error(transparent)]
+    Db(#[from] DbError),
+
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+
+    #[error("invalid {field}: {reason}")]
+    InvalidField { field: &'static str, reason: &'static str },
+
+    #[error("page limit {got} is outside 1..={max}")]
+    PageLimit { max: u32, got: u32 },
+
+    #[error("chat `{0}` not found")]
+    NotFound(String),
+
+    #[error("chat `{0}` already exists")]
+    AlreadyExists(String),
+
+    #[error("corrupt or incompatible persisted data: {0}")]
+    Corrupt(String),
+}
+
+/// Metadata for one persisted chat.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatRecord {
+    pub chat_id: String,
+    pub workspace: Option<PathBuf>,
+    pub title: String,
+    pub model: String,
+    pub mode: Mode,
+    pub archived: bool,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+    pub turns: u32,
+    pub last_run: RunId,
+    pub usage: Usage,
+    pub usd: f64,
+}
+
+/// Parameters for creating a new chat row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewChat {
+    pub chat_id: String,
+    pub workspace: Option<PathBuf>,
+    pub title: String,
+    pub model: String,
+    pub mode: Mode,
+    /// Optional explicit creation timestamp in Unix milliseconds (`None` = current clock).
+    pub created_at_ms: Option<u64>,
+}
+
+impl NewChat {
+    pub fn new(chat_id: impl Into<String>, title: impl Into<String>, model: impl Into<String>) -> Self {
+        Self {
+            chat_id: chat_id.into(),
+            workspace: None,
+            title: title.into(),
+            model: model.into(),
+            mode: Mode::Build,
+            created_at_ms: None,
+        }
+    }
+}
+
+/// Filter for the chat's workspace.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum WorkspaceFilter {
+    #[default]
+    All,
+    Exact(PathBuf),
+    Unfiled,
+}
+
+/// Filter for archived vs active chats.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ArchiveFilter {
+    #[default]
+    ActiveOnly,
+    ArchivedOnly,
+    All,
+}
+
+/// Keyset cursor for listing chats ordered by recency (`updated_at_ms DESC, chat_id DESC`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatCursor {
+    pub updated_at_ms: u64,
+    pub chat_id: String,
+}
+
+/// Query parameters for listing chats.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatListQuery {
+    pub workspace: WorkspaceFilter,
+    pub archived: ArchiveFilter,
+    pub after: Option<ChatCursor>,
+    pub limit: u32,
+}
+
+impl Default for ChatListQuery {
+    fn default() -> Self {
+        Self {
+            workspace: WorkspaceFilter::All,
+            archived: ArchiveFilter::ActiveOnly,
+            after: None,
+            limit: CHAT_DEFAULT_PAGE,
+        }
+    }
+}
+
+/// One page of [`ChatRecord`]s ordered by recency (`updated_at_ms DESC, chat_id DESC`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatPage {
+    pub chats: Vec<ChatRecord>,
+    pub applied_limit: u32,
+    pub next_cursor: Option<ChatCursor>,
+}
+
+/// One raw stored row from `chats_transcript`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranscriptRow {
+    pub chat_id: String,
+    pub seq: u64,
+    pub run_id: RunId,
+    pub turn: u32,
+    pub entry_kind: String,
+    pub payload_json: String,
+    pub created_at_ms: u64,
+}
+
+/// Keyset-paged transcript rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranscriptRowPage {
+    pub rows: Vec<TranscriptRow>,
+    pub applied_limit: u32,
+    pub next_seq: Option<u64>,
+}
+
+const CHAT_COLUMNS: &str = "chat_id, workspace, title, model, mode, archived, \
+    created_at_ms, updated_at_ms, turns, last_run, \
+    usage_input, usage_cache_write, usage_cache_read, usage_output, usage_reasoning, usd";
+
+/// SQLite persistence for chat metadata and append-only transcripts.
+#[derive(Clone, Debug)]
+pub struct SqliteChatStore {
+    db: Arc<Mutex<Database>>,
+}
+
+impl SqliteChatStore {
+    /// Opens (or creates) `minimal.db` at `path` with [`CHATS_MODULE`] migrated.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, ChatStoreError> {
+        let db = Database::open(path, &[CHATS_MODULE])?;
+        Ok(Self::from_database(Arc::new(Mutex::new(db))))
+    }
+
+    /// Opens an in-memory database with [`CHATS_MODULE`] migrated, for tests.
+    pub fn open_in_memory() -> Result<Self, ChatStoreError> {
+        let db = Database::open_in_memory(&[CHATS_MODULE])?;
+        Ok(Self::from_database(Arc::new(Mutex::new(db))))
+    }
+
+    /// Wraps an already-opened [`Database`] handle (which must include [`CHATS_MODULE`]).
+    pub fn from_database(db: Arc<Mutex<Database>>) -> Self {
+        Self { db }
+    }
+
+    /// Returns the underlying shared database handle.
+    pub fn database(&self) -> &Arc<Mutex<Database>> {
+        &self.db
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Database> {
+        self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Creates a new chat metadata row. Fails with [`ChatStoreError::AlreadyExists`] if `chat_id` is taken.
+    pub fn create(&self, new_chat: NewChat) -> Result<ChatRecord, ChatStoreError> {
+        let chat_id = validate_id(&new_chat.chat_id)?;
+        let workspace = validate_workspace(new_chat.workspace.as_deref())?;
+        let title = validate_title(&new_chat.title)?;
+        let model = validate_model(&new_chat.model)?;
+        let ts = match new_chat.created_at_ms {
+            Some(ms) => validate_timestamp(ms, "created_at_ms")?,
+            None => now_ms(),
+        };
+
+        let mut db = self.lock();
+        db.transaction(|tx| -> Result<ChatRecord, ChatStoreError> {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM chats WHERE chat_id = ?1)",
+                [&chat_id],
+                |r| r.get(0),
+            )?;
+            if exists {
+                return Err(ChatStoreError::AlreadyExists(chat_id));
+            }
+            tx.execute(
+                "INSERT INTO chats (
+                    chat_id, workspace, title, model, mode, archived, created_at_ms, updated_at_ms
+                ) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6)",
+                rusqlite::params![chat_id, workspace, title, model, mode_str(new_chat.mode), ts as i64],
+            )?;
+            select_chat(tx, &chat_id)?.ok_or_else(|| ChatStoreError::NotFound(chat_id))
+        })
+    }
+
+    /// Reads one chat's metadata, or `Ok(None)` if absent.
+    pub fn get(&self, chat_id: &str) -> Result<Option<ChatRecord>, ChatStoreError> {
+        let chat_id = validate_id(chat_id)?;
+        let db = self.lock();
+        select_chat(db.connection(), &chat_id)
+    }
+
+    /// Lists chats filtered by workspace and archive state, ordered by recency (`updated_at_ms DESC, chat_id DESC`).
+    pub fn list(&self, query: &ChatListQuery) -> Result<ChatPage, ChatStoreError> {
+        check_page_limit(query.limit)?;
+        let mut sql = format!("SELECT {CHAT_COLUMNS} FROM chats WHERE 1 = 1");
+        let mut params: Vec<rusqlite::types::Value> = Vec::new();
+
+        match &query.workspace {
+            WorkspaceFilter::All => {}
+            WorkspaceFilter::Exact(path) => {
+                let ws = validate_workspace(Some(path.as_path()))?.expect("Some path produces Some string");
+                sql.push_str(" AND workspace = ?");
+                params.push(ws.into());
+            }
+            WorkspaceFilter::Unfiled => {
+                sql.push_str(" AND workspace IS NULL");
+            }
+        }
+
+        match query.archived {
+            ArchiveFilter::ActiveOnly => sql.push_str(" AND archived = 0"),
+            ArchiveFilter::ArchivedOnly => sql.push_str(" AND archived = 1"),
+            ArchiveFilter::All => {}
+        }
+
+        if let Some(after) = &query.after {
+            let after_id = validate_id(&after.chat_id)?;
+            let after_ts = validate_timestamp(after.updated_at_ms, "updated_at_ms")?;
+            sql.push_str(" AND (updated_at_ms < ? OR (updated_at_ms = ? AND chat_id < ?))");
+            params.push((after_ts as i64).into());
+            params.push((after_ts as i64).into());
+            params.push(after_id.into());
+        }
+
+        sql.push_str(" ORDER BY updated_at_ms DESC, chat_id DESC LIMIT ?");
+        params.push((i64::from(query.limit) + 1).into());
+
+        let db = self.lock();
+        let mut stmt = db.connection().prepare(&sql)?;
+        let mut chats = stmt
+            .query_map(
+                rusqlite::params_from_iter(params.iter().map(ToSqlOutput::from)),
+                row_to_chat,
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let more = chats.len() > query.limit as usize;
+        chats.truncate(query.limit as usize);
+        let next_cursor = if more {
+            chats.last().map(|c| ChatCursor {
+                updated_at_ms: c.updated_at_ms,
+                chat_id: c.chat_id.clone(),
+            })
+        } else {
+            None
+        };
+
+        Ok(ChatPage {
+            chats,
+            applied_limit: query.limit,
+            next_cursor,
+        })
+    }
+
+    /// Renames a chat and refreshes `updated_at_ms`.
+    pub fn rename(&self, chat_id: &str, title: &str) -> Result<ChatRecord, ChatStoreError> {
+        let chat_id = validate_id(chat_id)?;
+        let title = validate_title(title)?;
+        self.update_chat(&chat_id, |tx, now| {
+            tx.execute(
+                "UPDATE chats SET title = ?2, updated_at_ms = ?3 WHERE chat_id = ?1",
+                rusqlite::params![chat_id, title, now as i64],
+            )
+        })
+    }
+
+    /// Archives or unarchives a chat and refreshes `updated_at_ms`.
+    pub fn set_archived(&self, chat_id: &str, archived: bool) -> Result<ChatRecord, ChatStoreError> {
+        let chat_id = validate_id(chat_id)?;
+        self.update_chat(&chat_id, |tx, now| {
+            tx.execute(
+                "UPDATE chats SET archived = ?2, updated_at_ms = ?3 WHERE chat_id = ?1",
+                rusqlite::params![chat_id, i64::from(archived), now as i64],
+            )
+        })
+    }
+
+    /// Updates a chat's active model and refreshes `updated_at_ms`.
+    pub fn set_model(&self, chat_id: &str, model: &str) -> Result<ChatRecord, ChatStoreError> {
+        let chat_id = validate_id(chat_id)?;
+        let model = validate_model(model)?;
+        self.update_chat(&chat_id, |tx, now| {
+            tx.execute(
+                "UPDATE chats SET model = ?2, updated_at_ms = ?3 WHERE chat_id = ?1",
+                rusqlite::params![chat_id, model, now as i64],
+            )
+        })
+    }
+
+    /// Touches `updated_at_ms` to an explicit timestamp (useful for deterministic recency ordering in tests).
+    pub fn touch_updated_at(&self, chat_id: &str, updated_at_ms: u64) -> Result<ChatRecord, ChatStoreError> {
+        let chat_id = validate_id(chat_id)?;
+        let ts = validate_timestamp(updated_at_ms, "updated_at_ms")?;
+        let mut db = self.lock();
+        db.transaction(|tx| -> Result<ChatRecord, ChatStoreError> {
+            let changed = tx.execute(
+                "UPDATE chats SET updated_at_ms = ?2 WHERE chat_id = ?1",
+                rusqlite::params![chat_id, ts as i64],
+            )?;
+            if changed == 0 {
+                return Err(ChatStoreError::NotFound(chat_id));
+            }
+            select_chat(tx, &chat_id)?.ok_or_else(|| ChatStoreError::NotFound(chat_id))
+        })
+    }
+
+    /// Deletes a chat and cascades to all of its `chats_transcript` rows in one transaction.
+    /// Returns `true` if the chat existed, `false` otherwise.
+    pub fn delete(&self, chat_id: &str) -> Result<bool, ChatStoreError> {
+        let chat_id = validate_id(chat_id)?;
+        let mut db = self.lock();
+        db.transaction(|tx| -> Result<bool, ChatStoreError> {
+            let deleted = tx.execute("DELETE FROM chats WHERE chat_id = ?1", [&chat_id])?;
+            Ok(deleted > 0)
+        })
+    }
+
+    /// Appends one serialized transcript entry keyed by `(chat_id, seq)` with `run_id` and `turn`.
+    pub fn append_transcript_raw(
+        &self,
+        chat_id: &str,
+        run_id: RunId,
+        turn: u32,
+        entry_kind: &str,
+        payload_json: &str,
+        created_at_ms: Option<u64>,
+    ) -> Result<TranscriptRow, ChatStoreError> {
+        let chat_id = validate_id(chat_id)?;
+        if entry_kind.is_empty() || entry_kind.chars().any(char::is_control) {
+            return Err(ChatStoreError::InvalidField {
+                field: "entry_kind",
+                reason: "empty or control character",
+            });
+        }
+        let run_i64 = i64::try_from(run_id).map_err(|_| ChatStoreError::InvalidField {
+            field: "run_id",
+            reason: "exceeds i64",
+        })?;
+        let ts = match created_at_ms {
+            Some(ms) => validate_timestamp(ms, "created_at_ms")?,
+            None => now_ms(),
+        };
+
+        let mut db = self.lock();
+        db.transaction(|tx| -> Result<TranscriptRow, ChatStoreError> {
+            let prev_updated: Option<i64> = tx
+                .query_row("SELECT updated_at_ms FROM chats WHERE chat_id = ?1", [&chat_id], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            let Some(prev_updated) = prev_updated else {
+                return Err(ChatStoreError::NotFound(chat_id));
+            };
+
+            let next_seq: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(seq) + 1, 0) FROM chats_transcript WHERE chat_id = ?1",
+                [&chat_id],
+                |r| r.get(0),
+            )?;
+
+            tx.execute(
+                "INSERT INTO chats_transcript (chat_id, seq, run_id, turn, entry_kind, payload_json, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![
+                    chat_id,
+                    next_seq,
+                    run_i64,
+                    i64::from(turn),
+                    entry_kind,
+                    payload_json,
+                    ts as i64
+                ],
+            )?;
+
+            let bumped = (ts as i64).max(prev_updated);
+            tx.execute(
+                "UPDATE chats SET updated_at_ms = ?2 WHERE chat_id = ?1",
+                rusqlite::params![chat_id, bumped],
+            )?;
+
+            Ok(TranscriptRow {
+                chat_id,
+                seq: next_seq as u64,
+                run_id,
+                turn,
+                entry_kind: entry_kind.to_owned(),
+                payload_json: payload_json.to_owned(),
+                created_at_ms: ts,
+            })
+        })
+    }
+
+    /// Reads paged transcript rows for `chat_id`, optionally filtered by `run_id` and `turn`, ordered by `seq ASC`.
+    pub fn transcript_rows(
+        &self,
+        chat_id: &str,
+        run_id: Option<RunId>,
+        turn: Option<u32>,
+        after_seq: Option<u64>,
+        limit: u32,
+    ) -> Result<TranscriptRowPage, ChatStoreError> {
+        let chat_id = validate_id(chat_id)?;
+        check_page_limit(limit)?;
+
+        let mut sql = String::from(
+            "SELECT chat_id, seq, run_id, turn, entry_kind, payload_json, created_at_ms
+             FROM chats_transcript WHERE chat_id = ?",
+        );
+        let mut params: Vec<rusqlite::types::Value> = vec![chat_id.into()];
+
+        if let Some(run_id) = run_id {
+            let run_i64 = i64::try_from(run_id).map_err(|_| ChatStoreError::InvalidField {
+                field: "run_id",
+                reason: "exceeds i64",
+            })?;
+            sql.push_str(" AND run_id = ?");
+            params.push(run_i64.into());
+        }
+        if let Some(turn) = turn {
+            sql.push_str(" AND turn = ?");
+            params.push(i64::from(turn).into());
+        }
+        if let Some(after) = after_seq {
+            let after_i64 = i64::try_from(after).map_err(|_| ChatStoreError::InvalidField {
+                field: "after_seq",
+                reason: "exceeds i64",
+            })?;
+            sql.push_str(" AND seq > ?");
+            params.push(after_i64.into());
+        }
+        sql.push_str(" ORDER BY seq ASC LIMIT ?");
+        params.push((i64::from(limit) + 1).into());
+
+        let db = self.lock();
+        let mut stmt = db.connection().prepare(&sql)?;
+        let mut rows = stmt
+            .query_map(
+                rusqlite::params_from_iter(params.iter().map(ToSqlOutput::from)),
+                row_to_transcript_row,
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let more = rows.len() > limit as usize;
+        rows.truncate(limit as usize);
+        let next_seq = if more { rows.last().map(|r| r.seq) } else { None };
+
+        Ok(TranscriptRowPage {
+            rows,
+            applied_limit: limit,
+            next_seq,
+        })
+    }
+
+    fn update_chat<F>(&self, chat_id: &str, f: F) -> Result<ChatRecord, ChatStoreError>
+    where
+        F: FnOnce(&rusqlite::Transaction<'_>, u64) -> rusqlite::Result<usize>,
+    {
+        let mut db = self.lock();
+        db.transaction(|tx| -> Result<ChatRecord, ChatStoreError> {
+            let prev: Option<i64> = tx
+                .query_row("SELECT updated_at_ms FROM chats WHERE chat_id = ?1", [chat_id], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            let Some(prev) = prev else {
+                return Err(ChatStoreError::NotFound(chat_id.to_owned()));
+            };
+            let ts = now_ms().max(prev.max(0) as u64);
+            let changed = f(tx, ts)?;
+            if changed == 0 {
+                return Err(ChatStoreError::NotFound(chat_id.to_owned()));
+            }
+            select_chat(tx, chat_id)?.ok_or_else(|| ChatStoreError::NotFound(chat_id.to_owned()))
+        })
+    }
+}
+
+fn select_chat(conn: &rusqlite::Connection, chat_id: &str) -> Result<Option<ChatRecord>, ChatStoreError> {
+    let sql = format!("SELECT {CHAT_COLUMNS} FROM chats WHERE chat_id = ?1");
+    Ok(conn.query_row(&sql, [chat_id], row_to_chat).optional()?)
+}
+
+fn row_to_chat(row: &Row<'_>) -> rusqlite::Result<ChatRecord> {
+    let workspace_raw: Option<String> = row.get(1)?;
+    let mode_raw: String = row.get(4)?;
+    let archived_raw: i64 = row.get(5)?;
+    let created_raw: i64 = row.get(6)?;
+    let updated_raw: i64 = row.get(7)?;
+    let turns_raw: i64 = row.get(8)?;
+    let last_run_raw: i64 = row.get(9)?;
+    let usage_input: i64 = row.get(10)?;
+    let usage_cache_write: i64 = row.get(11)?;
+    let usage_cache_read: i64 = row.get(12)?;
+    let usage_output: i64 = row.get(13)?;
+    let usage_reasoning: i64 = row.get(14)?;
+
+    let conv = |col: usize, msg: &str| {
+        rusqlite::Error::FromSqlConversionFailure(
+            col,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, msg)),
+        )
+    };
+
+    let mode = match mode_raw.as_str() {
+        "build" => Mode::Build,
+        "plan" => Mode::Plan,
+        _ => return Err(conv(4, &format!("unknown mode {mode_raw}"))),
+    };
+
+    Ok(ChatRecord {
+        chat_id: row.get(0)?,
+        workspace: workspace_raw.map(PathBuf::from),
+        title: row.get(2)?,
+        model: row.get(3)?,
+        mode,
+        archived: archived_raw != 0,
+        created_at_ms: u64::try_from(created_raw).map_err(|_| conv(6, "negative created_at_ms"))?,
+        updated_at_ms: u64::try_from(updated_raw).map_err(|_| conv(7, "negative updated_at_ms"))?,
+        turns: u32::try_from(turns_raw).map_err(|_| conv(8, "invalid turns"))?,
+        last_run: u64::try_from(last_run_raw).map_err(|_| conv(9, "negative last_run"))?,
+        usage: Usage {
+            input: u32::try_from(usage_input).map_err(|_| conv(10, "invalid usage_input"))?,
+            cache_write: u32::try_from(usage_cache_write).map_err(|_| conv(11, "invalid usage_cache_write"))?,
+            cache_read: u32::try_from(usage_cache_read).map_err(|_| conv(12, "invalid usage_cache_read"))?,
+            output: u32::try_from(usage_output).map_err(|_| conv(13, "invalid usage_output"))?,
+            reasoning: u32::try_from(usage_reasoning).map_err(|_| conv(14, "invalid usage_reasoning"))?,
+        },
+        usd: row.get(15)?,
+    })
+}
+
+fn row_to_transcript_row(row: &Row<'_>) -> rusqlite::Result<TranscriptRow> {
+    let seq_raw: i64 = row.get(1)?;
+    let run_raw: i64 = row.get(2)?;
+    let turn_raw: i64 = row.get(3)?;
+    let created_raw: i64 = row.get(6)?;
+    let conv = |col: usize, msg: &str| {
+        rusqlite::Error::FromSqlConversionFailure(
+            col,
+            rusqlite::types::Type::Integer,
+            Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, msg)),
+        )
+    };
+    Ok(TranscriptRow {
+        chat_id: row.get(0)?,
+        seq: u64::try_from(seq_raw).map_err(|_| conv(1, "negative seq"))?,
+        run_id: u64::try_from(run_raw).map_err(|_| conv(2, "negative run_id"))?,
+        turn: u32::try_from(turn_raw).map_err(|_| conv(3, "invalid turn"))?,
+        entry_kind: row.get(4)?,
+        payload_json: row.get(5)?,
+        created_at_ms: u64::try_from(created_raw).map_err(|_| conv(6, "negative created_at_ms"))?,
+    })
+}
+
+fn mode_str(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Build => "build",
+        Mode::Plan => "plan",
+    }
+}
+
+fn now_ms() -> u64 {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    ms.min(i64::MAX as u128) as u64
+}
+
+fn validate_timestamp(ms: u64, field: &'static str) -> Result<u64, ChatStoreError> {
+    if ms > i64::MAX as u64 {
+        return Err(ChatStoreError::InvalidField {
+            field,
+            reason: "exceeds i64",
+        });
+    }
+    Ok(ms)
+}
+
+fn validate_id(id: &str) -> Result<String, ChatStoreError> {
+    if id.is_empty() || id.chars().all(char::is_whitespace) {
+        return Err(ChatStoreError::InvalidField {
+            field: "chat_id",
+            reason: "empty",
+        });
+    }
+    if id.chars().count() > 128 {
+        return Err(ChatStoreError::InvalidField {
+            field: "chat_id",
+            reason: "too long",
+        });
+    }
+    if id.chars().any(char::is_control) {
+        return Err(ChatStoreError::InvalidField {
+            field: "chat_id",
+            reason: "control character",
+        });
+    }
+    Ok(id.to_owned())
+}
+
+fn validate_title(title: &str) -> Result<String, ChatStoreError> {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return Err(ChatStoreError::InvalidField {
+            field: "title",
+            reason: "empty",
+        });
+    }
+    if trimmed.chars().count() > 500 {
+        return Err(ChatStoreError::InvalidField {
+            field: "title",
+            reason: "too long",
+        });
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(ChatStoreError::InvalidField {
+            field: "title",
+            reason: "control character",
+        });
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_model(model: &str) -> Result<String, ChatStoreError> {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        return Err(ChatStoreError::InvalidField {
+            field: "model",
+            reason: "empty",
+        });
+    }
+    if trimmed.chars().count() > 256 {
+        return Err(ChatStoreError::InvalidField {
+            field: "model",
+            reason: "too long",
+        });
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(ChatStoreError::InvalidField {
+            field: "model",
+            reason: "control character",
+        });
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_workspace(workspace: Option<&Path>) -> Result<Option<String>, ChatStoreError> {
+    let Some(path) = workspace else {
+        return Ok(None);
+    };
+    let s = path.to_str().ok_or(ChatStoreError::InvalidField {
+        field: "workspace",
+        reason: "must be valid UTF-8",
+    })?;
+    if s.is_empty() || s.chars().all(char::is_whitespace) {
+        return Err(ChatStoreError::InvalidField {
+            field: "workspace",
+            reason: "empty",
+        });
+    }
+    if s.chars().any(char::is_control) {
+        return Err(ChatStoreError::InvalidField {
+            field: "workspace",
+            reason: "control character",
+        });
+    }
+    Ok(Some(s.to_owned()))
+}
+
+fn check_page_limit(limit: u32) -> Result<(), ChatStoreError> {
+    if (1..=CHAT_PAGE_MAX).contains(&limit) {
+        Ok(())
+    } else {
+        Err(ChatStoreError::PageLimit {
+            max: CHAT_PAGE_MAX,
+            got: limit,
+        })
+    }
+}

@@ -9,6 +9,8 @@
 //!   cancel, mode and model controls, clean shutdown.
 
 pub mod approval;
+pub mod chat_store;
+pub mod history_store;
 pub mod host;
 pub mod provider;
 pub mod session;
@@ -16,6 +18,13 @@ pub mod tools;
 
 pub use approval::{ApprovalDecision, ApprovalError, ApprovalId, ApprovalOutcome, ApprovalRequest};
 mod capture;
+
+pub use chat_store::{
+    ArchiveFilter, CHAT_DEFAULT_PAGE, CHAT_PAGE_MAX, CHATS_MODULE, CHATS_SCHEMA_OWNER, ChatCursor, ChatListQuery,
+    ChatPage, ChatRecord, ChatStoreError, NewChat, SqliteChatStore, TranscriptRow, TranscriptRowPage, WorkspaceFilter,
+    open_minimal_db,
+};
+pub use history_store::SqliteHistoryStore;
 
 pub use host::{AgentHost, HostConfig, ModelSwitch, load_registry};
 pub use mc_changes::{

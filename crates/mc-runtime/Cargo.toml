@@ -10,14 +10,17 @@ repository.workspace = true
 mc-agent = { path = "../mc-agent" }
 mc-changes = { path = "../mc-changes" }
 mc-core = { path = "../mc-core" }
+mc-db = { path = "../mc-db" }
 mc-edit = { path = "../mc-edit" }
 mc-fs = { path = "../mc-fs" }
 mc-llm = { path = "../mc-llm" }
 mc-store = { path = "../mc-store" }
+mc-task-history = { path = "../mc-task-history" }
 mc-tokens = { path = "../mc-tokens" }
 mc-tools = { path = "../mc-tools" }
 async-trait = "0.1.89"
 serde_json = "1.0.138"
+thiserror = "2.0.21"
 tokio = { version = "1.43.0", features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
