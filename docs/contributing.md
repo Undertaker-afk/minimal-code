@@ -59,7 +59,7 @@ verified baseline tree, so check the current `Cargo.toml` before relying on them
   and the `history` schema module. Public entry points: `Database::open(path, modules)`, `open_in_memory(modules)`,
   `transaction(|tx| ...)`, `connection()`, `applied_migrations()`, `close()`; `Migration`, `SchemaModule`,
   `DbError`, `mc_db::rusqlite`, and `mc_db::history::{MODULE, next_seq}`. See `crates/mc-db/src/lib.rs` once merged.
-- **Settings (`mc-settings`, local commit `91a7edb`, 36/36 tests green, clippy clean, not pushed)** — owns app paths
+- **Settings (`mc-settings`, landed locally at commit `91a7edb` on `t3/d4db0dee`, 36/36 tests green, clippy clean, not pushed)** — owns app paths
   and typed `config.toml` preferences per [PLAN §23.3](../PLAN.md#233-layout). Exact API:
   `Paths::platform() -> Self`, `Paths::new(data_base, config_base) -> Self` (appends `minimal-code`),
   `Paths::app_dirs(data_dir, config_dir) -> Self`, `data_dir()/config_dir() -> &Path`, and `config_file()`,

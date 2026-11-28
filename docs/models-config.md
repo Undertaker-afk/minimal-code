@@ -92,7 +92,7 @@ and sorted, so the whole prefix stays byte-stable and cache-friendly.
 
 - User settings file (`config.toml`) with model defaults, provider definitions, theme and keybindings, plus
   credential references resolved from an OS store — [PLAN.md §23.3](../PLAN.md#233-layout). An `mc-settings` API is
-  in progress (owner-reported, local commit `91a7edb`, pending merge): `SettingsStore::{new, load, save, update}`
+  landed locally (commit `91a7edb`, not pushed / not in baseline): `SettingsStore::{new, load, save, update}`
   with revision-checked atomic saves, `CredentialRef` that cannot deserialize raw secrets, and
   `EffectiveSettings::resolve` precedence session > project > user. See the in-progress section of
   [architecture.md](architecture.md).

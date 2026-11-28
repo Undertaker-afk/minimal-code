@@ -297,9 +297,10 @@ not an exhaustive API dump. Dependency direction and the layering rule are in [a
 
 ### `mc-settings`
 
-- **Status:** owner-reported API at local commit `91a7edb` (`cargo test -p mc-settings` 36/36 green,
-  clippy `-D warnings` clean, `cargo check --workspace --all-targets` green), not merged at baseline and not pushed.
-  Check [Cargo.toml](../Cargo.toml) before treating it as present. Per [PLAN §23.3](../PLAN.md#233-layout).
+- **Status:** **landed locally** at commit `91a7edb` on `t3/d4db0dee` (`cargo test -p mc-settings` 36/36 green,
+  clippy `-D warnings` clean, `cargo check --workspace --all-targets` green), not pushed and not in the verified
+  baseline tree; its `Cargo.lock` entry exists on that branch. Check [Cargo.toml](../Cargo.toml) before treating it
+  as present in your checkout. Crate root `crates/mc-settings/src/lib.rs`; per [PLAN §23.3](../PLAN.md#233-layout).
 - **Purpose:** shared app paths and typed user preferences, independent of SQLite. All seven implementation modules
   (`credential`, `error`, `paths`, `project`, `session`, `settings`, `store`) are **private**; everything public is
   re-exported flat at the crate root, so callers use `mc_settings::Paths`, `use mc_settings::*`, etc. — there is no
