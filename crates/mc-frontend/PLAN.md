@@ -6,6 +6,7 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 
 - Normal (im Repo-Ordner): `cargo run --release -p mc-frontend`
 - Mit Beispiel-Chats zum Design-Prüfen: `cargo run --release -p mc-frontend -- --mock`
+- Einstellungsdialog direkt öffnen: `cargo run --release -p mc-frontend -- --mock --show settings`
 - Tests: `cargo test -p mc-frontend`
 - Ohne `--release` reagiert die App sehr träge.
 
@@ -17,6 +18,7 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 | `main.rs` | App-Zustand, Titelleiste, Tastenkürzel, Strg+K-Menü, Fenster |
 | `sidebar.rs` | Seitenleiste mit Logo, Neuer Chat, Suchen, Letzte Chats |
 | `sidebar_size.rs` | Breite und Ausblenden der Seitenleiste |
+| `settings.rs` | Provider-URL, maskierter API-Schlüssel und Modellname; Entwurf mit Speichern/Abbrechen, nur im Arbeitsspeicher |
 | `chat_view.rs` | Startseite und Chatansicht |
 | `composer.rs` | Eingabefeld |
 | `attachments.rs` | Dateien anhängen (nur die Pfade, noch kein Versand) |
@@ -41,8 +43,8 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 
 ## Tastenkürzel
 
-Ctrl+N neuer Chat · Ctrl+K suchen · Ctrl+B Seitenleiste · Enter senden ·
-Shift+Enter neue Zeile · Esc schließt das Menü
+Ctrl+N neuer Chat · Ctrl+K suchen/Befehle · Ctrl+, Einstellungen · Ctrl+B Seitenleiste · Enter senden ·
+Shift+Enter neue Zeile · Esc schließt das Menü oder verwirft den Einstellungsentwurf
 
 ## Nächste Schritte
 

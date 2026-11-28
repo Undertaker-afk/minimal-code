@@ -8,6 +8,7 @@ mod chat_view;
 mod composer;
 mod dot_matrix;
 mod mock;
+mod settings;
 mod sidebar;
 mod sidebar_size;
 mod theme;
@@ -29,7 +30,7 @@ use sidebar::SidebarEdge;
 use sidebar_size::SidebarSize;
 use theme::{color, radius, space, text};
 
-actions!(minimal_code, [OpenPalette, NewChat, ToggleSidebar]);
+actions!(minimal_code, [OpenPalette, OpenSettings, NewChat, ToggleSidebar]);
 
 /// The smallest window size the layout is built for: width, height.
 const MIN_WINDOW: (f32, f32) = (760., 480.);
@@ -38,6 +39,7 @@ const START_PLACEHOLDER: &str = "Describe what you want to build …";
 const CHAT_PLACEHOLDER: &str = "Reply …";
 
 struct App {
+    settings: settings::Settings,
     chats: Chats,
     prompt: Entity<TextareaState>,
     focus: FocusHandle,
@@ -73,6 +75,7 @@ impl App {
         let messages_scroll = ScrollHandle::new();
         messages_scroll.scroll_to_bottom();
         let mut app = Self {
+            settings: settings::Settings::default(),
             chats,
             prompt,
             focus: cx.focus_handle(),
@@ -193,17 +196,26 @@ impl App {
             }
             let (shift, width) = app.read(cx).palette_frame(window);
             let app = app.clone();
-            // Row 0 is "new chat", the chats follow.
+            // The two commands come first, then the chats.
             let indices: Vec<usize> = titles.iter().map(|(index, _)| *index).collect();
             let command = Command::new(&state)
                 .placeholder("Search chats or choose a command …")
                 .item(CommandItem::new().label("New chat").icon(IconName::Plus))
+                .item(CommandItem::new().label("Settings").icon(IconName::Settings))
                 .items(titles.iter().map(|(_, title)| CommandItem::new().label(title.clone())))
                 .on_confirm(move |path, window, cx| {
                     window.close_dialog(cx);
-                    app.update(cx, |this, cx| match path.row.checked_sub(1) {
-                        None => this.new_chat(window, cx),
-                        Some(row) => {
+                    app.update(cx, |this, cx| match path.row {
+                        0 => this.new_chat(window, cx),
+                        1 => {
+                            // Open after the palette has finished closing.
+                            let app = cx.entity();
+                            window.defer(cx, move |window, cx| {
+                                app.update(cx, |this, cx| this.open_settings(window, cx));
+                            });
+                        }
+                        row => {
+                            let row = row - 2;
                             if let Some(&index) = indices.get(row) {
                                 this.open_chat(index, window, cx);
                             }
@@ -318,6 +330,7 @@ impl Render for App {
             .size_full()
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| this.new_chat(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             // The whole window follows the drag, also after the sidebar is gone.
@@ -343,6 +356,7 @@ fn main() {
         theme::install(cx);
         cx.bind_keys([
             KeyBinding::new("ctrl-k", OpenPalette, None),
+            KeyBinding::new("ctrl-,", OpenSettings, None),
             KeyBinding::new("ctrl-n", NewChat, None),
             KeyBinding::new("ctrl-b", ToggleSidebar, None),
         ]);
@@ -357,6 +371,9 @@ fn main() {
 
         // `--mock` fills the app with made-up chats to review the design.
         let mock = std::env::args().any(|arg| arg == "--mock");
+        let show_settings = std::env::args()
+            .zip(std::env::args().skip(1))
+            .any(|(arg, value)| arg == "--show" && value == "settings");
         let options = WindowOptions {
             window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
             ..TitleBar::window_options()
@@ -364,7 +381,14 @@ fn main() {
         open_window(options, cx, move |window, cx| {
             window.set_window_title("minimal code");
             let chats = if mock { mock::chats() } else { Chats::default() };
-            cx.new(|cx| App::new(chats, window, cx))
+            let app = cx.new(|cx| App::new(chats, window, cx));
+            if show_settings {
+                let app = app.clone();
+                window.defer(cx, move |window, cx| {
+                    app.update(cx, |this, cx| this.open_settings(window, cx));
+                });
+            }
+            app
         })
         .expect("failed to open window");
     });

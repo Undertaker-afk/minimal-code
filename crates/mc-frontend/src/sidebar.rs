@@ -52,6 +52,12 @@ impl App {
                 .suffix(shortcut("ctrl-k"))
                 .on_click(
                     cx.listener(|this, _, window, cx| this.open_palette(window, cx)),
+                )))
+            .child(row(SidebarMenuItem::new("Settings")
+                .icon(icon(IconName::Settings))
+                .suffix(shortcut("ctrl-,"))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
                 )));
 
         let active = self.chats.active_index();
