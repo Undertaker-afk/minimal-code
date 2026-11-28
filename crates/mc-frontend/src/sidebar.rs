@@ -57,17 +57,22 @@ impl App {
                 .suffix(shortcut("ctrl-k"))
                 .on_click(
                     cx.listener(|this, _, window, cx| this.open_palette(window, cx)),
-                )))
-            .child(row(SidebarMenuItem::new("Settings")
-                .icon(icon(IconName::Settings))
-                .suffix(shortcut("ctrl-,"))
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
                 )));
 
         let actions = actions
             .flex_shrink_0()
             .render("sidebar-actions", window, cx)
+            .into_any_element();
+        // Pinned to the bottom, outside the scrolling chat list.
+        let settings = SidebarMenu::new()
+            .child(row(SidebarMenuItem::new("Settings")
+                .icon(icon(IconName::Settings))
+                .suffix(shortcut("ctrl-,"))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                )))
+            .flex_shrink_0()
+            .render("sidebar-footer", window, cx)
             .into_any_element();
         div()
             .w(px(width))
@@ -96,6 +101,7 @@ impl App {
                     )
                     .overflow_y_scrollbar(),
             )
+            .child(div().flex_shrink_0().pb(px(space::S3)).child(settings))
     }
 
     fn project_group(&self, group: ProjectGroup<'_>, cx: &mut Context<Self>) -> Div {
