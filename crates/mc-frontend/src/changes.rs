@@ -1,13 +1,14 @@
 //! UI-only file changes. Paths and before/after hunks can later come from
 //! edit results and retained store snapshots; no backend is connected here.
 
-use gpui_kit::component::diff::{DiffFile, DiffParseOptions};
+use gpui_kit::component::diff::{DiffFile, DiffLinePosition, DiffParseOptions, DiffSide};
 
 const MAX_PATCH_LINES: usize = 400;
 const MAX_PATCH_BYTES: usize = 48_000;
 
 pub struct ChangedFile {
     pub preview: DiffFile,
+    pub changed_lines: Vec<DiffLinePosition>,
     /// Totals cover the complete patch, including rows omitted from the preview.
     pub added: usize,
     pub removed: usize,
@@ -35,13 +36,45 @@ impl ChangedFile {
         // Callers supply one file, so its header is retained even when every
         // source row is too large to display.
         let preview = files.remove(0);
+        let changed_lines = changed_lines(shown, &preview);
         Ok(Self {
             preview,
+            changed_lines,
             added,
             removed,
             truncated,
         })
     }
+}
+
+/// Read the line positions from the same bounded, validated patch as the preview.
+fn changed_lines(patch: &str, preview: &DiffFile) -> Vec<DiffLinePosition> {
+    let mut positions = Vec::new();
+    let mut source_lines = None;
+    for row in patch.lines() {
+        if let Some(header) = row.strip_prefix("@@ ") {
+            let mut ranges = header.split_whitespace();
+            let start = |range: &str| range.get(1..)?.split(',').next()?.parse::<usize>().ok();
+            source_lines = ranges.next().and_then(start).zip(ranges.next().and_then(start));
+            continue;
+        }
+        let Some((original, modified)) = &mut source_lines else {
+            continue;
+        };
+        let (side, line) = match row.as_bytes().first() {
+            Some(b'-') => (DiffSide::Original, original),
+            Some(b'+') => (DiffSide::Modified, modified),
+            Some(b' ') | None => {
+                *original += 1;
+                *modified += 1;
+                continue;
+            }
+            _ => continue,
+        };
+        positions.push(DiffLinePosition::new(preview.path().clone(), side, *line));
+        *line += 1;
+    }
+    positions
 }
 
 /// Stop at complete lines, so the component never receives a partial UTF-8
@@ -59,7 +92,26 @@ fn bounded_patch(patch: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChangedFile, MAX_PATCH_BYTES, MAX_PATCH_LINES, bounded_patch};
+    use super::{ChangedFile, DiffSide, MAX_PATCH_BYTES, MAX_PATCH_LINES, bounded_patch};
+
+    #[test]
+    fn highlight_positions_follow_hunk_line_numbers_and_skip_context() {
+        let patch =
+            "--- a/file.rs\n+++ b/file.rs\n@@ -5,2 +7,2 @@\n context\n-old\n+new\n@@ -20 +30 @@\n-prev\n+next\n";
+        let file = ChangedFile::from_patch(patch).unwrap();
+        assert_eq!(
+            file.changed_lines
+                .iter()
+                .map(|line| (line.side(), line.line()))
+                .collect::<Vec<_>>(),
+            [
+                (DiffSide::Original, 6),
+                (DiffSide::Modified, 8),
+                (DiffSide::Original, 20),
+                (DiffSide::Modified, 30)
+            ],
+        );
+    }
 
     #[test]
     fn bounds_valid_hunks_without_changing_full_counts_or_cutting_unicode() {
@@ -97,6 +149,7 @@ mod tests {
         assert_eq!(files.len(), 2);
         for file in files {
             assert!(!file.truncated);
+            assert_eq!(file.changed_lines.len(), file.added + file.removed);
             assert_eq!(
                 (file.added, file.removed),
                 (file.preview.additions(), file.preview.deletions())

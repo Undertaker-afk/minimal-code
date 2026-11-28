@@ -17,13 +17,14 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 | --- | --- |
 | `theme.rs` | Design-Tokens: Farben, Rundungen, Abstände, Schriftgrößen, Schriften |
 | `main.rs` | App-Zustand, Titelleiste, Tastenkürzel, Strg+K-Menü, Fenster |
-| `sidebar.rs` | Seitenleiste mit Logo, Neuer Chat, Suchen, Letzte Chats |
+| `sidebar.rs` | Seitenleiste mit Logo, Aktionen und einklappbaren Projektgruppen |
 | `sidebar_size.rs` | Breite und Ausblenden der Seitenleiste |
 | `settings.rs` | Provider-URL, maskierter API-Schlüssel und Modellname; Entwurf mit Speichern/Abbrechen, nur im Arbeitsspeicher |
 | `chat_view.rs` | Startseite und Chatansicht |
 | `composer.rs` | Eingabefeld; Senden wird während eines aktiven Mock-Laufs zu Stopp |
 | `attachments.rs` | Dateien anhängen (nur die Pfade, noch kein Versand) |
-| `chat.rs` | Chats und Nachrichten (nur im Speicher) |
+| `chat.rs` | Chats und Nachrichten mit stabilen Chat-IDs und Entwürfen (nur im Speicher) |
+| `chat_management.rs` | Dialoge zum Umbenennen und Löschen |
 | `run.rs` | Lokale Werkzeugaufrufe und Abschlussgründe nach den Backend-Begriffen; begrenzte Ausgabe, keine Backend-Abhängigkeit |
 | `run_view.rs` | Aufklappbare Werkzeugzeilen, scrollbare Argumente/Ausgabe in JetBrains Mono, Exit-Code und Laufabschluss; Fortsetzen noch deaktiviert |
 | `approval.rs` | Lokale Befehlsfreigabe pro Anfrage; einmalige Entscheidung, Stopp bleibt nicht freigegeben |
@@ -48,15 +49,35 @@ Ausgaben werden für die Anzeige begrenzt und als „truncated“ markiert.
 Im Mock-Chat „Parser crash“ listet die Changes-Karte `src/parser.rs` und
 `tests/commands.rs` mit hinzugefügten/entfernten Zeilen. Ein Klick öffnet den
 Unified-Diff am gewählten Dateikopf. JetBrains Mono, Plus-/Minuszeichen und
-unterschiedliche neutrale Grautöne machen Änderungen lesbar; lange Zeilen
+gedämpfte grüne bzw. rote Zeilen machen Änderungen lesbar; lange Zeilen
 scrollen horizontal. Pro Datei werden höchstens 400 Patch-Zeilen / 48.000 Bytes
 geparst und angezeigt; gekürzte Ansichten tragen einen „truncated“-Hinweis,
 die Karte behält die vollständigen Zähler. Undo bleibt mit Backend-Hinweis
 deaktiviert. Ohne `--mock` bleiben Änderungen leer, auch bei `--show diff`.
 
+## Chat-Verwaltung
+
+Die linke Seitenleiste gruppiert Chats nach vollständigem Projektpfad. Die
+Chats stehen nach Erstellungsdatum absteigend. Der neueste Chat jeder Gruppe
+bestimmt die Reihenfolge der Gruppen. Chats ohne
+Ordner stehen unter „No project“. Ein Klick auf den Gruppenkopf klappt ihn
+ein oder aus. Öffnen und Erstellen klappen die betroffene Gruppe auf. Das Plus
+am Projektkopf öffnet die Startseite mit diesem Ordner. Die Mock-Chats sind
+auf zwei Projekte und „No project“ verteilt.
+
+Im Zeilenmenü und per Rechtsklick lassen sich Chats umbenennen oder löschen.
+Beim Umbenennen speichert Enter. Esc bricht ab und leere Namen werden abgewiesen.
+Löschen erfordert einen Klick zur Bestätigung. Enter löscht nie. Beim Löschen
+des geöffneten Chats erscheint die Startseite mit ihrem Entwurf. Datei-Auswahl,
+Freigaben und Werkzeugdetails verwenden stabile Chat-IDs, auch wenn sich die
+Reihenfolge der verbleibenden Einträge nach dem Löschen verschiebt.
+
+Strg+K durchsucht vollständige Titel sowie Nachrichten von Nutzer und Assistent
+und zeigt pro Treffer den zugehörigen Chat an.
+
 ## Designregeln
 
-- Nur Dark Mode, schwarz-weiß, kein Akzent.
+- Nur Dark Mode, schwarz-weiß, kein Akzent. In Diffs markieren Grün und Rot hinzugefügte und entfernte Zeilen, Vorzeichen und Zähler. Die Farben sind auf die Diff-Ansicht und die Zähler der Changes-Karte begrenzt.
 - Werte nur aus `theme.rs`, keine losen Zahlen für Farben, Ecken, Abstände.
 - Der Rahmen (Titelleiste, Seitenleiste) ist dunkler als die Seite und tritt zurück.
 - Alle Texte in der App sind Englisch.

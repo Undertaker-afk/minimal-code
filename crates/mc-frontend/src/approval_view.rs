@@ -6,7 +6,7 @@ use gpui_kit::*;
 
 use crate::App;
 use crate::approval::{Approval, Decision};
-use crate::chat::Author;
+use crate::chat::ChatId;
 use crate::theme::{CODE_FONT_FAMILY, color, control, radius, space, text};
 
 fn detail(id: SharedString, label: &'static str, value: &str) -> Div {
@@ -35,9 +35,14 @@ fn detail(id: SharedString, label: &'static str, value: &str) -> Div {
 }
 
 impl App {
-    pub(crate) fn approval_card(&self, message_index: usize, request: &Approval, cx: &mut Context<Self>) -> Div {
-        let chat_index = self.chats.active_index().unwrap_or_default();
-        let id = format!("approval-{chat_index}-{message_index}");
+    pub(crate) fn approval_card(
+        &self,
+        chat_id: ChatId,
+        message_index: usize,
+        request: &Approval,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let id = format!("approval-{chat_id:?}-{message_index}");
         let label = match request.decision() {
             None => "Approval required",
             Some(Decision::Allowed) => "Allowed once",
@@ -84,7 +89,7 @@ impl App {
                                 .icon(IconName::Ban)
                                 .label("Deny")
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.answer_approval(chat_index, message_index, Decision::Denied, cx);
+                                    this.answer_approval(chat_id, message_index, Decision::Denied, cx);
                                 })),
                         )
                         .child(
@@ -100,7 +105,7 @@ impl App {
                                     // Kit buttons can synthesize keyboard clicks.
                                     // Approval requires an explicit pointer click/tap.
                                     if matches!(event, ClickEvent::Mouse(_) | ClickEvent::Touch(_)) {
-                                        this.answer_approval(chat_index, message_index, Decision::Allowed, cx);
+                                        this.answer_approval(chat_id, message_index, Decision::Allowed, cx);
                                     }
                                 })),
                         ),
@@ -114,14 +119,8 @@ impl App {
             )
     }
 
-    fn answer_approval(&mut self, chat_index: usize, message_index: usize, decision: Decision, cx: &mut Context<Self>) {
-        if self.chats.active_index() == Some(chat_index)
-            && let Some(chat) = self.chats.active_mut()
-            && chat.is_running()
-            && let Some(message) = chat.messages.get_mut(message_index)
-            && let Author::Approval(request) = &mut message.author
-            && request.answer(decision)
-        {
+    fn answer_approval(&mut self, chat_id: ChatId, message_index: usize, decision: Decision, cx: &mut Context<Self>) {
+        if self.chats.answer_approval(chat_id, message_index, decision) {
             cx.notify();
         }
     }

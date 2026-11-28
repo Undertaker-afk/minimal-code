@@ -8,7 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::activity::Activity;
-use crate::chat::Author;
+use crate::chat::ChatId;
 use crate::run::{FinishReason, ToolCall, ToolState, bounded};
 use crate::theme::{CODE_FONT_FAMILY, TOOL_OUTPUT_HEIGHT, color, control, radius, space, text};
 use crate::{App, activity};
@@ -33,9 +33,9 @@ fn output(id: SharedString, value: &str) -> Stateful<Div> {
 }
 
 impl App {
-    pub(crate) fn tool_row(&self, message_index: usize, call: &ToolCall, millis: f32, cx: &mut Context<Self>) -> Div {
-        let chat_index = self.chats.active_index().unwrap_or_default();
-        let id = format!("tool-{chat_index}-{}", call.id);
+    pub(crate) fn tool_row(&self, chat_id: ChatId, call: &ToolCall, millis: f32, cx: &mut Context<Self>) -> Div {
+        let call_id = call.id.clone();
+        let id = format!("tool-{chat_id:?}-{}", call.id);
         let (state_icon, label) = match call.state {
             ToolState::Running => (IconName::Loader, "Running"),
             ToolState::Succeeded => (IconName::Check, "Succeeded"),
@@ -94,12 +94,7 @@ impl App {
                     .child(status),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                if this.chats.active_index() == Some(chat_index)
-                    && let Some(chat) = this.chats.active_mut()
-                    && let Some(message) = chat.messages.get_mut(message_index)
-                    && let Author::Tool(call) = &mut message.author
-                {
-                    call.expanded = !call.expanded;
+                if this.chats.toggle_tool(chat_id, &call_id) {
                     cx.notify();
                 }
             }));

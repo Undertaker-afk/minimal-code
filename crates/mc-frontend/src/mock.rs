@@ -11,6 +11,7 @@ pub fn chats() -> Chats {
     Chats::with(vec![
         chat(
             "Recipe app ideas",
+            None,
             vec![
                 Message::user("Any ideas for a small recipe app?"),
                 Message::assistant(
@@ -25,6 +26,7 @@ pub fn chats() -> Chats {
         ),
         chat(
             "Why does my Rust project build so slowly even though it is small?",
+            Some(r"D:\Projects\rust-sandbox"),
             vec![
                 Message::user(
                     "Why does my Rust project build so slowly even though it is small? \
@@ -83,6 +85,7 @@ pub fn chats() -> Chats {
         ),
         chat(
             "Command approval",
+            Some(r"D:\Projects\parser"),
             vec![
                 Message::user("Please run the command parser tests."),
                 Message::approval(Approval::new(
@@ -93,6 +96,7 @@ pub fn chats() -> Chats {
         ),
         chat(
             "Parser crash",
+            Some(r"D:\Projects\parser"),
             vec![
                 Message::user("My parser crashes on empty input. Can you help?"),
                 Message::assistant(
@@ -237,9 +241,9 @@ pub fn chats() -> Chats {
     ])
 }
 
-fn chat(title: &str, messages: Vec<Message>) -> Chat {
+fn chat(title: &str, folder: Option<&str>, messages: Vec<Message>) -> Chat {
     let mut chat = Chat::titled(title, messages);
-    chat.project_folder = Some(r"D:\Projects\parser".into());
+    chat.project_folder = folder.map(Into::into);
     if matches!(title, "Parser crash" | "Command approval") {
         chat.active_run = chat
             .messages

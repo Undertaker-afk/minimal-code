@@ -80,18 +80,18 @@ impl App {
 
     pub(crate) fn chat_page(&self, chat: &Chat, window: &mut Window, cx: &mut Context<Self>) -> Div {
         // The id keeps each reply's parsed Markdown apart, also between chats.
-        let chat_index = self.chats.active_index().unwrap_or_default();
+        let chat_id = chat.id();
         let millis = self.started.elapsed().as_secs_f32() * 1000.;
         let messages: Vec<Div> = chat
             .messages
             .iter()
             .enumerate()
             .map(|(index, message)| {
-                let id = format!("reply-{chat_index}-{index}").into();
+                let id = format!("reply-{chat_id:?}-{index}").into();
                 match &message.author {
-                    Author::Approval(request) => self.approval_card(index, request, cx),
-                    Author::Changes => self.changes_card(&chat.changes, cx),
-                    Author::Tool(call) => self.tool_row(index, call, millis, cx),
+                    Author::Approval(request) => self.approval_card(chat_id, index, request, cx),
+                    Author::Changes => self.changes_card(chat_id, &chat.changes, cx),
+                    Author::Tool(call) => self.tool_row(chat_id, call, millis, cx),
                     Author::Finished(reason) => crate::run_view::outcome_row(id, reason),
                     _ => message_row(id, message, millis),
                 }
@@ -101,7 +101,7 @@ impl App {
         let bottom_room = self.composer_height.get() + FLOAT_GAP + space::S6;
 
         let history = div()
-            .id("messages")
+            .id(SharedString::from(format!("messages-{chat_id:?}")))
             .absolute()
             .top_0()
             .left_0()

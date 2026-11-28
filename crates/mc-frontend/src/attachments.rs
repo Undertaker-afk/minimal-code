@@ -47,7 +47,7 @@ pub fn chip(name: String) -> Div {
 impl App {
     /// Opens the system's file dialog.
     pub(crate) fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let target = self.chats.active_index();
+        let target = self.chats.active_id();
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -66,8 +66,12 @@ impl App {
             };
             // Fails only when the window is gone.
             let _ = this.update_in(cx, |this, window, cx| {
-                this.chats.draft_mut(target).add_files(files);
-                this.focus_prompt(window, cx);
+                if let Some(draft) = this.chats.draft_mut(target) {
+                    draft.add_files(files);
+                    if this.chats.active_id() == target {
+                        this.focus_prompt(window, cx);
+                    }
+                }
             });
         })
         .detach();
@@ -105,16 +109,20 @@ impl App {
         if self.chats.draft().attachments.is_empty() {
             return None;
         }
+        let target = self.chats.active_id();
         let chips = self.chats.draft().attachments.iter().enumerate().map(|(index, path)| {
-            chip(file_name(path)).pr(px(space::S1)).child(
-                Button::new(("remove-file", index))
+            let path = path.clone();
+            chip(file_name(&path)).pr(px(space::S1)).child(
+                Button::new(SharedString::from(format!("remove-file-{target:?}-{index}")))
                     .ghost()
                     .icon(IconName::Close)
                     .tooltip("Remove file")
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if index < this.chats.draft().attachments.len() {
-                            let target = this.chats.active_index();
-                            this.chats.draft_mut(target).attachments.remove(index);
+                        if this.chats.active_id() == target
+                            && let Some(draft) = this.chats.draft_mut(target)
+                            && draft.attachments.get(index).is_some_and(|file| file == &path)
+                        {
+                            draft.attachments.remove(index);
                             cx.notify();
                         }
                     })),

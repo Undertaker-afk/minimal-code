@@ -4,7 +4,8 @@ use crate::activity::Activity;
 use crate::approval::{Approval, Decision};
 use crate::changes::ChangedFile;
 use crate::run::{FinishReason, ToolCall, ToolState};
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Draft {
@@ -105,7 +106,11 @@ impl Message {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChatId(pub usize);
+
 pub struct Chat {
+    id: ChatId,
     pub draft: Draft,
     pub project_folder: Option<PathBuf>,
     pub title: String,
@@ -118,16 +123,34 @@ pub struct Chat {
 }
 
 impl Chat {
-    /// A chat with a title cut to fit the sidebar.
+    /// Creates a chat from the first line of its title.
     pub fn titled(title: &str, messages: Vec<Message>) -> Self {
         Self {
-            title: title_from(title),
+            id: ChatId(0),
+            title: title.lines().next().unwrap_or_default().trim().to_owned(),
             draft: Draft::default(),
             project_folder: None,
             messages,
             changes: Vec::new(),
             active_run: None,
         }
+    }
+
+    pub fn id(&self) -> ChatId {
+        self.id
+    }
+
+    pub fn sidebar_title(&self) -> String {
+        title_from(&self.title)
+    }
+
+    pub fn search_terms(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.title.as_str()).chain(
+            self.messages
+                .iter()
+                .filter(|message| matches!(message.author, Author::User | Author::Assistant))
+                .map(|message| message.text.as_str()),
+        )
     }
 
     pub fn is_running(&self) -> bool {
@@ -164,25 +187,40 @@ impl Chat {
     }
 }
 
+pub struct ProjectGroup<'a> {
+    pub folder: Option<&'a Path>,
+    pub chats: Vec<&'a Chat>,
+    pub collapsed: bool,
+}
+
 #[derive(Default)]
 pub struct Chats {
     list: Vec<Chat>,
+    next_id: usize,
+    collapsed_projects: HashSet<Option<PathBuf>>,
     start_draft: Draft,
     /// The last folder chosen on the start page, reused for subsequent chats.
     pub new_project_folder: Option<PathBuf>,
-    /// `None` is the start page for a new chat.
-    active: Option<usize>,
+    /// None is the start page for a new chat.
+    active: Option<ChatId>,
 }
 
 impl Chats {
     /// Starts with these chats and opens the last one.
     pub fn with(list: Vec<Chat>) -> Self {
-        let active = list.len().checked_sub(1);
-        Self {
-            list,
-            active,
-            ..Self::default()
+        let mut chats = Self::default();
+        for chat in list {
+            chats.push(chat);
         }
+        chats
+    }
+
+    fn push(&mut self, mut chat: Chat) {
+        chat.id = ChatId(self.next_id);
+        self.next_id += 1;
+        let id = chat.id;
+        self.list.push(chat);
+        self.select(id);
     }
 
     /// All chats, oldest first.
@@ -190,30 +228,84 @@ impl Chats {
         &self.list
     }
 
-    pub fn active_index(&self) -> Option<usize> {
-        self.active
+    pub fn project_groups(&self) -> Vec<ProjectGroup<'_>> {
+        let mut groups: Vec<ProjectGroup<'_>> = Vec::new();
+        for chat in self.list.iter().rev() {
+            let folder = chat.project_folder.as_deref();
+            if let Some(group) = groups.iter_mut().find(|group| group.folder == folder) {
+                group.chats.push(chat);
+            } else {
+                groups.push(ProjectGroup {
+                    folder,
+                    chats: vec![chat],
+                    collapsed: self.collapsed_projects.contains(&chat.project_folder),
+                });
+            }
+        }
+        groups
     }
 
-    pub fn active(&self) -> Option<&Chat> {
-        self.active.and_then(|index| self.list.get(index))
-    }
-
-    pub fn active_mut(&mut self) -> Option<&mut Chat> {
-        self.active.and_then(|index| self.list.get_mut(index))
-    }
-
-    pub fn draft(&self) -> &Draft {
-        match self.active {
-            Some(index) => &self.list[index].draft,
-            None => &self.start_draft,
+    pub fn toggle_project(&mut self, folder: Option<PathBuf>) {
+        if !self.collapsed_projects.remove(&folder) {
+            self.collapsed_projects.insert(folder);
         }
     }
 
-    /// Indices remain stable because chats are never removed.
-    pub fn draft_mut(&mut self, target: Option<usize>) -> &mut Draft {
+    pub fn active_id(&self) -> Option<ChatId> {
+        self.active
+    }
+
+    pub fn get(&self, id: ChatId) -> Option<&Chat> {
+        self.list.iter().find(|chat| chat.id == id)
+    }
+
+    fn get_mut(&mut self, id: ChatId) -> Option<&mut Chat> {
+        self.list.iter_mut().find(|chat| chat.id == id)
+    }
+
+    pub fn active(&self) -> Option<&Chat> {
+        self.active.and_then(|id| self.get(id))
+    }
+
+    pub fn active_mut(&mut self) -> Option<&mut Chat> {
+        self.active.and_then(|id| self.get_mut(id))
+    }
+
+    pub fn answer_approval(&mut self, id: ChatId, index: usize, decision: Decision) -> bool {
+        if self.active == Some(id)
+            && let Some(chat) = self.active_mut()
+            && chat.is_running()
+            && let Some(message) = chat.messages.get_mut(index)
+            && let Author::Approval(request) = &mut message.author
+        {
+            return request.answer(decision);
+        }
+        false
+    }
+
+    pub fn toggle_tool(&mut self, id: ChatId, call_id: &str) -> bool {
+        if self.active == Some(id)
+            && let Some(chat) = self.active_mut()
+            && let Some(call) = chat.messages.iter_mut().find_map(|message| match &mut message.author {
+                Author::Tool(call) if call.id == call_id => Some(call),
+                _ => None,
+            })
+        {
+            call.expanded = !call.expanded;
+            return true;
+        }
+        false
+    }
+
+    pub fn draft(&self) -> &Draft {
+        self.active().map_or(&self.start_draft, |chat| &chat.draft)
+    }
+
+    /// A deleted chat has no draft. The start page has its own draft.
+    pub fn draft_mut(&mut self, target: Option<ChatId>) -> Option<&mut Draft> {
         match target {
-            Some(index) => &mut self.list[index].draft,
-            None => &mut self.start_draft,
+            Some(id) => self.get_mut(id).map(|chat| &mut chat.draft),
+            None => Some(&mut self.start_draft),
         }
     }
 
@@ -221,31 +313,62 @@ impl Chats {
         self.active = None;
     }
 
-    pub fn select(&mut self, index: usize) {
-        if index < self.list.len() {
-            self.active = Some(index);
+    pub fn select(&mut self, id: ChatId) {
+        if let Some(chat) = self.get(id) {
+            let folder = chat.project_folder.clone();
+            self.collapsed_projects.remove(&folder);
+            self.active = Some(id);
         }
     }
 
+    pub fn rename(&mut self, id: ChatId, title: &str) -> bool {
+        let title = title.trim();
+        if !title.is_empty()
+            && let Some(chat) = self.get_mut(id)
+        {
+            chat.title = title.to_owned();
+            return true;
+        }
+        false
+    }
+
+    /// Returns whether the removed chat was open.
+    pub fn delete(&mut self, id: ChatId) -> bool {
+        let Some(index) = self.list.iter().position(|chat| chat.id == id) else {
+            return false;
+        };
+        let folder = self.list.remove(index).project_folder;
+        if !self.list.iter().any(|chat| chat.project_folder == folder) {
+            self.collapsed_projects.remove(&folder);
+        }
+        if self.active == Some(id) {
+            self.start_new();
+            return true;
+        }
+        false
+    }
+
     /// Adds the message to the open chat, or starts a chat with it.
-    /// Returns `false` for a message without text and files, which is not sent.
+    /// Returns false for a message without text and files, which is not sent.
     pub fn send(&mut self, text: &str, files: Vec<String>) -> bool {
         let text = text.trim();
         if text.is_empty() && files.is_empty() {
             return false;
         }
-        *self.draft_mut(self.active) = Draft::default();
-        let index = *self.active.get_or_insert_with(|| {
-            // A message of files only is named after the first one.
-            let title = if text.is_empty() { &files[0] } else { text };
-            let mut chat = Chat::titled(title, Vec::new());
-            chat.project_folder = self.new_project_folder.clone();
-            self.list.push(chat);
-            self.list.len() - 1
-        });
         let mut message = Message::user(text);
         message.files = files;
-        self.list[index].messages.push(message);
+        if let Some(chat) = self.active_mut() {
+            chat.draft = Draft::default();
+            chat.messages.push(message);
+        } else {
+            // A message of files only is named after the first one.
+            let title = if text.is_empty() { &message.files[0] } else { text };
+            let mut chat = Chat::titled(title, Vec::new());
+            chat.messages.push(message);
+            chat.project_folder = self.new_project_folder.clone();
+            self.start_draft = Draft::default();
+            self.push(chat);
+        }
         true
     }
 }
@@ -262,7 +385,7 @@ fn title_from(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Chat, Chats, TITLE_LENGTH, title_from};
+    use super::{Chat, ChatId, Chats, TITLE_LENGTH, title_from};
 
     fn texts(chat: &Chat) -> Vec<&str> {
         chat.messages.iter().map(|m| m.text.as_str()).collect()
@@ -345,10 +468,10 @@ mod tests {
         chats.start_new();
         assert!(chats.active().is_none());
         chats.send("b", Vec::new());
-        chats.select(0);
+        chats.select(ChatId(0));
         chats.send("c", Vec::new());
-        chats.select(99); // ignored
-        assert_eq!(chats.active_index(), Some(0));
+        chats.select(ChatId(99)); // ignored
+        assert_eq!(chats.active_id(), Some(ChatId(0)));
         assert_eq!(texts(&chats.list()[0]), ["a", "c"]);
         assert_eq!(texts(&chats.list()[1]), ["b"]);
     }
@@ -359,15 +482,15 @@ mod tests {
 
         let mut chats = Chats::default();
         chats.send("first", Vec::new());
-        chats.draft_mut(Some(0)).text = "reply draft".into();
-        let dialog_owner = chats.active_index();
+        chats.draft_mut(Some(ChatId(0))).unwrap().text = "reply draft".into();
+        let dialog_owner = chats.active_id();
         chats.start_new();
-        chats.draft_mut(None).text = "new chat draft".into();
-        chats.draft_mut(None).add_files(vec!["new.rs".into()]);
-        chats.draft_mut(dialog_owner).add_files(vec!["late.rs".into()]);
+        chats.draft_mut(None).unwrap().text = "new chat draft".into();
+        chats.draft_mut(None).unwrap().add_files(vec!["new.rs".into()]);
+        chats.draft_mut(dialog_owner).unwrap().add_files(vec!["late.rs".into()]);
         assert_eq!(chats.draft().text, "new chat draft");
         assert_eq!(chats.draft().attachments, [PathBuf::from("new.rs")]);
-        chats.select(0);
+        chats.select(ChatId(0));
         assert_eq!(chats.draft().text, "reply draft");
         assert_eq!(chats.draft().attachments, [PathBuf::from("late.rs")]);
         assert!(!chats.send(" ", Vec::new()));
@@ -380,8 +503,8 @@ mod tests {
         chats.start_new();
         assert_eq!(chats.draft(), &super::Draft::default());
         // A start-page file dialog still belongs to the start page after sending.
-        chats.select(0);
-        chats.draft_mut(None).add_files(vec!["start-late.rs".into()]);
+        chats.select(ChatId(0));
+        chats.draft_mut(None).unwrap().add_files(vec!["start-late.rs".into()]);
         assert!(chats.draft().attachments.is_empty());
         chats.start_new();
         assert_eq!(chats.draft().attachments, [PathBuf::from("start-late.rs")]);
@@ -404,9 +527,9 @@ mod tests {
         chats.send("next", Vec::new());
         assert_eq!(chats.active().unwrap().project_folder, Some(folder.clone()));
         chats.new_project_folder = Some(r"D:\Projects\other".into());
-        chats.select(1);
+        chats.select(ChatId(1));
         assert_eq!(chats.active().unwrap().project_folder, Some(folder));
-        chats.select(0);
+        chats.select(ChatId(0));
         assert!(chats.active().unwrap().project_folder.is_none());
     }
 
@@ -416,5 +539,133 @@ mod tests {
         assert_eq!(title.chars().count(), TITLE_LENGTH);
         assert!(title.ends_with('…'));
         assert_eq!(title_from("kurz\nzweite Zeile"), "kurz");
+    }
+
+    #[test]
+    fn deletion_drops_stale_callbacks_and_keeps_surviving_drafts() {
+        use super::{Author, Message};
+        use crate::approval::{Approval, Decision};
+        use crate::run::{ToolCall, ToolState};
+        use std::path::PathBuf;
+
+        let running_chat = |title: &str| {
+            let mut chat = Chat::titled(
+                title,
+                vec![
+                    Message::approval(Approval::new("cargo test", ".")),
+                    Message::tool(ToolCall {
+                        id: "shared-call-id".into(),
+                        name: "run".into(),
+                        summary: "cargo test".into(),
+                        arguments: String::new(),
+                        output: String::new(),
+                        exit_code: None,
+                        state: ToolState::Running,
+                        expanded: false,
+                    }),
+                ],
+            );
+            chat.active_run = Some(0);
+            chat
+        };
+        let mut chats = Chats::with(vec![running_chat("deleted"), running_chat("survivor")]);
+        let removed = chats.list()[0].id();
+        let survivor = chats.active_id().unwrap();
+        chats.draft_mut(None).unwrap().text = "start draft".into();
+        chats.draft_mut(Some(survivor)).unwrap().text = "survivor draft".into();
+
+        chats.select(removed);
+        assert!(chats.delete(removed));
+        assert_eq!(chats.active_id(), None);
+        assert_eq!(chats.draft().text, "start draft");
+        chats.select(survivor);
+        chats.select(removed);
+        assert_eq!(chats.active_id(), Some(survivor));
+        assert!(chats.draft_mut(Some(removed)).is_none());
+        chats
+            .draft_mut(Some(survivor))
+            .unwrap()
+            .add_files(vec!["late.txt".into()]);
+        assert!(!chats.answer_approval(removed, 0, Decision::Allowed));
+        assert!(!chats.toggle_tool(removed, "shared-call-id"));
+        assert_eq!(chats.draft().text, "survivor draft");
+        assert_eq!(chats.draft().attachments, [PathBuf::from("late.txt")]);
+
+        let messages = &chats.active().unwrap().messages;
+        assert!(matches!(&messages[0].author, Author::Approval(request) if request.decision().is_none()));
+        assert!(matches!(&messages[1].author, Author::Tool(call) if !call.expanded));
+        assert!(chats.answer_approval(survivor, 0, Decision::Denied));
+        assert!(chats.toggle_tool(survivor, "shared-call-id"));
+        chats.start_new();
+        chats.send("new chat", Vec::new());
+        assert_ne!(chats.active_id(), Some(removed));
+        assert_ne!(chats.active_id(), Some(survivor));
+    }
+
+    #[test]
+    fn projects_use_full_paths_and_opening_or_creating_expands_the_group() {
+        use std::path::PathBuf;
+
+        let a = PathBuf::from("a/project");
+        let b = PathBuf::from("b/project");
+        let mut chats = Chats::default();
+        for (title, folder) in [
+            ("older a", Some(a.clone())),
+            ("unfiled", None),
+            ("only b", Some(b.clone())),
+            ("newest a", Some(a.clone())),
+        ] {
+            chats.start_new();
+            chats.new_project_folder = folder;
+            chats.send(title, Vec::new());
+        }
+        let groups = chats.project_groups();
+        assert_eq!(
+            groups.iter().map(|group| group.folder).collect::<Vec<_>>(),
+            [Some(a.as_path()), Some(b.as_path()), None]
+        );
+        assert_eq!(
+            groups[0]
+                .chats
+                .iter()
+                .map(|chat| chat.title.as_str())
+                .collect::<Vec<_>>(),
+            ["newest a", "older a"]
+        );
+
+        let id = chats.active_id().unwrap();
+        chats.toggle_project(Some(a.clone()));
+        assert_eq!(chats.active_id(), Some(id));
+        assert!(chats.project_groups()[0].collapsed);
+        chats.select(id);
+        assert!(!chats.project_groups()[0].collapsed);
+        chats.toggle_project(Some(a));
+        chats.start_new();
+        chats.send("new chat in a", Vec::new());
+        assert!(!chats.project_groups()[0].collapsed);
+    }
+
+    #[test]
+    fn search_terms_preserve_full_titles_and_include_both_message_authors() {
+        use super::Message;
+
+        let mut chats = Chats::with(vec![Chat::titled(
+            "A very long title with a unique ending",
+            vec![Message::user("user phrase"), Message::assistant("assistant phrase")],
+        )]);
+        let chat = chats.active().unwrap();
+        assert!(!chat.sidebar_title().contains("ending"));
+        assert_eq!(
+            chat.search_terms().collect::<Vec<_>>(),
+            [
+                "A very long title with a unique ending",
+                "user phrase",
+                "assistant phrase",
+            ]
+        );
+        let id = chat.id();
+        assert!(!chats.rename(id, "   "));
+        assert!(chats.rename(id, "  Renamed chat  "));
+        assert_eq!(chats.active().unwrap().title, "Renamed chat");
     }
 }

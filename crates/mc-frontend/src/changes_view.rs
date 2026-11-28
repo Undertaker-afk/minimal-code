@@ -3,16 +3,17 @@
 use gpui_kit::component::{
     Disableable, IconName, WindowExt,
     button::{Button, ButtonVariants},
-    diff::{Diff, DiffState},
+    diff::{Diff, DiffChangeIndicator, DiffDecoration, DiffGutterMarker, DiffLineRange, DiffSide, DiffState},
 };
 use gpui_kit::*;
 
 use crate::App;
 use crate::changes::ChangedFile;
+use crate::chat::ChatId;
 use crate::theme::{DIFF_DIALOG_HEIGHT, DIFF_DIALOG_MAX_WIDTH, color, control, radius, space, text};
 
 impl App {
-    pub(crate) fn changes_card(&self, files: &[ChangedFile], cx: &mut Context<Self>) -> Div {
+    pub(crate) fn changes_card(&self, chat_id: ChatId, files: &[ChangedFile], cx: &mut Context<Self>) -> Div {
         div()
             .w_full()
             .min_w_0()
@@ -38,7 +39,7 @@ impl App {
                     .child(undo_button("undo-changes")),
             )
             .children(files.iter().enumerate().map(|(index, file)| {
-                Button::new(SharedString::from(format!("changed-file-{index}")))
+                Button::new(SharedString::from(format!("changed-file-{chat_id:?}-{index}")))
                     .ghost()
                     .w_full()
                     .min_h(px(control::ROW))
@@ -53,11 +54,18 @@ impl App {
                             .child(div().flex_1().min_w_0().truncate().child(file.preview.path().clone()))
                             .child(
                                 div()
+                                    .flex()
                                     .flex_shrink_0()
-                                    .child(format!("+{} −{}", file.added, file.removed)),
+                                    .gap(px(space::S2))
+                                    .child(div().text_color(color::DIFF_ADDED).child(format!("+{}", file.added)))
+                                    .child(
+                                        div()
+                                            .text_color(color::DIFF_REMOVED)
+                                            .child(format!("−{}", file.removed)),
+                                    ),
                             ),
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_changes(index, window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_changes(chat_id, index, window, cx)))
             }))
             .child(
                 div()
@@ -67,8 +75,14 @@ impl App {
             )
     }
 
-    pub(crate) fn open_changes(&mut self, file_index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if window.has_active_dialog(cx) {
+    pub(crate) fn open_changes(
+        &mut self,
+        chat_id: ChatId,
+        file_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.has_active_dialog(cx) || self.chats.active_id() != Some(chat_id) {
             return;
         }
         let Some(chat) = self.chats.active().filter(|chat| !chat.changes.is_empty()) else {
@@ -80,6 +94,12 @@ impl App {
         let path = file.preview.path().clone();
         let previews = chat.changes.iter().map(|file| file.preview.clone()).collect::<Vec<_>>();
         let truncated = chat.changes.iter().any(|file| file.truncated);
+        // GPUI's global success/danger colors are used by other controls.
+        let lines: Vec<_> = chat
+            .changes
+            .iter()
+            .flat_map(|file| file.changed_lines.iter().cloned())
+            .collect();
         let state = cx.new(|cx| {
             DiffState::new(previews, cx)
                 .with_context_lines(None)
@@ -131,10 +151,35 @@ impl App {
                         .child(
                             div().flex_1().min_h_0().min_w_0().child(
                                 Diff::new(&state)
-                                    // Syntect is available, but colored syntax would
-                                    // violate this app's monochrome design.
                                     .syntax_highlight(false)
-                                    .soft_wrap(false),
+                                    .soft_wrap(false)
+                                    .change_background(false)
+                                    .change_indicator(DiffChangeIndicator::None)
+                                    .decorations(lines.iter().map(|line| {
+                                        let background = match line.side() {
+                                            DiffSide::Original => color::DIFF_REMOVED_ROW,
+                                            DiffSide::Modified => color::DIFF_ADDED_ROW,
+                                        };
+                                        DiffDecoration::new(DiffLineRange::new(
+                                            line.path().clone(),
+                                            line.side(),
+                                            line.line(),
+                                            line.line(),
+                                        ))
+                                        .with_background(background)
+                                    }))
+                                    .gutter_markers(
+                                        lines.iter().enumerate().map(|(index, line)| {
+                                            DiffGutterMarker::new(("diff-sign", index), line.clone())
+                                        }),
+                                    )
+                                    .render_gutter_marker(|marker, _, _| {
+                                        let (sign, color) = match marker.position().side() {
+                                            DiffSide::Original => ("−", color::DIFF_REMOVED),
+                                            DiffSide::Modified => ("+", color::DIFF_ADDED),
+                                        };
+                                        div().text_color(color).child(sign)
+                                    }),
                             ),
                         ),
                 )

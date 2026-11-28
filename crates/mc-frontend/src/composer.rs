@@ -21,7 +21,8 @@ impl App {
     pub(crate) fn composer(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_empty = self.prompt.read(cx).value().trim().is_empty() && self.chats.draft().attachments.is_empty();
         let is_focused = self.prompt.focus_handle(cx).is_focused(window);
-        let on_start_page = self.chats.active().is_none();
+        let target = self.chats.active_id();
+        let on_start_page = target.is_none();
         let running = self.chats.active().is_some_and(|chat| chat.is_running());
 
         // Over the moving dots the pane is frosted glass. Over text it is
@@ -54,7 +55,11 @@ impl App {
             .size(px(control::ROUND_SMALL))
             .icon(attachments::paperclip())
             .tooltip("Attach files")
-            .on_click(cx.listener(|this, _, window, cx| this.pick_files(window, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if this.chats.active_id() == target {
+                    this.pick_files(window, cx);
+                }
+            }));
         let input = div()
             .min_w_0()
             .px(px(space::S1))
@@ -75,6 +80,9 @@ impl App {
             .tooltip(if running { "Stop run" } else { "Send (Enter)" })
             .disabled(!running && is_empty)
             .on_click(cx.listener(move |this, _, window, cx| {
+                if this.chats.active_id() != target {
+                    return;
+                }
                 if running {
                     this.stop_run(cx);
                 } else {

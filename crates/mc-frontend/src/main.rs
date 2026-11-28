@@ -8,6 +8,7 @@ mod attachments;
 mod changes;
 mod changes_view;
 mod chat;
+mod chat_management;
 mod chat_view;
 mod composer;
 mod dot_matrix;
@@ -20,10 +21,11 @@ mod sidebar_size;
 mod theme;
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use chat::Chats;
+use chat::{ChatId, Chats};
 use gpui_kit::component::{
     ActiveTheme, IconName, TitleBar, WindowExt,
     button::{Button, ButtonVariants},
@@ -135,8 +137,10 @@ impl App {
 
     fn save_draft(&mut self, cx: &Context<Self>) {
         let text = self.prompt.read(cx).value().to_string();
-        let target = self.chats.active_index();
-        self.chats.draft_mut(target).text = text;
+        let target = self.chats.active_id();
+        if let Some(draft) = self.chats.draft_mut(target) {
+            draft.text = text;
+        }
     }
 
     fn stop_run(&mut self, cx: &mut Context<Self>) {
@@ -160,9 +164,17 @@ impl App {
         self.focus_prompt(window, cx);
     }
 
-    fn open_chat(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn new_chat_in_project(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.chats.new_project_folder = Some(folder);
+        self.new_chat(window, cx);
+    }
+
+    fn open_chat(&mut self, id: ChatId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chats.get(id).is_none() {
+            return;
+        }
         self.save_draft(cx);
-        self.chats.select(index);
+        self.chats.select(id);
         self.restore_draft(window, cx);
         self.messages_scroll.scroll_to_bottom();
         self.focus_prompt(window, cx);
@@ -196,14 +208,18 @@ impl App {
         }
         let state = cx.new(|cx| CommandState::new(window, cx));
         // Newest first, like the sidebar.
-        let titles: Vec<(usize, SharedString)> = self
+        let (chat_ids, items): (Vec<_>, Vec<_>) = self
             .chats
             .list()
             .iter()
-            .enumerate()
             .rev()
-            .map(|(index, chat)| (index, chat.title.clone().into()))
-            .collect();
+            .map(|chat| {
+                let item = CommandItem::new()
+                    .label(chat.title.clone())
+                    .keywords(chat.search_terms().map(SharedString::from));
+                (chat.id(), item)
+            })
+            .unzip();
         let app = cx.entity();
         let needs_focus = Cell::new(true);
 
@@ -215,12 +231,12 @@ impl App {
             let (shift, width) = app.read(cx).palette_frame(window);
             let app = app.clone();
             // The two commands come first, then the chats.
-            let indices: Vec<usize> = titles.iter().map(|(index, _)| *index).collect();
+            let chat_ids = chat_ids.clone();
             let command = Command::new(&state)
                 .placeholder("Search chats or choose a command …")
                 .item(CommandItem::new().label("New chat").icon(IconName::Plus))
                 .item(CommandItem::new().label("Settings").icon(IconName::Settings))
-                .items(titles.iter().map(|(_, title)| CommandItem::new().label(title.clone())))
+                .items(items.clone())
                 .on_confirm(move |path, window, cx| {
                     window.close_dialog(cx);
                     app.update(cx, |this, cx| match path.row {
@@ -234,8 +250,8 @@ impl App {
                         }
                         row => {
                             let row = row - 2;
-                            if let Some(&index) = indices.get(row) {
-                                this.open_chat(index, window, cx);
+                            if let Some(&id) = chat_ids.get(row) {
+                                this.open_chat(id, window, cx);
                             }
                         }
                     });
@@ -275,6 +291,8 @@ impl App {
         TitleBar::new().child(
             div()
                 .flex()
+                .flex_1()
+                .min_w_0()
                 .items_center()
                 .gap(px(space::S2))
                 .pl(px(space::S2))
@@ -288,7 +306,14 @@ impl App {
                         .occlude()
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                 )
-                .children(title.map(|title| div().text_size(px(text::SM)).text_color(color::TEXT_MUTED).child(title)))
+                .children(title.map(|title| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(text::SM))
+                        .text_color(color::TEXT_MUTED)
+                        .child(title)
+                }))
                 .children(folder.map(|path| {
                     Button::new("chat-project-folder")
                         .ghost()
@@ -315,7 +340,7 @@ impl Render for App {
             .flex_1()
             .min_h_0()
             .when(self.sidebar_size.is_open(), |this| {
-                this.child(self.resizable_sidebar(sidebar_width, cx))
+                this.child(self.resizable_sidebar(sidebar_width, window, cx))
             })
             // The page is a panel set into the darker frame.
             .child(
@@ -408,7 +433,11 @@ fn main() {
             } else if show_diff {
                 let app = app.clone();
                 window.defer(cx, move |window, cx| {
-                    app.update(cx, |this, cx| this.open_changes(0, window, cx));
+                    app.update(cx, |this, cx| {
+                        if let Some(id) = this.chats.active_id() {
+                            this.open_changes(id, 0, window, cx);
+                        }
+                    });
                 });
             }
             app

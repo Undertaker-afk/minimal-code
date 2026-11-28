@@ -1,14 +1,19 @@
-//! The sidebar: logo, the two main actions and the recent chats.
+//! The sidebar: logo, the two main actions and chats grouped by project.
 
 use gpui_kit::component::{
     Icon, IconName,
+    button::{Button, ButtonVariants},
     kbd::Kbd,
-    sidebar::{Sidebar, SidebarCollapsible, SidebarGroup, SidebarMenu, SidebarMenuItem},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
+    scroll::ScrollableElement,
+    sidebar::{SidebarItem, SidebarMenu, SidebarMenuItem},
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::theme::{color, control, space, text};
-use crate::{App, dot_matrix};
+use crate::chat::{Chat, ChatId, ProjectGroup};
+use crate::theme::{color, control, radius, space, text};
+use crate::{App, attachments, dot_matrix};
 
 pub const LOGO_TEXT: &str = "minimal code_";
 /// The logo always has this size. Its 67 dot columns are exactly 2 apart, so
@@ -35,7 +40,7 @@ fn row(item: SidebarMenuItem) -> SidebarMenuItem {
 }
 
 impl App {
-    pub(crate) fn sidebar(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn sidebar(&self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let logo = div()
             .px(px(space::S2))
             .pt(px(space::S2))
@@ -60,41 +65,156 @@ impl App {
                     cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
                 )));
 
-        let active = self.chats.active_index();
-        let recent: Vec<SidebarMenuItem> = self
-            .chats
-            .list()
-            .iter()
-            .enumerate()
-            .rev()
-            .map(|(index, chat)| {
-                row(SidebarMenuItem::new(chat.title.clone())
-                    .active(active == Some(index))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_chat(index, window, cx))))
-            })
-            .collect();
-
-        let mut groups = vec![SidebarGroup::new("").child(actions)];
-        if !recent.is_empty() {
-            groups.push(SidebarGroup::new("Recent chats").child(SidebarMenu::new().children(recent)));
-        }
-
-        Sidebar::new("sidebar")
+        let actions = actions
+            .flex_shrink_0()
+            .render("sidebar-actions", window, cx)
+            .into_any_element();
+        div()
             .w(px(width))
-            .collapsible(SidebarCollapsible::None)
-            .header(logo)
-            .children(groups)
+            .h_full()
+            .flex()
+            .flex_col()
+            .px(px(space::S3))
+            .pt(px(space::S3))
+            .gap(px(space::S3))
+            .child(logo)
+            .child(
+                div()
+                    .id("sidebar")
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::S3))
+                    .pb(px(space::S3))
+                    .child(actions)
+                    .children(
+                        self.chats
+                            .project_groups()
+                            .into_iter()
+                            .map(|group| self.project_group(group, cx)),
+                    )
+                    .overflow_y_scrollbar(),
+            )
+    }
+
+    fn project_group(&self, group: ProjectGroup<'_>, cx: &mut Context<Self>) -> Div {
+        let label = group.folder.map_or_else(|| "No project".into(), attachments::file_name);
+        let path = group.folder.map(|path| path.to_string_lossy().into_owned());
+        let folder = group.folder.map(ToOwned::to_owned);
+        let group_id = SharedString::from(format!("project-{folder:?}"));
+        let new_chat = folder.clone().map(|folder| {
+            Button::new(SharedString::from(format!("{group_id}-new")))
+                .ghost()
+                .size(px(control::ROW))
+                .icon(IconName::Plus)
+                .accessibility_label(format!("New chat in {label}"))
+                .tooltip("New chat in this project")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.new_chat_in_project(folder.clone(), window, cx);
+                }))
+        });
+        let toggle = Button::new(group_id)
+            .ghost()
+            .h(px(control::ROW))
+            .flex_1()
+            .min_w_0()
+            .px(px(space::S2))
+            .accessibility_label(format!(
+                "{} {label}",
+                if group.collapsed { "Expand" } else { "Collapse" }
+            ))
+            .when_some(path, Button::tooltip)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S2))
+                    .w_full()
+                    .min_w_0()
+                    .child(icon(if group.collapsed {
+                        IconName::ChevronRight
+                    } else {
+                        IconName::ChevronDown
+                    }))
+                    .child(icon(IconName::Folder))
+                    .child(div().min_w_0().truncate().child(label)),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.chats.toggle_project(folder.clone());
+                cx.notify();
+            }));
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .min_w_0()
+            .child(div().flex().items_center().child(toggle).children(new_chat))
+            .when(!group.collapsed, |this| {
+                this.children(group.chats.into_iter().map(|chat| self.chat_row(chat, cx)))
+            })
+    }
+
+    fn chat_row(&self, chat: &Chat, cx: &mut Context<Self>) -> AnyElement {
+        let id = chat.id();
+        let active = self.chats.active_id() == Some(id);
+        let app = cx.entity();
+        let context_owner = app.clone();
+        div()
+            .id(("chat-row", id.0))
+            .flex()
+            .min_w_0()
+            .items_center()
+            .pl(px(space::S3))
+            .rounded(px(radius::SM))
+            .when(active, |this| this.bg(color::HOVER))
+            .child(
+                Button::new(("open-chat", id.0))
+                    .ghost()
+                    .h(px(control::ROW))
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(space::S2))
+                    .accessibility_label(chat.title.clone())
+                    .tooltip(chat.title.clone())
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(if active { color::TEXT } else { color::TEXT_MUTED })
+                            .child(chat.sidebar_title()),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_chat(id, window, cx))),
+            )
+            .child(
+                Button::new(("chat-actions", id.0))
+                    .ghost()
+                    .size(px(control::ROW))
+                    .icon(IconName::Ellipsis)
+                    .accessibility_label(format!("Actions for {}", chat.title))
+                    .tooltip("Chat actions")
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| chat_menu(menu, id, &app)),
+            )
+            .context_menu(move |menu, _, _| chat_menu(menu, id, &context_owner))
+            .into_any_element()
     }
 
     /// The sidebar with the edge that resizes it. Dragging it far to the left
     /// hides the sidebar; the drag itself is followed in `App::render`.
-    pub(crate) fn resizable_sidebar(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn resizable_sidebar(
+        &self,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         div()
             .relative()
             .flex()
             .flex_shrink_0()
             .h_full()
-            .child(self.sidebar(width, cx))
+            .child(self.sidebar(width, window, cx))
             .child(
                 div()
                     .id("sidebar-edge")
@@ -108,4 +228,29 @@ impl App {
                     .on_drag(SidebarEdge, |_, _, _, cx| cx.new(|_| Empty)),
             )
     }
+}
+
+fn chat_menu(menu: PopupMenu, id: ChatId, owner: &Entity<App>) -> PopupMenu {
+    let app = owner.clone();
+    let delete_owner = owner.clone();
+    menu.item(
+        PopupMenuItem::element(|_, _| div().min_h(px(control::ROW)).flex().items_center().child("Rename")).on_click(
+            move |_, window, cx| {
+                let app = app.clone();
+                window.defer(cx, move |window, cx| {
+                    app.update(cx, |this, cx| this.rename_chat(id, window, cx));
+                });
+            },
+        ),
+    )
+    .item(
+        PopupMenuItem::element(|_, _| div().min_h(px(control::ROW)).flex().items_center().child("Delete")).on_click(
+            move |_, window, cx| {
+                let app = delete_owner.clone();
+                window.defer(cx, move |window, cx| {
+                    app.update(cx, |this, cx| this.confirm_delete_chat(id, window, cx));
+                });
+            },
+        ),
+    )
 }

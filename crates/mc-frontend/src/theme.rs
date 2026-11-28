@@ -38,9 +38,10 @@ pub mod color {
     pub const SHADOW: Hsla = gray(0., 1.);
     /// Selected text, clearly lighter than every surface.
     pub const SELECTION: Hsla = gray(1., 0.25);
-    /// The diff component uses these for signs and translucent row backgrounds.
-    pub const DIFF_ADDED: Hsla = gray(1., 1.);
-    pub const DIFF_REMOVED: Hsla = gray(0.42, 1.);
+    pub const DIFF_ADDED: Hsla = gpui_kit::hsla(0.40, 0.49, 0.69, 1.);
+    pub const DIFF_REMOVED: Hsla = gpui_kit::hsla(0.01, 0.63, 0.73, 1.);
+    pub const DIFF_ADDED_ROW: Hsla = gpui_kit::hsla(0.40, 0.40, 0.15, 1.);
+    pub const DIFF_REMOVED_ROW: Hsla = gpui_kit::hsla(0.01, 0.43, 0.17, 1.);
 }
 
 pub mod radius {
@@ -96,6 +97,8 @@ pub const FROST_OPACITY: f32 = 0.80;
 /// Tool arguments and output scroll within this height in the transcript.
 pub const TOOL_OUTPUT_HEIGHT: f32 = 240.;
 
+pub const CHAT_DIALOG_WIDTH: f32 = 400.;
+
 /// The diff dialog fits within the minimum window, including its title/close row.
 pub const DIFF_DIALOG_MAX_WIDTH: f32 = 1100.;
 pub const DIFF_DIALOG_HEIGHT: f32 = 0.60;
@@ -144,8 +147,10 @@ pub fn install(cx: &mut App) {
     theme.input = color::BORDER_STRONG;
     theme.ring = color::BORDER_STRONG;
     theme.selection = color::SELECTION;
-    theme.success = color::DIFF_ADDED;
-    theme.danger = color::DIFF_REMOVED;
+    theme.success = color::TEXT;
+    theme.danger = color::HOVER;
+    theme.danger_active = color::RAISED;
+    theme.danger_foreground = color::TEXT;
     theme.popover = color::BACKGROUND;
     theme.list_active = color::HOVER;
     theme.sidebar = color::SURFACE;
