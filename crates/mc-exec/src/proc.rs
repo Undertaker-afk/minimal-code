@@ -84,6 +84,16 @@ impl Process {
     /// A `try_wait` error is treated as "still running" so a status glitch cannot
     /// skip the kill.
     pub fn kill_tree(&mut self) -> io::Result<()> {
+        let result = self.kill_tree_inner();
+        // The leader can exit on Ctrl-C while background members of its process
+        // group (which ignore SIGINT in non-interactive shells) keep running:
+        // always finish the whole group on Unix. ESRCH on an empty group is harmless.
+        #[cfg(unix)]
+        interrupt_group(self.pid, libc::SIGKILL);
+        result
+    }
+
+    fn kill_tree_inner(&mut self) -> io::Result<()> {
         if self.exited_now() {
             return Ok(());
         }
