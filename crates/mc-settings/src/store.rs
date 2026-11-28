@@ -21,7 +21,7 @@ use crate::paths::normalise_key;
 use crate::settings::Settings;
 
 /// Delays used when Windows briefly holds the destination file open during rename.
-const SHARING_RETRY_DELAYS_MS: &[u64] = &[10, 20, 40, 80, 150];
+const SHARING_RETRY_DELAYS_MS: &[u64] = &[5, 10, 20, 40, 80, 120, 180, 250, 350, 450];
 
 static PATH_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
 
