@@ -1,0 +1,12 @@
+[package]
+name = "mc-checklist"
+description = "Session task list: stable ids, status transitions, delta operations, revision checks, compact events"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
