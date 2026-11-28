@@ -1,4 +1,4 @@
-﻿//! Append-only token/cost ledger (PLAN.md §13.1).
+//! Append-only token/cost ledger (PLAN.md §13.1).
 //!
 //! The ledger is the source of truth for cost and token accounting. It stores
 //! one JSON object per line (JSONL). The in-memory [`LedgerIndex`] can be built
@@ -234,9 +234,7 @@ impl Ledger {
         self.writer
             .write_all(b"\n")
             .map_err(|e| TokenError::io(&self.path, e))?;
-        self.writer
-            .flush()
-            .map_err(|e| TokenError::io(&self.path, e))
+        self.writer.flush().map_err(|e| TokenError::io(&self.path, e))
     }
 
     /// Appends and records an event in an index.
@@ -259,11 +257,7 @@ impl Ledger {
                 continue;
             }
             let event: LedgerEvent = serde_json::from_str(trimmed).map_err(|e| {
-                TokenError::InvalidRegistry(format!(
-                    "invalid ledger JSON at {}:{}: {e}",
-                    path.display(),
-                    lineno + 1
-                ))
+                TokenError::InvalidRegistry(format!("invalid ledger JSON at {}:{}: {e}", path.display(), lineno + 1))
             })?;
             events.push(event);
         }
@@ -419,10 +413,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_path(name: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         std::env::temp_dir().join(format!("mc-tokens-{name}-{nanos}.jsonl"))
     }
 

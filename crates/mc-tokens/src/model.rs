@@ -1,4 +1,4 @@
-﻿//! Model registry and pricing.
+//! Model registry and pricing.
 //!
 //! The registry is loaded from TOML (PLAN.md §9.6). It is the single source of
 //! truth for context windows, pricing, tokenizer selection and per-model routing
@@ -160,17 +160,14 @@ impl ModelRegistry {
 
     /// Returns a model or an unknown-model error.
     pub fn require(&self, id: &str) -> Result<&ModelSpec> {
-        self.get(id)
-            .ok_or_else(|| TokenError::UnknownModel(id.to_owned()))
+        self.get(id).ok_or_else(|| TokenError::UnknownModel(id.to_owned()))
     }
 
     /// Validates semantic constraints.
     pub fn validate(&self) -> Result<()> {
         for (id, spec) in &self.models {
             if id.trim().is_empty() {
-                return Err(TokenError::InvalidRegistry(
-                    "model id must not be empty".to_owned(),
-                ));
+                return Err(TokenError::InvalidRegistry("model id must not be empty".to_owned()));
             }
             spec.tokenizer_kind()?;
             if let Some(price) = spec.price {

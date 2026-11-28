@@ -23,8 +23,7 @@ impl TempDir {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("mc-exec-{}-{}-{n}", std::process::id(), nanos));
+        let path = std::env::temp_dir().join(format!("mc-exec-{}-{}-{n}", std::process::id(), nanos));
         fs::create_dir_all(&path).unwrap();
         Self(path)
     }
@@ -50,26 +49,19 @@ fn sh(windows: &str, unix: &str) -> String {
 
 fn finished(outcome: Outcome) -> (i32, String, String) {
     match outcome {
-        Outcome::Finished {
-            exit_code, output, ..
-        } => (
+        Outcome::Finished { exit_code, output, .. } => (
             exit_code,
             String::from_utf8_lossy(&output.stdout_bytes()).into_owned(),
             String::from_utf8_lossy(&output.stderr_bytes()).into_owned(),
         ),
-        Outcome::Running {
-            job_id,
-            output_so_far,
-        } => panic!("still running as {job_id}: {}", output_so_far.text()),
+        Outcome::Running { job_id, output_so_far } => panic!("still running as {job_id}: {}", output_so_far.text()),
     }
 }
 
 fn expect_running(outcome: Outcome) -> JobId {
     match outcome {
         Outcome::Running { job_id, .. } => job_id,
-        Outcome::Finished {
-            exit_code, output, ..
-        } => panic!("finished early ({exit_code}): {}", output.text()),
+        Outcome::Finished { exit_code, output, .. } => panic!("finished early ({exit_code}): {}", output.text()),
     }
 }
 
@@ -115,13 +107,7 @@ fn exit_codes_propagate() {
     if cfg!(windows) {
         let (code, stdout, stderr) = finished(
             session
-                .start(
-                    "cmd /c exit 4",
-                    dir.path(),
-                    false,
-                    Some(Duration::from_secs(30)),
-                    None,
-                )
+                .start("cmd /c exit 4", dir.path(), false, Some(Duration::from_secs(30)), None)
                 .expect("cmd"),
         );
         assert_eq!(code, 4, "stdout={stdout} stderr={stderr}");
@@ -161,12 +147,7 @@ fn kill_reaps_a_child_tree() {
     let session = Session::new().expect("shell");
     let pid_path = dir.path().join("grandchild.pid");
     let script = if cfg!(windows) {
-        let shell = session
-            .shell()
-            .path
-            .display()
-            .to_string()
-            .replace('\'', "''");
+        let shell = session.shell().path.display().to_string().replace('\'', "''");
         let pid_file = pid_path.display().to_string().replace('\'', "''");
         format!(
             "$p = New-Object System.Diagnostics.ProcessStartInfo\n\
@@ -224,9 +205,7 @@ fn wait_for_pid(path: &Path, session: &Session) -> u32 {
 
 fn pid_alive(shell: &Path, pid: u32) -> bool {
     if cfg!(windows) {
-        let script = format!(
-            "if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ exit 0 }} else {{ exit 1 }}"
-        );
+        let script = format!("if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ exit 0 }} else {{ exit 1 }}");
         Command::new(shell)
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .stdin(std::process::Stdio::null())
@@ -280,13 +259,7 @@ fn environment_is_scrubbed() {
     );
     let (code, stdout, stderr) = finished(
         session
-            .start(
-                &script,
-                dir.path(),
-                false,
-                Some(Duration::from_secs(30)),
-                None,
-            )
+            .start(&script, dir.path(), false, Some(Duration::from_secs(30)), None)
             .expect("start"),
     );
     assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
@@ -304,30 +277,21 @@ fn environment_is_scrubbed() {
         ("HAS_PATH", "True"),
     ] {
         assert!(
-            stdout
-                .lines()
-                .any(|line| line.trim() == format!("{key}={value}")),
+            stdout.lines().any(|line| line.trim() == format!("{key}={value}")),
             "missing {key}={value} in:\n{stdout}"
         );
     }
     if cfg!(windows) {
         assert!(
-            stdout
-                .lines()
-                .any(|line| line.trim() == "HAS_USERNAME=False"),
+            stdout.lines().any(|line| line.trim() == "HAS_USERNAME=False"),
             "{stdout}"
         );
         assert!(
-            stdout
-                .lines()
-                .any(|line| line.trim() == "HAS_APPDATA=False"),
+            stdout.lines().any(|line| line.trim() == "HAS_APPDATA=False"),
             "{stdout}"
         );
     } else {
-        assert!(
-            stdout.lines().any(|line| line.trim() == "HAS_USER=False"),
-            "{stdout}"
-        );
+        assert!(stdout.lines().any(|line| line.trim() == "HAS_USER=False"), "{stdout}");
     }
 }
 
@@ -427,10 +391,7 @@ fn too_many_jobs_and_unknown_job() {
     let err = session
         .start(&sleep, dir.path(), false, Some(Duration::ZERO), None)
         .expect_err("cap");
-    assert!(matches!(
-        err,
-        mc_exec::Error::TooManyJobs { live: 2, max: 2 }
-    ));
+    assert!(matches!(err, mc_exec::Error::TooManyJobs { live: 2, max: 2 }));
 
     let err = session
         .r#continue(JobId(999), b"", Some(Duration::ZERO))
@@ -513,10 +474,7 @@ fn stdout_and_stderr_stay_separate() {
             None,
         )
         .expect("start");
-    let Outcome::Finished {
-        output, exit_code, ..
-    } = outcome
-    else {
+    let Outcome::Finished { output, exit_code, .. } = outcome else {
         panic!("expected finished");
     };
     assert_eq!(exit_code, 0);
@@ -524,12 +482,7 @@ fn stdout_and_stderr_stay_separate() {
     let stderr = String::from_utf8_lossy(&output.stderr_bytes()).into_owned();
     assert!(stdout.contains("out-line"), "{stdout}");
     assert!(stderr.contains("err-line"), "{stderr}");
-    assert!(
-        output
-            .lines
-            .iter()
-            .any(|line| line.stream == Stream::Stderr)
-    );
+    assert!(output.lines.iter().any(|line| line.stream == Stream::Stderr));
 }
 
 #[test]

@@ -85,9 +85,7 @@ fn compress_test_output(input: &str) -> String {
             out.push(line);
             continue;
         }
-        if trimmed.starts_with("test ")
-            && (trimmed.contains("FAILED") || trimmed.contains("ignored"))
-        {
+        if trimmed.starts_with("test ") && (trimmed.contains("FAILED") || trimmed.contains("ignored")) {
             out.push(line);
         }
     }
@@ -121,11 +119,9 @@ pub struct Pytest;
 fn is_pytest_summary(trimmed: &str) -> bool {
     let first = trimmed.as_bytes().first().is_some_and(u8::is_ascii_digit);
     first
-        && [
-            "failed", "passed", "error", "skipped", "warnings", "warning",
-        ]
-        .iter()
-        .any(|word| trimmed.contains(word))
+        && ["failed", "passed", "error", "skipped", "warnings", "warning"]
+            .iter()
+            .any(|word| trimmed.contains(word))
         && trimmed.contains(" in ")
 }
 
@@ -201,8 +197,7 @@ impl Compressor for JestVitest {
                 in_detail = false;
                 continue;
             }
-            if in_detail && (line.starts_with(' ') || line.starts_with('\t') || trimmed.is_empty())
-            {
+            if in_detail && (line.starts_with(' ') || line.starts_with('\t') || trimmed.is_empty()) {
                 out.push(line);
                 continue;
             }
@@ -252,11 +247,7 @@ impl Compressor for Tsc {
 
         let mut out: Vec<String> = Vec::new();
         for (file, details) in groups {
-            let noun = if details.len() == 1 {
-                "error"
-            } else {
-                "errors"
-            };
+            let noun = if details.len() == 1 { "error" } else { "errors" };
             out.push(format!("{file} ({} {noun})", details.len()));
             out.extend(details.into_iter().map(|d| format!("  {d}")));
         }
@@ -308,18 +299,12 @@ impl Compressor for Generic {
 
 fn basename(token: &str) -> String {
     let name = token.rsplit(['/', '\\']).next().unwrap_or(token);
-    name.strip_suffix(".exe")
-        .unwrap_or(name)
-        .to_ascii_lowercase()
+    name.strip_suffix(".exe").unwrap_or(name).to_ascii_lowercase()
 }
 
 /// Pick a compressor from the command line, falling back to output sniffing.
 pub fn select_compressor(command: Option<&str>, output: &str) -> &'static dyn Compressor {
-    let tokens: Vec<String> = command
-        .unwrap_or("")
-        .split_whitespace()
-        .map(basename)
-        .collect();
+    let tokens: Vec<String> = command.unwrap_or("").split_whitespace().map(basename).collect();
     let first = tokens.first().map(String::as_str).unwrap_or("");
     let has = |needle: &str| tokens.iter().any(|t| t == needle);
 
@@ -446,53 +431,29 @@ mod tests {
 
     #[test]
     fn selection_by_command() {
-        assert_eq!(
-            select_compressor(Some("cargo build"), "").name(),
-            "cargo/rustc"
-        );
+        assert_eq!(select_compressor(Some("cargo build"), "").name(), "cargo/rustc");
         assert_eq!(
             select_compressor(Some("cargo test -p mc-shape"), "").name(),
             "cargo test"
         );
-        assert_eq!(
-            select_compressor(Some("cargo nextest run"), "").name(),
-            "nextest"
-        );
-        assert_eq!(
-            select_compressor(Some("python -m pytest"), "").name(),
-            "pytest"
-        );
-        assert_eq!(
-            select_compressor(Some("npx vitest run"), "").name(),
-            "jest/vitest"
-        );
+        assert_eq!(select_compressor(Some("cargo nextest run"), "").name(), "nextest");
+        assert_eq!(select_compressor(Some("python -m pytest"), "").name(), "pytest");
+        assert_eq!(select_compressor(Some("npx vitest run"), "").name(), "jest/vitest");
         assert_eq!(
             select_compressor(Some("./node_modules/.bin/tsc --noEmit"), "").name(),
             "tsc"
         );
-        assert_eq!(
-            select_compressor(Some("pnpm install"), "").name(),
-            "npm/pnpm"
-        );
+        assert_eq!(select_compressor(Some("pnpm install"), "").name(), "npm/pnpm");
         assert_eq!(select_compressor(Some("echo hi"), "").name(), "generic");
     }
 
     #[test]
     fn selection_by_output_sniffing() {
-        assert_eq!(
-            select_compressor(None, CARGO_BUILD_NOISE).name(),
-            "cargo/rustc"
-        );
-        assert_eq!(
-            select_compressor(None, CARGO_TEST_FAIL).name(),
-            "cargo test"
-        );
+        assert_eq!(select_compressor(None, CARGO_BUILD_NOISE).name(), "cargo/rustc");
+        assert_eq!(select_compressor(None, CARGO_TEST_FAIL).name(), "cargo test");
         assert_eq!(select_compressor(None, PYTEST_FAIL).name(), "pytest");
         assert_eq!(select_compressor(None, JEST_FAIL).name(), "jest/vitest");
         assert_eq!(select_compressor(None, TSC_DIAGS).name(), "tsc");
-        assert_eq!(
-            select_compressor(None, "just some text\n").name(),
-            "generic"
-        );
+        assert_eq!(select_compressor(None, "just some text\n").name(), "generic");
     }
 }

@@ -2,9 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use mc_core::{PathKey, Tag};
-use mc_search::{
-    SearchError, SearchRequest, Xxh3TagProvider, default_tag, search, search_with_tags,
-};
+use mc_search::{SearchError, SearchRequest, Xxh3TagProvider, default_tag, search, search_with_tags};
 use tempfile::TempDir;
 
 fn write_file(root: &Path, rel: &str, content: &[u8]) {
@@ -56,10 +54,7 @@ fn basic_folding_and_edit_ready_output() {
     assert_eq!(res.output, expected);
     assert_eq!(res.displayed_matches, 2);
     assert_eq!(res.files.len(), 2);
-    assert_eq!(
-        res.files[0].path,
-        PathKey("crates/edit/src/apply.rs".into())
-    );
+    assert_eq!(res.files[0].path, PathKey("crates/edit/src/apply.rs".into()));
     assert_eq!(res.files[0].tag, Some(tag_apply));
     assert_eq!(res.files[0].line_numbers(), vec![27]);
     assert_eq!(
@@ -126,10 +121,7 @@ line 10
     assert_eq!(res.output, expected);
     assert_eq!(res.files[0].line_numbers(), vec![2, 3, 4, 5, 6, 8, 9, 10]);
     let match_flags: Vec<bool> = res.files[0].lines.iter().map(|l| l.is_match).collect();
-    assert_eq!(
-        match_flags,
-        vec![false, true, false, true, false, false, true, false]
-    );
+    assert_eq!(match_flags, vec![false, true, false, true, false, false, true, false]);
 
     // Skipping the first match with ctx=1 renders line 3 as context for match at line 5? No, ctx=1 for line 5 is line 4.
     // With ctx=2 and skip=1, line 3 (a skipped match) becomes before-context ` 3:hit alpha` for line 5!
@@ -142,10 +134,7 @@ line 10
         },
     )
     .unwrap();
-    assert_eq!(
-        res_skip_ctx.files[0].line_numbers(),
-        vec![3, 4, 5, 6, 7, 8, 9, 10]
-    );
+    assert_eq!(res_skip_ctx.files[0].line_numbers(), vec![3, 4, 5, 6, 7, 8, 9, 10]);
     assert!(!res_skip_ctx.files[0].lines[0].is_match);
     assert!(res_skip_ctx.output.contains("  3:hit alpha"));
     assert!(res_skip_ctx.output.contains(" *5:hit beta"));
@@ -165,10 +154,7 @@ fn per_file_cap_5_overflow_and_single_file_pagination() {
     assert_eq!(res1.displayed_matches, 5);
     assert_eq!(res1.files[0].line_numbers(), vec![1, 2, 3, 4, 5]);
     assert_eq!(res1.files[0].remaining_in_file, 7);
-    assert!(
-        res1.output
-            .contains("+7 more in file; search path=src/many.rs")
-    );
+    assert!(res1.output.contains("+7 more in file; search path=src/many.rs"));
     assert!(res1.output.ends_with("[5 matches in 1 file]"));
 
     // Page 2 with skip=5 on that file.
@@ -183,10 +169,7 @@ fn per_file_cap_5_overflow_and_single_file_pagination() {
     .unwrap();
     assert_eq!(res2.files[0].line_numbers(), vec![6, 7, 8, 9, 10]);
     assert_eq!(res2.files[0].remaining_in_file, 2);
-    assert!(
-        res2.output
-            .contains("+2 more in file; search path=src/many.rs")
-    );
+    assert!(res2.output.contains("+2 more in file; search path=src/many.rs"));
 
     // Page 3 with skip=10 shows remaining 2 matches.
     let res3 = search(
@@ -227,10 +210,7 @@ fn file_cap_20_per_page_and_pagination() {
     assert_eq!(p1.files.len(), 20);
     assert_eq!(p1.displayed_matches, 20);
     assert_eq!(p1.next_skip, Some(20));
-    assert!(
-        p1.output
-            .ends_with("[20 matches in 20 files; more: skip=20]")
-    );
+    assert!(p1.output.ends_with("[20 matches in 20 files; more: skip=20]"));
 
     let p2 = search(
         dir.path(),
@@ -259,10 +239,7 @@ fn match_cap_50_per_page_and_pagination() {
     assert_eq!(p1.files.len(), 10);
     assert_eq!(p1.displayed_matches, 50);
     assert_eq!(p1.next_skip, Some(50));
-    assert!(
-        p1.output
-            .ends_with("[50 matches in 10 files; more: skip=50]")
-    );
+    assert!(p1.output.ends_with("[50 matches in 10 files; more: skip=50]"));
 
     let p2 = search(
         dir.path(),
@@ -332,11 +309,7 @@ fn long_lines_windowed_at_300_bytes() {
 fn files_mode_listing_matching_and_pagination() {
     let dir = TempDir::new().unwrap();
     for i in 1..=25 {
-        let body = if i % 2 == 0 {
-            "even_marker\n"
-        } else {
-            "odd_marker\n"
-        };
+        let body = if i % 2 == 0 { "even_marker\n" } else { "odd_marker\n" };
         write_file(dir.path(), &format!("src/f{i:02}.rs"), body.as_bytes());
     }
     write_file(dir.path(), "src/bin.dat", b"\x00\x01even_marker\x02");
@@ -459,10 +432,7 @@ fn binary_files_skipped_and_zero_match_counts() {
     write_file(dir.path(), "bad_utf8.bin", b"absent_needle\xff\xfe\xfd");
 
     let res = search(dir.path(), &SearchRequest::new("absent_needle")).unwrap();
-    assert_eq!(
-        res.output,
-        "No matches (searched 2 files; 3 skipped binary)"
-    );
+    assert_eq!(res.output, "No matches (searched 2 files; 3 skipped binary)");
     assert_eq!(res.searched_files, 2);
     assert_eq!(res.skipped_binary, 3);
     assert!(res.files.is_empty());
@@ -471,8 +441,7 @@ fn binary_files_skipped_and_zero_match_counts() {
 #[test]
 fn opts_i_fixed_word_multiline_and_crlf() {
     let dir = TempDir::new().unwrap();
-    let crlf_text =
-        "fn Alpha() {\r\n    let x = vec![1, 2];\r\n    return 1;\r\n}\r\nfn AlphaBeta() {}\r\n";
+    let crlf_text = "fn Alpha() {\r\n    let x = vec![1, 2];\r\n    return 1;\r\n}\r\nfn AlphaBeta() {}\r\n";
     write_file(dir.path(), "win.rs", crlf_text.as_bytes());
 
     // Case-insensitive + word boundary.

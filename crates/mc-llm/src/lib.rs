@@ -144,8 +144,7 @@ pub enum LlmError {
     IncompleteSse,
 }
 
-pub type CountTokensFuture =
-    Pin<Box<dyn futures_core::Future<Output = Result<u32, LlmError>> + Send>>;
+pub type CountTokensFuture = Pin<Box<dyn futures_core::Future<Output = Result<u32, LlmError>> + Send>>;
 
 pub trait Provider: Send + Sync {
     fn caps(&self, model: &ModelId) -> &Caps;
@@ -395,9 +394,7 @@ async fn tokio_sleep(attempt: usize) {
     .await;
 }
 fn retryable(status: StatusCode) -> bool {
-    status == StatusCode::REQUEST_TIMEOUT
-        || status == StatusCode::TOO_MANY_REQUESTS
-        || status.is_server_error()
+    status == StatusCode::REQUEST_TIMEOUT || status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
 }
 async fn checked(response: Response) -> Result<Response, LlmError> {
     if response.status().is_success() {
@@ -419,9 +416,7 @@ fn block_text(block: &ContentBlock) -> Value {
     }
 }
 fn cache_control(req: &Request, scope: CacheScope, i: Option<usize>) -> bool {
-    req.cache_breakpoints
-        .iter()
-        .any(|b| b.scope == scope && b.index == i)
+    req.cache_breakpoints.iter().any(|b| b.scope == scope && b.index == i)
 }
 fn sorted_tools(req: &Request) -> Vec<&Tool> {
     let mut v = req.tools.iter().collect::<Vec<_>>();
@@ -457,9 +452,9 @@ fn responses_request(req: &Request) -> Value {
     let mut input = Vec::new();
     for m in &req.messages {
         match m {
-            Message::User { content } => input.push(
-                json!({"role":"user","content":content.iter().map(block_text).collect::<Vec<_>>()}),
-            ),
+            Message::User { content } => {
+                input.push(json!({"role":"user","content":content.iter().map(block_text).collect::<Vec<_>>()}))
+            }
             Message::Assistant { content } => {
                 let mut standard = Vec::new();
                 for block in content {
@@ -475,12 +470,8 @@ fn responses_request(req: &Request) -> Value {
             }
             Message::System { content } => input.push(json!({"role":"system","content":content})),
             Message::ToolResult {
-                tool_call_id,
-                content,
-                ..
-            } => input.push(
-                json!({"type":"function_call_output","call_id":tool_call_id,"output":content}),
-            ),
+                tool_call_id, content, ..
+            } => input.push(json!({"type":"function_call_output","call_id":tool_call_id,"output":content})),
         }
     }
     let tools=sorted_tools(req).into_iter().map(|t| if let Some(grammar)=&t.grammar { json!({"type":"custom","name":t.name,"description":t.description,"format":{"type":"grammar","syntax":"lark","definition":grammar}}) } else { json!({"type":"function","name":t.name,"description":t.description,"parameters":t.schema,"strict":t.strict}) }).collect::<Vec<_>>();
@@ -533,10 +524,7 @@ fn compatible_request(req: &Request) -> Value {
     out
 }
 
-fn decode_anthropic(
-    ev: &SseEvent,
-    state: &mut AnthropicDecodeState,
-) -> Result<Vec<Event>, LlmError> {
+fn decode_anthropic(ev: &SseEvent, state: &mut AnthropicDecodeState) -> Result<Vec<Event>, LlmError> {
     let v: Value = serde_json::from_str(&ev.data).map_err(|e| LlmError::Decode(e.to_string()))?;
     let typ = v["type"].as_str().or(ev.event.as_deref()).unwrap_or("");
     let mut out = Vec::new();
@@ -576,10 +564,7 @@ fn decode_anthropic(
                 "signature_delta" => {
                     if let Some(block) = state.thinking_blocks.get_mut(&i) {
                         let current = block["signature"].as_str().unwrap_or("").to_owned();
-                        block["signature"] = json!(format!(
-                            "{current}{}",
-                            d["signature"].as_str().unwrap_or("")
-                        ));
+                        block["signature"] = json!(format!("{current}{}", d["signature"].as_str().unwrap_or("")));
                     }
                 }
                 "input_json_delta" => out.push(Event::ToolArgsDelta {
@@ -629,23 +614,16 @@ fn decode_anthropic(
     }
     Ok(out)
 }
-fn decode_responses(
-    ev: &SseEvent,
-    ids: &mut BTreeMap<String, String>,
-) -> Result<Vec<Event>, LlmError> {
+fn decode_responses(ev: &SseEvent, ids: &mut BTreeMap<String, String>) -> Result<Vec<Event>, LlmError> {
     let v: Value = serde_json::from_str(&ev.data).map_err(|e| LlmError::Decode(e.to_string()))?;
     let typ = v["type"].as_str().or(ev.event.as_deref()).unwrap_or("");
     let mut out = Vec::new();
     match typ {
-        "response.output_text.delta" => {
-            out.push(Event::TextDelta(v["delta"].as_str().unwrap_or("").into()))
+        "response.output_text.delta" => out.push(Event::TextDelta(v["delta"].as_str().unwrap_or("").into())),
+        "response.reasoning_summary_text.delta" => {
+            out.push(Event::ThinkingDelta(v["delta"].as_str().unwrap_or("").into()))
         }
-        "response.reasoning_summary_text.delta" => out.push(Event::ThinkingDelta(
-            v["delta"].as_str().unwrap_or("").into(),
-        )),
-        "response.reasoning.delta" => {
-            out.push(Event::ThinkingBlock(OpaqueBlock { value: v.clone() }))
-        }
+        "response.reasoning.delta" => out.push(Event::ThinkingBlock(OpaqueBlock { value: v.clone() })),
         "response.output_item.added" => {
             let item = &v["item"];
             if item["type"] == "function_call" {
@@ -678,9 +656,7 @@ fn decode_responses(
                     out.push(Event::ToolCallEnd { id });
                 }
             } else if item["type"] == "reasoning" {
-                out.push(Event::ThinkingBlock(OpaqueBlock {
-                    value: item.clone(),
-                }));
+                out.push(Event::ThinkingBlock(OpaqueBlock { value: item.clone() }));
             }
         }
         "response.completed" => {
@@ -695,13 +671,9 @@ fn decode_responses(
                 out.push(Event::Usage(Usage {
                     input: u["input_tokens"].as_u64().unwrap_or(0) as u32,
                     cache_write: 0,
-                    cache_read: u["input_tokens_details"]["cached_tokens"]
-                        .as_u64()
-                        .unwrap_or(0) as u32,
+                    cache_read: u["input_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0) as u32,
                     output: u["output_tokens"].as_u64().unwrap_or(0) as u32,
-                    reasoning: u["output_tokens_details"]["reasoning_tokens"]
-                        .as_u64()
-                        .unwrap_or(0) as u32,
+                    reasoning: u["output_tokens_details"]["reasoning_tokens"].as_u64().unwrap_or(0) as u32,
                 }));
             }
         }
@@ -710,10 +682,7 @@ fn decode_responses(
     }
     Ok(out)
 }
-fn decode_compatible(
-    ev: &SseEvent,
-    ids: &mut BTreeMap<String, String>,
-) -> Result<Vec<Event>, LlmError> {
+fn decode_compatible(ev: &SseEvent, ids: &mut BTreeMap<String, String>) -> Result<Vec<Event>, LlmError> {
     if ev.data == "[DONE]" {
         return Ok(vec![Event::Stop(StopReason::EndTurn)]);
     }
@@ -748,10 +717,7 @@ fn decode_compatible(
             } else if let Some(args) = f["arguments"].as_object() {
                 out.push(Event::ToolArgsDelta {
                     id: id.into(),
-                    delta: Value::Object(
-                        args.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-                    )
-                    .to_string(),
+                    delta: Value::Object(args.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).to_string(),
                 });
             }
         }
@@ -767,13 +733,9 @@ fn decode_compatible(
         out.push(Event::Usage(Usage {
             input: u["prompt_tokens"].as_u64().unwrap_or(0) as u32,
             cache_write: 0,
-            cache_read: u["prompt_tokens_details"]["cached_tokens"]
-                .as_u64()
-                .unwrap_or(0) as u32,
+            cache_read: u["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0) as u32,
             output: u["completion_tokens"].as_u64().unwrap_or(0) as u32,
-            reasoning: u["completion_tokens_details"]["reasoning_tokens"]
-                .as_u64()
-                .unwrap_or(0) as u32,
+            reasoning: u["completion_tokens_details"]["reasoning_tokens"].as_u64().unwrap_or(0) as u32,
         }));
     }
     Ok(out)
@@ -861,7 +823,11 @@ mod tests {
                 name: "edit".into()
             }]
         );
-        let ev=SseEvent{event:None,data:r#"{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#.into()};
+        let ev = SseEvent {
+            event: None,
+            data: r#"{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#
+                .into(),
+        };
         assert_eq!(
             decode_anthropic(&ev, &mut ids).unwrap(),
             vec![Event::ToolArgsDelta {
@@ -869,7 +835,10 @@ mod tests {
                 delta: "{}".into()
             }]
         );
-        let ev=SseEvent{event:None,data:r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":8}}"#.into()};
+        let ev = SseEvent {
+            event: None,
+            data: r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":8}}"#.into(),
+        };
         assert_eq!(
             decode_anthropic(&ev, &mut ids).unwrap()[0],
             Event::Stop(StopReason::MaxTokens)
@@ -878,14 +847,26 @@ mod tests {
     #[test]
     fn anthropic_thinking_fixture_preserves_signature_for_replay() {
         let mut state = AnthropicDecodeState::default();
-        let start = SseEvent { event: None, data: r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#.into() };
+        let start = SseEvent {
+            event: None,
+            data: r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#
+                .into(),
+        };
         decode_anthropic(&start, &mut state).unwrap();
-        let thinking = SseEvent { event: None, data: r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"reason"}}"#.into() };
+        let thinking = SseEvent {
+            event: None,
+            data: r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"reason"}}"#
+                .into(),
+        };
         assert_eq!(
             decode_anthropic(&thinking, &mut state).unwrap(),
             vec![Event::ThinkingDelta("reason".into())]
         );
-        let signature = SseEvent { event: None, data: r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"signed"}}"#.into() };
+        let signature = SseEvent {
+            event: None,
+            data: r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"signed"}}"#
+                .into(),
+        };
         assert!(decode_anthropic(&signature, &mut state).unwrap().is_empty());
         let stop = SseEvent {
             event: None,
@@ -906,7 +887,10 @@ mod tests {
                 name: "edit".into()
             }]
         );
-        let ev=SseEvent{event:None,data:r#"{"type":"response.function_call_arguments.delta","item_id":"item1","delta":"{}"}"#.into()};
+        let ev = SseEvent {
+            event: None,
+            data: r#"{"type":"response.function_call_arguments.delta","item_id":"item1","delta":"{}"}"#.into(),
+        };
         assert_eq!(
             decode_responses(&ev, &mut ids).unwrap(),
             vec![Event::ToolArgsDelta {
@@ -914,7 +898,11 @@ mod tests {
                 delta: "{}".into()
             }]
         );
-        let ev=SseEvent{event:None,data:r#"{"type":"response.output_item.done","item":{"type":"reasoning","encrypted_content":"secret"}}"#.into()};
+        let ev = SseEvent {
+            event: None,
+            data: r#"{"type":"response.output_item.done","item":{"type":"reasoning","encrypted_content":"secret"}}"#
+                .into(),
+        };
         assert!(
             matches!(&decode_responses(&ev,&mut ids).unwrap()[0],Event::ThinkingBlock(b) if b.value["encrypted_content"]=="secret")
         );

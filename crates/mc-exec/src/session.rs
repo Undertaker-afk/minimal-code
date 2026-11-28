@@ -218,12 +218,7 @@ impl Session {
     }
 
     /// Write `stdin` to a running job and wait again.
-    pub fn r#continue(
-        &self,
-        job_id: JobId,
-        stdin: &[u8],
-        wait: Option<Duration>,
-    ) -> Result<Outcome, Error> {
+    pub fn r#continue(&self, job_id: JobId, stdin: &[u8], wait: Option<Duration>) -> Result<Outcome, Error> {
         self.reap_except(job_id);
         // A supervisor that already exited drops its receiver. `park` still
         // reports the finished outcome when the slot is in the table.
@@ -521,10 +516,7 @@ impl Supervisor {
             }
         }
         for line in notify {
-            let _ = self.events.send(Event::Notify {
-                job_id: self.id,
-                line,
-            });
+            let _ = self.events.send(Event::Notify { job_id: self.id, line });
         }
     }
 
@@ -547,9 +539,7 @@ impl Supervisor {
                 Ok(Msg::Kill) => {
                     let _ = self.process.kill_tree();
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    thread::sleep(Duration::from_millis(5))
-                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => thread::sleep(Duration::from_millis(5)),
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
             }
         }
@@ -606,29 +596,23 @@ fn reply_cursor_queries(process: &mut Process, carry: &mut Vec<u8>, chunk: &[u8]
     }
 }
 
-fn spawn_reader(
-    stream: Stream,
-    mut reader: Box<dyn Read + Send>,
-    tx: std::sync::mpsc::Sender<Msg>,
-) {
-    let _ = thread::Builder::new()
-        .name("mc-exec-read".into())
-        .spawn(move || {
-            let mut buf = [0u8; 8192];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        if tx.send(Msg::Out(stream, buf[..n].to_vec())).is_err() {
-                            break;
-                        }
+fn spawn_reader(stream: Stream, mut reader: Box<dyn Read + Send>, tx: std::sync::mpsc::Sender<Msg>) {
+    let _ = thread::Builder::new().name("mc-exec-read".into()).spawn(move || {
+        let mut buf = [0u8; 8192];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.send(Msg::Out(stream, buf[..n].to_vec())).is_err() {
+                        break;
                     }
-                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
                 }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
             }
-            let _ = tx.send(Msg::Eof);
-        });
+        }
+        let _ = tx.send(Msg::Eof);
+    });
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -650,10 +634,7 @@ mod tests {
     #[test]
     fn clamp_defaults_and_caps() {
         assert_eq!(clamp_wait(None), DEFAULT_WAIT);
-        assert_eq!(
-            clamp_wait(Some(Duration::from_secs(3))),
-            Duration::from_secs(3)
-        );
+        assert_eq!(clamp_wait(Some(Duration::from_secs(3))), Duration::from_secs(3));
         assert_eq!(clamp_wait(Some(Duration::from_secs(1_000))), MAX_WAIT);
         assert_eq!(Duration::from_secs(0), clamp_wait(Some(Duration::ZERO)));
     }

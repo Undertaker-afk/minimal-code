@@ -88,10 +88,9 @@ pub fn invocation(shell: &ShellInfo, cmd: &str) -> (PathBuf, Vec<OsString>) {
                 ],
             )
         }
-        ShellKind::Sh | ShellKind::Bash | ShellKind::GitBash => (
-            shell.path.clone(),
-            vec![OsString::from("-c"), OsString::from(cmd)],
-        ),
+        ShellKind::Sh | ShellKind::Bash | ShellKind::GitBash => {
+            (shell.path.clone(), vec![OsString::from("-c"), OsString::from(cmd)])
+        }
     }
 }
 
@@ -146,8 +145,7 @@ fn resolve_windows(options: ShellOptions) -> Result<ShellInfo, Error> {
         });
     }
     if let Some(root) = std::env::var_os("SystemRoot") {
-        let fallback =
-            PathBuf::from(root).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+        let fallback = PathBuf::from(root).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
         if fallback.is_file() {
             return Ok(ShellInfo {
                 kind: ShellKind::WindowsPowerShell,

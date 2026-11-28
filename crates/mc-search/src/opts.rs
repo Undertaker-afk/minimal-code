@@ -48,9 +48,7 @@ impl SearchOpts {
                     opts.max = Some(n);
                 }
                 _ => {
-                    return Err(SearchError::InvalidOption(format!(
-                        "unknown option '{token}'"
-                    )));
+                    return Err(SearchError::InvalidOption(format!("unknown option '{token}'")));
                 }
             }
         }
@@ -78,8 +76,7 @@ mod tests {
         assert_eq!(SearchOpts::parse("").unwrap(), SearchOpts::default());
         assert_eq!(SearchOpts::parse(" , ").unwrap(), SearchOpts::default());
 
-        let parsed =
-            SearchOpts::parse("i, F, w, ctx=3, files, skip=20, max=10, multiline").unwrap();
+        let parsed = SearchOpts::parse("i, F, w, ctx=3, files, skip=20, max=10, multiline").unwrap();
         assert_eq!(
             parsed,
             SearchOpts {

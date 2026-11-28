@@ -5,9 +5,7 @@ use std::path::Path;
 
 use grep_matcher::{LineTerminator, Matcher};
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
-use grep_searcher::{
-    BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkFinish, SinkMatch,
-};
+use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkFinish, SinkMatch};
 use mc_core::{LineNo, PathKey, Tag};
 
 use crate::opts::SearchOpts;
@@ -57,9 +55,8 @@ pub(crate) fn execute_search<T: TagProvider + ?Sized>(
     let per_file_limit = if plan.is_single_file {
         opts.max.unwrap_or(DEFAULT_MATCHES_PER_FILE)
     } else {
-        opts.max.map_or(DEFAULT_MATCHES_PER_FILE, |m| {
-            DEFAULT_MATCHES_PER_FILE.min(m)
-        })
+        opts.max
+            .map_or(DEFAULT_MATCHES_PER_FILE, |m| DEFAULT_MATCHES_PER_FILE.min(m))
     };
 
     let mut remaining_skip = opts.skip;
@@ -72,8 +69,7 @@ pub(crate) fn execute_search<T: TagProvider + ?Sized>(
 
     for cand in &candidates {
         let remaining_page_budget = total_match_limit.saturating_sub(displayed_matches);
-        let can_display_new_file =
-            rendered_files.len() < file_page_limit && remaining_page_budget > 0;
+        let can_display_new_file = rendered_files.len() < file_page_limit && remaining_page_budget > 0;
         let max_keep = if can_display_new_file {
             per_file_limit.min(remaining_page_budget)
         } else {
@@ -81,10 +77,7 @@ pub(crate) fn execute_search<T: TagProvider + ?Sized>(
         };
 
         let mut sink = FileMatchSink::new(&matcher, opts.ctx, remaining_skip, max_keep);
-        if searcher
-            .search_path(&matcher, &cand.abs_path, &mut sink)
-            .is_err()
-        {
+        if searcher.search_path(&matcher, &cand.abs_path, &mut sink).is_err() {
             // Skip unreadable paths gracefully; binary files quit cleanly via SinkFinish.
             continue;
         }
@@ -123,9 +116,8 @@ pub(crate) fn execute_search<T: TagProvider + ?Sized>(
 
             displayed_matches += file_kept_count;
 
-            let hit_page_match_cap = displayed_matches >= total_match_limit
-                && sink.extra_after_kept > 0
-                && file_kept_count < per_file_limit;
+            let hit_page_match_cap =
+                displayed_matches >= total_match_limit && sink.extra_after_kept > 0 && file_kept_count < per_file_limit;
             if hit_page_match_cap {
                 matches_consumed_since_skip += file_kept_count;
                 // There are already remaining matches in this same file at the page cap.
@@ -239,10 +231,7 @@ fn run_files_mode(
 
         for cand in candidates {
             let mut sink = AnyMatchSink::default();
-            if searcher
-                .search_path(&matcher, &cand.abs_path, &mut sink)
-                .is_err()
-            {
+            if searcher.search_path(&matcher, &cand.abs_path, &mut sink).is_err() {
                 continue;
             }
             if sink.is_binary {
@@ -369,11 +358,7 @@ impl Sink for AnyMatchSink {
         Ok(false)
     }
 
-    fn binary_data(
-        &mut self,
-        _searcher: &Searcher,
-        _binary_byte_offset: u64,
-    ) -> Result<bool, Self::Error> {
+    fn binary_data(&mut self, _searcher: &Searcher, _binary_byte_offset: u64) -> Result<bool, Self::Error> {
         self.is_binary = true;
         Ok(false)
     }
@@ -490,9 +475,7 @@ impl<'a> Sink for FileMatchSink<'a> {
                         self.is_binary = true;
                         return Ok(false);
                     };
-                    self.line_texts
-                        .entry(ln)
-                        .or_insert_with(|| strip_eol(s).to_string());
+                    self.line_texts.entry(ln).or_insert_with(|| strip_eol(s).to_string());
                 }
             }
             return Ok(true);
@@ -529,9 +512,7 @@ impl<'a> Sink for FileMatchSink<'a> {
                 }
             });
 
-            self.line_texts
-                .entry(line_no)
-                .or_insert_with(|| clean.to_string());
+            self.line_texts.entry(line_no).or_insert_with(|| clean.to_string());
             lines_out.push(MatchedLine {
                 line_no,
                 text: clean.to_string(),
@@ -551,11 +532,7 @@ impl<'a> Sink for FileMatchSink<'a> {
         Ok(true)
     }
 
-    fn context(
-        &mut self,
-        _searcher: &Searcher,
-        context: &SinkContext<'_>,
-    ) -> Result<bool, Self::Error> {
+    fn context(&mut self, _searcher: &Searcher, context: &SinkContext<'_>) -> Result<bool, Self::Error> {
         if self.ctx == 0 {
             return Ok(true);
         }
@@ -586,11 +563,7 @@ impl<'a> Sink for FileMatchSink<'a> {
         Ok(true)
     }
 
-    fn binary_data(
-        &mut self,
-        _searcher: &Searcher,
-        _binary_byte_offset: u64,
-    ) -> Result<bool, Self::Error> {
+    fn binary_data(&mut self, _searcher: &Searcher, _binary_byte_offset: u64) -> Result<bool, Self::Error> {
         self.is_binary = true;
         Ok(false)
     }
@@ -643,11 +616,7 @@ fn build_rendered_rows(sink: &FileMatchSink<'_>, ctx: usize) -> Vec<RenderedRow>
     rows
 }
 
-pub(crate) fn window_line(
-    line: &str,
-    match_range: Option<(usize, usize)>,
-    max_bytes: usize,
-) -> (String, bool) {
+pub(crate) fn window_line(line: &str, match_range: Option<(usize, usize)>, max_bytes: usize) -> (String, bool) {
     if line.len() <= max_bytes {
         return (line.to_string(), false);
     }
@@ -663,9 +632,7 @@ pub(crate) fn window_line(
             m_start
         } else {
             let before = (max_bytes - m_len) / 2;
-            m_start
-                .saturating_sub(before)
-                .min(line.len().saturating_sub(max_bytes))
+            m_start.saturating_sub(before).min(line.len().saturating_sub(max_bytes))
         }
     } else {
         0

@@ -4,7 +4,7 @@
 
 **minimal code** is a design-phase project for a coding agent that spends the fewest tokens per finished task.
 The planned implementation is Rust + GPUI; edits are anchored to file-version tags and line coordinates instead of
-quoting old code. The repository holds the design, logo assets and Python prototype benchmarks — no Rust source yet.
+quoting old code. The Rust workspace is in crates/ (mc-* libraries; mc-frontend is the GPUI app); design, logo assets and Python prototype benchmarks are alongside.
 `bench/prototype/samples/` is third-party reference code (oh-my-pi, MIT), not product code.
 
 ## Design — read first

@@ -1,4 +1,4 @@
-﻿//! Token counting.
+//! Token counting.
 //!
 //! - [`TiktokenTokenizer`] provides exact local counting for OpenAI tokenizers
 //!   (`o200k_base`, `cl100k_base`).
@@ -81,8 +81,8 @@ impl TiktokenTokenizer {
 
     /// Parse a tokenizer name (`o200k_base`, `cl100k_base`, aliases).
     pub fn from_name(name: &str) -> Result<Self> {
-        let encoding = TiktokenEncoding::parse(name)
-            .ok_or_else(|| TokenError::UnsupportedTokenizer(name.to_owned()))?;
+        let encoding =
+            TiktokenEncoding::parse(name).ok_or_else(|| TokenError::UnsupportedTokenizer(name.to_owned()))?;
         Self::new(encoding)
     }
 
@@ -230,10 +230,7 @@ mod tests {
 
     #[test]
     fn tiktoken_encoding_parse_aliases() {
-        assert_eq!(
-            TiktokenEncoding::parse("o200k"),
-            Some(TiktokenEncoding::O200kBase)
-        );
+        assert_eq!(TiktokenEncoding::parse("o200k"), Some(TiktokenEncoding::O200kBase));
         assert_eq!(
             TiktokenEncoding::parse("cl100k_base"),
             Some(TiktokenEncoding::Cl100kBase)

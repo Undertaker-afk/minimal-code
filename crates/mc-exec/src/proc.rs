@@ -61,11 +61,7 @@ pub struct SpawnArgs<'a> {
 
 impl Process {
     pub fn spawn(args: SpawnArgs<'_>) -> io::Result<(Self, Readers)> {
-        if args.tty {
-            spawn_pty(args)
-        } else {
-            spawn_pipe(args)
-        }
+        if args.tty { spawn_pty(args) } else { spawn_pipe(args) }
     }
 
     pub fn write_stdin(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -230,14 +226,8 @@ fn spawn_pipe_windows(mut command: Command) -> io::Result<(Process, Readers)> {
         return Err(err);
     }
     let readers = Readers {
-        stdout: child
-            .stdout
-            .take()
-            .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
-        stderr: child
-            .stderr
-            .take()
-            .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+        stdout: child.stdout.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+        stderr: child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
     };
     let stdin = child.stdin.take().map(Stdin::Pipe);
     Ok((
@@ -262,14 +252,8 @@ fn spawn_pipe_unix(command: Command) -> io::Result<(Process, Readers)> {
     let mut child = wrap.spawn()?;
     let pid = child.id();
     let readers = Readers {
-        stdout: child
-            .stdout()
-            .take()
-            .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
-        stderr: child
-            .stderr()
-            .take()
-            .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+        stdout: child.stdout().take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+        stderr: child.stderr().take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
     };
     let stdin = child.stdin().take().map(Stdin::Pipe);
     Ok((
@@ -365,9 +349,7 @@ fn interrupt_group(pid: u32, signal: i32) {
 }
 
 #[cfg(windows)]
-fn assign_pty_job(
-    child: &mut Box<dyn portable_pty::Child + Send + Sync>,
-) -> io::Result<Option<win32job::Job>> {
+fn assign_pty_job(child: &mut Box<dyn portable_pty::Child + Send + Sync>) -> io::Result<Option<win32job::Job>> {
     let Some(handle) = child.as_raw_handle() else {
         let _ = child.kill();
         let _ = child.wait();
@@ -409,9 +391,7 @@ fn interrupt_console(pid: u32) {
     if pid == 0 {
         return;
     }
-    use windows::Win32::System::Console::{
-        CTRL_BREAK_EVENT, CTRL_C_EVENT, GenerateConsoleCtrlEvent,
-    };
+    use windows::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, GenerateConsoleCtrlEvent};
     unsafe {
         // Ctrl+C is only delivered to the caller's process group. Ctrl+Break
         // reaches the group created with CREATE_NEW_PROCESS_GROUP.
@@ -432,15 +412,13 @@ fn resume_process(pid: u32) -> io::Result<()> {
     use windows::core::HRESULT;
 
     let snapshot = CloseOnDrop(
-        unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }
-            .map_err(|err| io::Error::other(err.to_string()))?,
+        unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }.map_err(|err| io::Error::other(err.to_string()))?,
     );
     let mut entry = THREADENTRY32 {
         dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
         ..THREADENTRY32::default()
     };
-    unsafe { Thread32First(snapshot.0, &mut entry) }
-        .map_err(|err| io::Error::other(err.to_string()))?;
+    unsafe { Thread32First(snapshot.0, &mut entry) }.map_err(|err| io::Error::other(err.to_string()))?;
 
     let mut resumed = false;
     loop {

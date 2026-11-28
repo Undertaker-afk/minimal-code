@@ -1,0 +1,82 @@
+//! The input field: a rounded, slightly see-through pane with a shadow.
+//! On the start page it sits in the middle; in a chat it floats over the
+//! messages, which scroll on behind it.
+
+use gpui_kit::component::{
+    Disableable, IconName,
+    button::{Button, ButtonVariants},
+    input::Textarea,
+};
+use gpui_kit::*;
+
+use crate::theme::{FROST_OPACITY, color, float_shadow, radius, space};
+use crate::{App, dot_matrix};
+
+/// The widest the input field and the messages get.
+pub const COLUMN_WIDTH: f32 = 720.;
+/// Gap between the floating input field and the window's bottom edge.
+pub const FLOAT_GAP: f32 = space::S4;
+
+impl App {
+    pub(crate) fn composer(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_empty = self.prompt.read(cx).value().trim().is_empty();
+        let is_focused = self.prompt.focus_handle(cx).is_focused(window);
+        let on_start_page = self.chats.active().is_none();
+
+        // Over the moving dots the pane is frosted glass. Over text it is
+        // solid, so the text scrolling behind it does not distract.
+        let fill = color::RAISED.opacity(if on_start_page { FROST_OPACITY } else { 1. });
+        let edge = if is_focused {
+            color::BORDER_STRONG
+        } else {
+            color::BORDER
+        };
+
+        let frame = on_start_page.then(|| self.dot_field.read(cx).frame.clone());
+        // Over the dots the pane shows them blurred, like frosted glass.
+        let backdrop = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                if let Some(frame) = &frame {
+                    dot_matrix::paint_frost(window, bounds, frame.get());
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+
+        div()
+            .relative()
+            .flex()
+            .items_end()
+            .w_full()
+            .max_w(px(COLUMN_WIDTH))
+            .p(px(space::S3))
+            .gap(px(space::S2))
+            .bg(fill)
+            .border_1()
+            .border_color(edge)
+            .rounded(px(radius::LG))
+            .shadow(float_shadow())
+            .child(backdrop)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(space::S2))
+                    .py(px(space::S1))
+                    .child(Textarea::new(&self.prompt).appearance(false)),
+            )
+            .child(
+                Button::new("send")
+                    .primary()
+                    .rounded(px(radius::FULL))
+                    .icon(IconName::ArrowUp)
+                    .tooltip("Senden (Enter)")
+                    .disabled(is_empty)
+                    .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+            )
+    }
+}

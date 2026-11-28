@@ -11,11 +11,7 @@ enum TreeNode<F> {
 }
 
 /// Format search match results as a prefix-folded directory tree with edit-ready anchors.
-pub(crate) fn format_search_tree(
-    files: &[RenderedFile],
-    displayed_matches: usize,
-    next_skip: Option<usize>,
-) -> String {
+pub(crate) fn format_search_tree(files: &[RenderedFile], displayed_matches: usize, next_skip: Option<usize>) -> String {
     let mut root: BTreeMap<String, TreeNode<&RenderedFile>> = BTreeMap::new();
     for file in files {
         insert_path(&mut root, &file.path, file);
@@ -62,10 +58,7 @@ pub(crate) fn format_search_tree(
             "[{displayed_matches} {m_word} in {file_count} {f_word}; more: skip={skip}]"
         );
     } else {
-        let _ = write!(
-            out,
-            "[{displayed_matches} {m_word} in {file_count} {f_word}]"
-        );
+        let _ = write!(out, "[{displayed_matches} {m_word} in {file_count} {f_word}]");
     }
     out
 }

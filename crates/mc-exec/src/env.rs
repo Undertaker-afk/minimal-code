@@ -72,10 +72,7 @@ fn env_map<I>(parent: I) -> BTreeMap<String, OsString>
 where
     I: IntoIterator<Item = (OsString, OsString)>,
 {
-    parent
-        .into_iter()
-        .map(|(key, value)| (env_key(&key), value))
-        .collect()
+    parent.into_iter().map(|(key, value)| (env_key(&key), value)).collect()
 }
 
 fn env_key(key: &OsStr) -> String {

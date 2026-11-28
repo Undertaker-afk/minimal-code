@@ -195,9 +195,7 @@ fn find_pem(input: &str, out: &mut Vec<Finding>) {
         let label = input[start..line_end]
             .strip_prefix("-----BEGIN ")
             .and_then(|s| s.strip_suffix(" PRIVATE KEY-----"));
-        let Some(label) =
-            label.filter(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric()))
-        else {
+        let Some(label) = label.filter(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric())) else {
             search = start + 1;
             continue;
         };
@@ -303,10 +301,7 @@ pub fn redact_secrets(input: &str) -> RedactionResult {
     candidates.sort_by_key(|f| (f.start, rank(f.kind), Reverse(f.end - f.start)));
     let mut accepted: Vec<Finding> = Vec::new();
     for finding in candidates {
-        if accepted
-            .last()
-            .is_some_and(|previous| finding.start < previous.end)
-        {
+        if accepted.last().is_some_and(|previous| finding.start < previous.end) {
             continue;
         }
         accepted.push(finding);
@@ -387,9 +382,7 @@ mod tests {
 
     #[test]
     fn pem_block_is_entirely_removed() {
-        let out = redact(
-            "before\n-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\nafter\n",
-        );
+        let out = redact("before\n-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\nafter\n");
         assert_eq!(out, "before\n<redacted:pem>\nafter\n");
     }
 

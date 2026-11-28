@@ -19,9 +19,10 @@ pub struct LinePatchParser {
     finished: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 enum State {
     /// Outside any section.
+    #[default]
     BetweenSections,
     /// Inside `[path#tag]`, expecting ops.
     InSection { section: PatchSection },
@@ -37,12 +38,6 @@ enum State {
     },
     /// Unrecoverable error inside current section; skip until next section header.
     RecoverSection,
-}
-
-impl Default for State {
-    fn default() -> Self {
-        State::BetweenSections
-    }
 }
 
 impl LinePatchParser {
@@ -79,8 +74,7 @@ impl LinePatchParser {
     }
 
     fn drain_lines(&mut self) {
-        loop {
-            let Some(nl_idx) = self.buf.find('\n') else { break };
+        while let Some(nl_idx) = self.buf.find('\n') {
             let mut line = self.buf[..nl_idx].to_string();
             let mut term_len = 1usize;
             if line.ends_with('\r') {
@@ -336,10 +330,10 @@ impl LinePatchParser {
 
     fn push_body_row(&mut self, row: BodyRow, span: Span) {
         if let State::InBody { rows, first_add, .. } = &mut self.state {
-            if first_add.is_none() {
-                if let BodyRow::Add(s) = &row {
-                    *first_add = Some(s.clone());
-                }
+            if first_add.is_none()
+                && let BodyRow::Add(s) = &row
+            {
+                *first_add = Some(s.clone());
             }
             rows.push(row.clone());
             self.pending.push_back(PatchEvent::BodyRow { row, span });
@@ -368,16 +362,16 @@ impl LinePatchParser {
                 warning: Warning::new(messages::auto_prefixed(auto_prefixed), op_span),
             });
         }
-        if let OpHeader::Put { range, reg: None } = &header {
-            if rows.is_empty() {
-                let loc = format!("{}.={}", range.start, range.end);
-                self.pending.push_back(PatchEvent::Recovered {
-                    warning: Warning::new(messages::empty_put_as_cut(&loc), op_span),
-                });
-                self.pending.push_back(PatchEvent::OpEnd { span: op_span });
-                self.state = State::InSection { section };
-                return;
-            }
+        if let OpHeader::Put { range, reg: None } = &header
+            && rows.is_empty()
+        {
+            let loc = format!("{}.={}", range.start, range.end);
+            self.pending.push_back(PatchEvent::Recovered {
+                warning: Warning::new(messages::empty_put_as_cut(&loc), op_span),
+            });
+            self.pending.push_back(PatchEvent::OpEnd { span: op_span });
+            self.state = State::InSection { section };
+            return;
         }
         self.pending.push_back(PatchEvent::OpEnd { span: op_span });
         self.state = State::InSection { section };
@@ -523,10 +517,10 @@ fn collect_sections(events: &[PatchEvent]) -> Vec<PatchSectionOps> {
             PatchEvent::OpEnd { span } => {
                 if let Some((header, start)) = cur_header.take() {
                     let op_span = start.join(*span);
-                    if let Some(op) = build_op(header, cur_rows.clone(), op_span) {
-                        if let Some(sec) = current.as_mut() {
-                            sec.ops.push(op);
-                        }
+                    if let Some(op) = build_op(header, cur_rows.clone(), op_span)
+                        && let Some(sec) = current.as_mut()
+                    {
+                        sec.ops.push(op);
                     }
                     cur_rows.clear();
                 }
@@ -547,10 +541,10 @@ fn flush_op(
     cur_rows: &mut Vec<BodyRow>,
 ) {
     if let Some((header, span)) = cur_header.take() {
-        if let Some(op) = build_op(header, cur_rows.clone(), span) {
-            if let Some(sec) = current.as_mut() {
-                sec.ops.push(op);
-            }
+        if let Some(op) = build_op(header, cur_rows.clone(), span)
+            && let Some(sec) = current.as_mut()
+        {
+            sec.ops.push(op);
         }
         cur_rows.clear();
     }

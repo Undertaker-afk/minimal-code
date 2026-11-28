@@ -147,9 +147,7 @@ mod tests {
         assert!(!second[0].partial);
         assert_eq!(second[0].at_ms, 9);
         assert_eq!(second[0].stream, Stream::Stdout);
-        let rest = asm
-            .flush_partial(Duration::from_millis(12))
-            .expect("partial");
+        let rest = asm.flush_partial(Duration::from_millis(12)).expect("partial");
         assert_eq!(rest.bytes, b"wor");
         assert!(rest.partial);
         assert_eq!(rest.at_ms, 12);

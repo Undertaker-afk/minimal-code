@@ -180,9 +180,8 @@ impl PathPlan {
             return false;
         }
 
-        let has_positive_filter = !self.explicit_files.is_empty()
-            || !self.explicit_dirs.is_empty()
-            || self.include_globs.is_some();
+        let has_positive_filter =
+            !self.explicit_files.is_empty() || !self.explicit_dirs.is_empty() || self.include_globs.is_some();
         if !has_positive_filter {
             return true;
         }
@@ -191,8 +190,7 @@ impl PathPlan {
             return true;
         }
         for dir in &self.explicit_dirs {
-            if s == dir.0 || (s.starts_with(&dir.0) && s.as_bytes().get(dir.0.len()) == Some(&b'/'))
-            {
+            if s == dir.0 || (s.starts_with(&dir.0) && s.as_bytes().get(dir.0.len()) == Some(&b'/')) {
                 return true;
             }
         }
@@ -219,11 +217,7 @@ fn strip_dot_slash(s: &str) -> &str {
 
 fn resolve_against_root(root: &Path, rel_or_abs: &str) -> PathBuf {
     let p = Path::new(rel_or_abs);
-    if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        root.join(p)
-    }
+    if p.is_absolute() { p.to_path_buf() } else { root.join(p) }
 }
 
 fn glob_dir_prefix(glob: &str) -> String {
@@ -252,9 +246,7 @@ fn build_glob_set(patterns: &[String], is_exclude: bool) -> Result<Option<GlobSe
             builder.add(glob);
         }
     }
-    let set = builder
-        .build()
-        .map_err(|e| SearchError::InvalidGlob(e.to_string()))?;
+    let set = builder.build().map_err(|e| SearchError::InvalidGlob(e.to_string()))?;
     Ok(Some(set))
 }
 
