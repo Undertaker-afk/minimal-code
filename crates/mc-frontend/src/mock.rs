@@ -185,20 +185,3 @@ pub fn chats() -> Chats {
 fn chat(title: &str, messages: Vec<Message>) -> Chat {
     Chat::titled(title, messages)
 }
-
-/// Made-up provider numbers for the status panel.
-pub fn usage() -> crate::status::Usage {
-    use std::time::Duration;
-    crate::status::Usage {
-        context_used: 84_000,
-        context_max: 1_000_000,
-        five_hour: 0.09,
-        five_hour_reset: Duration::from_secs(50 * 60),
-        weekly: 0.23,
-        weekly_reset: Duration::from_secs(3 * 3600),
-        cost_usd: 0.24,
-        model: "claude-sonnet-5-5",
-        cache_hit: 0.92,
-        last_turn: Duration::from_secs(20),
-    }
-}
