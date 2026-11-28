@@ -41,6 +41,8 @@
 19. [Safety without approval fatigue](#19-safety-without-approval-fatigue)
 20. [Context and knowledge](#20-context-and-knowledge)
 21. [Workflow and orchestration](#21-workflow-and-orchestration)
+    - [Subagent subsystem](#213-subagents)
+    - [Subagent workflow acceptance tests](#2135-workflow-acceptance-tests)
 22. [Integration surfaces](#22-integration-surfaces)
 23. [Storage and footprint](#23-storage-and-footprint)
 24. [Appendices](#24-appendices)
@@ -1067,12 +1069,11 @@ ast-grep-style structural search/rewrite: `{"pattern": "foo($A, $B)", "rewrite":
 first call returns a count + 3 sample hits (anchored); `apply: true` executes via the engine. Codemods cost
 O(pattern) tokens instead of O(occurrences).
 
-### 7.8 `task` (subagent, deferred)
+### 7.8 `task` (subagent, M7)
 
-Runs a sub-task in a fresh context with a cheaper model (e.g. Haiku 5.5 / a flash model) for exploration-heavy work
-("find where X is configured"). The child returns a **bounded report** (≤ 300 tokens, schema: findings + anchored
-references `path#TAG:A-B` + optional excerpts). Excerpts in the report are recorded as seen for the parent. Keeps
-the main context free of exploratory reads (L7).
+One capability-gated tool exposes `start`, `wait`, `status`, `steer`, and `cancel` (§21.3).
+`start` returns a durable task ID. `wait` returns a bounded report or a question that needs input.
+The host handles approvals and Git integration through GPUI and the headless interface.
 
 ### 7.9 The tool-definition diet
 
@@ -1717,7 +1718,12 @@ Durations assume one focused developer with an agent; adjust freely. Each milest
 
 ### M7 — Subagents and long sessions (weeks 14–16)
 
-- `task` subagents with bounded reports, scout model routing, compaction summary format, forgotten-seen-set handling.
+- Deliver the task supervisor, role and model routing, bounded reports and budgets first. Add sandboxed worktrees,
+  local branch review and integration, then recovery and GPUI controls (§21.3).
+- Compaction summary format and forgotten-seen-set handling.
+- **Accept:** run two independent edit tasks in parallel, review and integrate them locally, and recover from an
+  interrupted worker or conflicting integration with the parent checkout intact. Pass sandbox tests on each platform
+  that advertises shell support.
 - B3 end-to-end evaluation across 3 paid + 5 free models; routing table finalised.
 - **Accept:** B3 $/completed task ≥ 40 % below the baseline harness at equal or better pass rate.
 
@@ -2294,17 +2300,108 @@ todo tools off for newer models.
 
 ### 21.3 Subagents
 
-- **Built-ins:** `explore` (read-only, cheap model, prefix without AGENTS.md or git state), `review` (read-only, fresh
-  context, diff-scoped), `general`.
-- **Custom definitions:** Markdown + frontmatter compatible with `.claude/agents/*.md` and `.opencode/agents/*.md`
-  (name, description, tools, model, permissions), loaded from `.mc/agents/` and those locations.
-- **Report contract:** ≤ 300 tokens plus an optional artifact in `kb://session/<agent>-<n>.md`; the parent receives the
-  report and the handle.
-- **Parallelism:** up to 4 read-only subagents per turn; agents that write work only in their own git worktree, merged
-  through diff review in the GPUI app. Subagent edits are covered by our checkpoints (§19.8).
-- **Cost honesty:** subagents isolate context but multiply tokens (multi-agent research systems ≈ 15× chat tokens;
-  coding has few independent subtasks). The system prompt says: delegate exploration that would otherwise put more than
-  ≈ 20k tokens of reads into the main context; otherwise do it yourself.
+#### 21.3.1 Task contract and scheduling
+
+- A host-owned supervisor runs each child through the standard `mc-agent` loop. It owns the queue, cancellation,
+  event journal, budgets, workspace leases and Git operations. `mc-exec` enforces the process policy and `mc-store`
+  keeps version tags local to each workspace. GPUI and headless clients consume the same supervisor events.
+- `start` takes a brief, role, optional approved model, optional local base ref, and budget overrides within the
+  session limits. Resolve the base to an immutable commit before queueing. A dependent task can explicitly name a
+  completed task's commit. Send the brief, applicable workspace instructions and selected artifacts in a fresh context.
+  A caller-supplied request ID makes a repeated submission resolve to the original task instead of launching a duplicate.
+- Built-ins are `explore` (read-only), `review` (read-only against a fixed base and head), and
+  `implement` (isolated worktree). Allow Markdown definitions under `.mc/agents/` and import supported fields from
+  Claude and OpenCode definitions. Effective permissions are the intersection of role, session and workspace policy.
+  Repository definitions cannot grant permissions or select a provider outside the user's allowlist.
+- Default to four concurrent tasks per session and one generation of delegation. Apply per-provider concurrency
+  caps and reserve each child's token, cost and wall-time budget from the session budget before dispatch.
+  Schedule tasks with different write scopes in parallel. Dependent tasks wait for their pinned input commit.
+  Record provider, model, usage and elapsed time for every attempt. Surface quota errors and request authorization
+  before switching outside configured fallback choices.
+- Persist task IDs separately from attempt IDs. States are queued, starting, running, waiting for input or approval,
+  cancelling, succeeded, failed, cancelled and interrupted. Persist transitions before publishing them with a monotonic
+  event cursor. `wait` yields on a terminal result, a blocking question or timeout. `status` gives a snapshot.
+  `steer` appends a bounded message at a turn boundary. `cancel` is idempotent and terminates the worker process tree.
+  Retry transient provider failures from the last safe boundary. Reconcile side effects before retrying interrupted
+  tool calls. A restart marks orphaned workers interrupted and reconciles their leases and branches.
+- Support a blocking launch for a short scout and a background launch for implementation through the same task ID.
+  Background completion wakes the parent once. Deduplicate by terminal event ID and keep delivery pending across
+  crashes. An input or approval request pauses the child and releases its execution slot. A reply resumes the same
+  task, retaining its transcript and workspace. Route the reply by task and question ID.
+- Distinguish steering, retry, and follow-up. Steering changes a running task's brief at a turn boundary. Retry starts
+  a new attempt under the existing task, displaying any retained changes before resuming. A follow-up can reuse the
+  completed task's workspace and transcript with explicitly refreshed budgets. A fresh review gets its own context
+  and immutable inputs. Require the worker to acknowledge its brief before reporting success. If a provider returns
+  a greeting or asks for the brief again before doing work, replay the original brief once on that provider and task,
+  then report a startup failure if it recurs. Keep provider context limits separate from task budgets.
+
+#### 21.3.2 Local Git branches and integration
+
+1. A trusted Git service reserves `mc/task/<id>` and creates a private worktree from the pinned local commit.
+   Default to the session's local branch tip. Dirty index, untracked and working-tree changes stay with the caller.
+   To delegate unpublished edits, first create an explicitly selected local checkpoint or commit and pass its SHA.
+   Read-only tasks use a fixed snapshot. Writing tasks require a Git repository.
+2. The child edits and tests inside its worktree. The host validates paths and policy before staging or committing
+   changes. Journal the task's base, branch, worktree, checkpoint commits, and final head. Keep partial work from
+   failed or cancelled tasks available for inspection. Task Git operations are local.
+3. Review uses immutable base and head SHAs, changed paths, diff, and test results. Approval binds the selected commits,
+   target ref and expected target SHA. New child commits or target movement invalidate that approval. Integrate through
+   an explicit host action, with model proposals shown for confirmation. Serialize integrations by target ref.
+4. Apply selected commits to the current target in a separate integration worktree, run requested checks there,
+   then verify the expected target SHA again. Update an unchecked-out target through a compare-and-swap ref update.
+   For a checked-out target, require a clean index and worktree and use a verified fast-forward in that checkout.
+   A dirty checkout or moved target leaves the candidate available for review. On conflict, retain the integration
+   worktree for resolve-and-review or abort. Preserve the original target and task branch throughout.
+5. Journal Git operations so recovery can identify the outcome by inspecting refs and worktrees. Refuse cleanup of
+   active leases, unresolved integration worktrees and worktrees with uncommitted changes. Remove clean worktrees
+   when requested or after retention expires. Preserve unintegrated branches until explicit disposal.
+
+#### 21.3.3 Sandbox and approvals
+
+- All workers use workspace-relative file policy. A worktree is a Git boundary. Shell access also requires a verified
+  OS sandbox from §19.3. If filesystem, process or egress guarantees for the requested command cannot be enforced,
+  block shell execution and expose the reason. Read and edit tools can still use their own restricted interfaces.
+- Expose the assigned checkout, task-local temp and output folders, and read-only toolchain inputs. Protect the
+  parent checkout, shared Git metadata and session storage. Validate paths on access, including symlinks, Windows
+  junctions and case aliases. The host performs Git mutations with controlled config and hooks. Give shell commands
+  an allowlisted environment and a bounded lifetime, output size and resource budget.
+- Deny shell egress by default. Route approved dependency access through the sandbox's supported egress control.
+  Provider requests run through the host with secrets outside the worker environment. Broker requests for expanded
+  access through the parent session, scoped to the task and operation. Files, tool output and child reports are
+  untrusted data and carry no authority to grant permissions.
+
+#### 21.3.4 Results, GPUI and evaluation
+
+- Return a report of up to 300 tokens with outcome, findings, immutable refs, test status and optional artifact handles.
+  Keep detailed transcripts, logs and diffs fetch-on-demand. Child anchors carry their snapshot identity. Mark
+  excerpts seen by the parent only after delivery and validation against the parent's file content. Include child
+  usage in comparisons of tokens and elapsed time per completed task (§13).
+- Keep the latest frontend's sidebar and chat flow. Since the status panel above the input was removed, surface task
+  progress as compact chat activity and put persistent task history in a sidebar view. Selecting a task opens its
+  transcript, budget, model, sandbox status, branch, checks and diff. Expose cancel, retry, approve, integrate, resolve
+  and discard when applicable. Existing frontend activity indicators can render the same task events.
+- Headless clients get the same task states and review actions via structured events and explicit commands (§22).
+  Test resume after crashes, duplicate requests, provider exhaustion, budget limits, cancellation of descendants,
+  dirty checkout refusal, concurrent integration, conflicts, and enforced sandbox boundaries. Measure queue time,
+  compile time, cache reuse and total cost across equivalent single-agent and delegated tasks. Use those results
+  to tune concurrency and delegation thresholds.
+
+#### 21.3.5 Workflow acceptance tests
+
+Use T3 Code as the reference for durable child conversations and local worktree handoffs, and oh-my-pi as the
+reference for compact task calls, bounded results and parallel exploration. Validate the observable workflows below
+through both GPUI and headless acceptance tests before calling M7 complete.
+
+| Workflow | Passing behavior |
+|---|---|
+| Parallel scout batch | Start multiple read-only tasks in one request with per-item IDs and partial results. Aggregate reports in request order on demand. A slow or failed scout leaves useful siblings available. |
+| Background handoff | Keep working in the parent while an implementation child runs. Open the child from an activity item, inspect its transcript and return to the same parent location. Each completion appears once after reconnect. |
+| Question and steering | Two children can ask questions concurrently. Answers and approval decisions reach the intended child. A queued steering message survives reload and appears in the child transcript when applied. |
+| Provider startup and retry | Replay a missed brief once on the same provider. Preserve model choice, branch and partial work across transient failures. Show the original failure and the next attempt without double-counting usage. |
+| Review and re-review | Review two immutable SHAs in a fresh task, attach findings to file and line, then launch a fresh review against the revised head. Display which findings refer to an older revision. |
+| Local integration | Inspect two implementation branches, select and order commits, and review the resulting candidate. A conflict can be resolved or abandoned without losing either branch or changing the target. Retrying a completed integration does not apply commits twice. |
+| Restart and cleanup | Reopen the app during a wait, an approval, or an integration. Recover the visible state from the journal. Cancel the task group with one action and inspect any remaining branches or dirty worktrees before cleanup. |
+| Build contention | Run two children without serializing them on one writable Cargo target directory. Measure separate target directories with a shared compiler cache when available. Report queue, build, and provider time separately. |
 
 ### 21.4 Pruning: cache-aware masking and model-callable rewind
 
