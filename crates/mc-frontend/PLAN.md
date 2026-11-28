@@ -7,6 +7,7 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 - Normal (im Repo-Ordner): `cargo run --release -p mc-frontend`
 - Mit Beispiel-Chats zum Design-Prüfen: `cargo run --release -p mc-frontend -- --mock`
 - Einstellungsdialog direkt öffnen: `cargo run --release -p mc-frontend -- --mock --show settings`
+- Helles Design beim Start: `cargo run --release -p mc-frontend -- --theme light --mock --show settings`
 - Diff direkt öffnen: `cargo run --release -p mc-frontend -- --mock --show diff`
 - Tests: `cargo test -p mc-frontend`
 - Ohne `--release` reagiert die App sehr träge.
@@ -15,11 +16,11 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 
 | Datei | Inhalt |
 | --- | --- |
-| `theme.rs` | Design-Tokens: Farben, Rundungen, Abstände, Schriftgrößen, Schriften |
+| `theme.rs` | Design-Tokens: umschaltbare Farbpaletten, Rundungen, Abstände, Schriftgrößen, Schriften |
 | `main.rs` | App-Zustand, Titelleiste, Tastenkürzel, Strg+K-Menü, Fenster |
 | `sidebar.rs` | Seitenleiste mit Logo, Aktionen und einklappbaren Projektgruppen |
 | `sidebar_size.rs` | Breite und Ausblenden der Seitenleiste |
-| `settings.rs` | Provider-URL, maskierter API-Schlüssel und Modellname; Entwurf mit Speichern/Abbrechen, nur im Arbeitsspeicher |
+| `settings.rs` | Durchsuchbarer Einstellungsdialog für Design und Anbieter, nur im Arbeitsspeicher |
 | `chat_view.rs` | Startseite und Chatansicht |
 | `composer.rs` | Eingabefeld; Senden wird während eines aktiven Mock-Laufs zu Stopp |
 | `attachments.rs` | Dateien anhängen (nur die Pfade, noch kein Versand) |
@@ -75,9 +76,19 @@ Reihenfolge der verbleibenden Einträge nach dem Löschen verschiebt.
 Strg+K durchsucht vollständige Titel sowie Nachrichten von Nutzer und Assistent
 und zeigt pro Treffer den zugehörigen Chat an.
 
+## Einstellungen
+
+Der Einstellungsdialog sucht nach Kategorien und Einstellungsnamen. Unter
+„Appearance“ wechselt das Design sofort zwischen Dark und Light. Unter
+„Providers“ übernimmt erst „Save“ die geprüfte URL, den optionalen
+API-Schlüssel und den Modellnamen. Der Entwurf bleibt beim Kategorienwechsel
+erhalten. Esc und das X schließen den Dialog und verwerfen ungespeicherte
+Provider-Änderungen. Es gibt keine Speicherung auf der Festplatte und keine
+Backend-Verbindung.
+
 ## Designregeln
 
-- Nur Dark Mode, schwarz-weiß, kein Akzent. In Diffs markieren Grün und Rot hinzugefügte und entfernte Zeilen, Vorzeichen und Zähler. Die Farben sind auf die Diff-Ansicht und die Zähler der Changes-Karte begrenzt.
+- Dark (Standard) und Light, jeweils schwarz-weiß ohne Akzent. In Diffs markieren Grün und Rot hinzugefügte und entfernte Zeilen, Vorzeichen und Zähler. Die Farben sind auf die Diff-Ansicht und die Zähler der Changes-Karte begrenzt.
 - Werte nur aus `theme.rs`, keine losen Zahlen für Farben, Ecken, Abstände.
 - Der Rahmen (Titelleiste, Seitenleiste) ist dunkler als die Seite und tritt zurück.
 - Alle Texte in der App sind Englisch.
@@ -92,7 +103,7 @@ und zeigt pro Treffer den zugehörigen Chat an.
 ## Tastenkürzel
 
 Ctrl+N neuer Chat · Ctrl+K suchen/Befehle · Ctrl+, Einstellungen · Ctrl+B Seitenleiste · Enter senden ·
-Shift+Enter neue Zeile · Esc schließt das Menü oder verwirft den Einstellungsentwurf
+Shift+Enter neue Zeile · Esc schließt das Menü oder die Einstellungen
 
 ## Nächste Schritte
 

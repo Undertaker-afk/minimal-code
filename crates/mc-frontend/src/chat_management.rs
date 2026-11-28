@@ -12,7 +12,7 @@ use gpui_kit::*;
 
 use crate::App;
 use crate::chat::ChatId;
-use crate::theme::{CHAT_DIALOG_WIDTH, color, control, space, text};
+use crate::theme::{CHAT_DIALOG_WIDTH, control, palette, space, text};
 
 impl App {
     pub(crate) fn rename_chat(&mut self, id: ChatId, window: &mut Window, cx: &mut Context<Self>) {
@@ -70,7 +70,7 @@ impl App {
                             this.child(
                                 div()
                                     .text_size(px(text::SM))
-                                    .text_color(color::TEXT_MUTED)
+                                    .text_color(palette(cx).text_muted)
                                     .child("Enter a chat name."),
                             )
                         })

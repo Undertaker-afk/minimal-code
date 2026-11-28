@@ -10,10 +10,11 @@ use gpui_kit::*;
 use crate::App;
 use crate::changes::ChangedFile;
 use crate::chat::ChatId;
-use crate::theme::{DIFF_DIALOG_HEIGHT, DIFF_DIALOG_MAX_WIDTH, color, control, radius, space, text};
+use crate::theme::{DIFF_DIALOG_HEIGHT, DIFF_DIALOG_MAX_WIDTH, control, palette, radius, space, text};
 
 impl App {
     pub(crate) fn changes_card(&self, chat_id: ChatId, files: &[ChangedFile], cx: &mut Context<Self>) -> Div {
+        let colors = palette(cx);
         div()
             .w_full()
             .min_w_0()
@@ -22,7 +23,7 @@ impl App {
             .gap(px(space::S2))
             .p(px(space::S3))
             .border_1()
-            .border_color(color::BORDER_STRONG)
+            .border_color(colors.border_strong)
             .rounded(px(radius::MD))
             .text_size(px(text::SM))
             .child(
@@ -57,10 +58,10 @@ impl App {
                                     .flex()
                                     .flex_shrink_0()
                                     .gap(px(space::S2))
-                                    .child(div().text_color(color::DIFF_ADDED).child(format!("+{}", file.added)))
+                                    .child(div().text_color(colors.diff_added).child(format!("+{}", file.added)))
                                     .child(
                                         div()
-                                            .text_color(color::DIFF_REMOVED)
+                                            .text_color(colors.diff_removed)
                                             .child(format!("−{}", file.removed)),
                                     ),
                             ),
@@ -70,7 +71,7 @@ impl App {
             .child(
                 div()
                     .text_size(px(text::XS))
-                    .text_color(color::TEXT_MUTED)
+                    .text_color(colors.text_muted)
                     .child("Mock data only."),
             )
     }
@@ -94,7 +95,6 @@ impl App {
         let path = file.preview.path().clone();
         let previews = chat.changes.iter().map(|file| file.preview.clone()).collect::<Vec<_>>();
         let truncated = chat.changes.iter().any(|file| file.truncated);
-        // GPUI's global success/danger colors are used by other controls.
         let lines: Vec<_> = chat
             .changes
             .iter()
@@ -106,7 +106,8 @@ impl App {
                 .with_inline_unit(None)
         });
         state.update(cx, |state, cx| state.scroll_to_file(&path, cx));
-        window.open_dialog(cx, move |dialog, window, _| {
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let colors = palette(cx);
             let viewport = window.viewport_size();
             dialog
                 .close_button(false)
@@ -138,14 +139,14 @@ impl App {
                                 .justify_between()
                                 .gap(px(space::S2))
                                 .text_size(px(text::XS))
-                                .text_color(color::TEXT_MUTED)
+                                .text_color(colors.text_muted)
                                 .child("Mock data only. Before (−) / after (+).")
                                 .child(undo_button("undo-diff")),
                         )
                         .children(truncated.then(|| {
                             div()
                                 .text_size(px(text::XS))
-                                .text_color(color::TEXT_MUTED)
+                                .text_color(colors.text_muted)
                                 .child("Diff truncated for display. The Changes card shows full line counts.")
                         }))
                         .child(
@@ -157,8 +158,8 @@ impl App {
                                     .change_indicator(DiffChangeIndicator::None)
                                     .decorations(lines.iter().map(|line| {
                                         let background = match line.side() {
-                                            DiffSide::Original => color::DIFF_REMOVED_ROW,
-                                            DiffSide::Modified => color::DIFF_ADDED_ROW,
+                                            DiffSide::Original => colors.diff_removed_row,
+                                            DiffSide::Modified => colors.diff_added_row,
                                         };
                                         DiffDecoration::new(DiffLineRange::new(
                                             line.path().clone(),
@@ -173,10 +174,10 @@ impl App {
                                             DiffGutterMarker::new(("diff-sign", index), line.clone())
                                         }),
                                     )
-                                    .render_gutter_marker(|marker, _, _| {
+                                    .render_gutter_marker(move |marker, _, _| {
                                         let (sign, color) = match marker.position().side() {
-                                            DiffSide::Original => ("−", color::DIFF_REMOVED),
-                                            DiffSide::Modified => ("+", color::DIFF_ADDED),
+                                            DiffSide::Original => ("−", colors.diff_removed),
+                                            DiffSide::Modified => ("+", colors.diff_added),
                                         };
                                         div().text_color(color).child(sign)
                                     }),

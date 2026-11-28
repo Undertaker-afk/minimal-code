@@ -9,7 +9,7 @@ use crate::activity;
 use crate::attachments;
 use crate::chat::{Author, Chat, Message};
 use crate::composer::{COLUMN_WIDTH, FLOAT_GAP};
-use crate::theme::{color, control, float_shadow, radius, space, text};
+use crate::theme::{Palette, control, float_shadow, palette, radius, space, text};
 
 const HEADLINE: &str = "What do you want to build today?";
 /// Scrolled further up than this, the button to jump down appears.
@@ -62,7 +62,7 @@ impl App {
                     .rounded(px(radius::FULL))
                     .px(px(space::S4))
                     // Solid, so the moving dots do not cross the label.
-                    .bg(color::RAISED)
+                    .bg(palette(cx).raised)
                     .h(px(control::ROW))
                     .label(
                         folder
@@ -80,6 +80,7 @@ impl App {
 
     pub(crate) fn chat_page(&self, chat: &Chat, window: &mut Window, cx: &mut Context<Self>) -> Div {
         // The id keeps each reply's parsed Markdown apart, also between chats.
+        let colors = palette(cx);
         let chat_id = chat.id();
         let millis = self.started.elapsed().as_secs_f32() * 1000.;
         let messages: Vec<Div> = chat
@@ -92,8 +93,8 @@ impl App {
                     Author::Approval(request) => self.approval_card(chat_id, index, request, cx),
                     Author::Changes => self.changes_card(chat_id, &chat.changes, cx),
                     Author::Tool(call) => self.tool_row(chat_id, call, millis, cx),
-                    Author::Finished(reason) => crate::run_view::outcome_row(id, reason),
-                    _ => message_row(id, message, millis),
+                    Author::Finished(reason) => crate::run_view::outcome_row(id, reason, colors),
+                    _ => message_row(id, message, millis, colors),
                 }
             })
             .collect();
@@ -190,19 +191,23 @@ impl App {
                 .flex()
                 .justify_center()
                 .child(
-                    div().occlude().rounded(px(radius::FULL)).shadow(float_shadow()).child(
-                        Button::new("jump-to-bottom")
-                            .size(px(control::ROUND))
-                            .rounded(px(radius::FULL))
-                            .border_1()
-                            .border_color(color::BORDER_STRONG)
-                            .icon(IconName::ArrowDown)
-                            .tooltip("Jump to latest")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.messages_scroll.scroll_to_bottom();
-                                cx.notify();
-                            })),
-                    ),
+                    div()
+                        .occlude()
+                        .rounded(px(radius::FULL))
+                        .shadow(float_shadow(cx))
+                        .child(
+                            Button::new("jump-to-bottom")
+                                .size(px(control::ROUND))
+                                .rounded(px(radius::FULL))
+                                .border_1()
+                                .border_color(colors.border_strong)
+                                .icon(IconName::ArrowDown)
+                                .tooltip("Jump to latest")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.messages_scroll.scroll_to_bottom();
+                                    cx.notify();
+                                })),
+                        ),
                 )
         });
 
@@ -230,27 +235,27 @@ fn redraw(window: &mut Window) {
 }
 
 /// The user's messages sit in a box on the right; replies run along the left.
-fn message_row(id: SharedString, message: &Message, millis: f32) -> Div {
+fn message_row(id: SharedString, message: &Message, millis: f32, colors: &Palette) -> Div {
     match &message.author {
         Author::User => div().flex().justify_end().child(
             div()
                 .max_w(px(COLUMN_WIDTH * 0.8))
                 .px(px(space::S4))
                 .py(px(space::S2))
-                .bg(color::RAISED)
+                .bg(colors.raised)
                 .rounded(px(radius::MD))
                 .flex()
                 .flex_col()
                 .items_end()
                 .gap(px(space::S2))
-                .children(message.files.iter().map(|name| attachments::chip(name.clone())))
+                .children(message.files.iter().map(|name| attachments::chip(name.clone(), colors)))
                 .when(!message.text.is_empty(), |this| this.child(message.text.clone())),
         ),
         // Replies are Markdown; fenced code is highlighted by its language.
         Author::Assistant => div().w_full().child(
             TextView::markdown(id, message.text.clone())
                 .selectable(true)
-                .code_block_actions(|block, _, _| {
+                .code_block_actions(|block, _, cx| {
                     let code = block.code();
                     div()
                         .flex()
@@ -258,7 +263,7 @@ fn message_row(id: SharedString, message: &Message, millis: f32) -> Div {
                         .gap(px(space::S2))
                         .pl(px(space::S2))
                         .text_size(px(text::XS))
-                        .text_color(color::TEXT_MUTED)
+                        .text_color(palette(cx).text_muted)
                         .children(block.lang())
                         // The code itself tells the copy buttons apart.
                         .child(Clipboard::new(SharedString::from(format!("copy-{code}"))).value(code))
@@ -269,8 +274,8 @@ fn message_row(id: SharedString, message: &Message, millis: f32) -> Div {
             .items_center()
             .gap(px(space::S3))
             .text_size(px(text::SM))
-            .text_color(color::TEXT_MUTED)
-            .child(activity::indicator(*kind, space::S4, millis))
+            .text_color(colors.text_muted)
+            .child(activity::indicator(*kind, space::S4, millis, colors.text))
             .child(message.text.clone()),
         Author::Tool(_) | Author::Finished(_) | Author::Approval(_) | Author::Changes => {
             unreachable!("these entries have their own views")

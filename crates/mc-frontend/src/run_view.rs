@@ -10,21 +10,21 @@ use gpui_kit::*;
 use crate::activity::Activity;
 use crate::chat::ChatId;
 use crate::run::{FinishReason, ToolCall, ToolState, bounded};
-use crate::theme::{CODE_FONT_FAMILY, TOOL_OUTPUT_HEIGHT, color, control, radius, space, text};
+use crate::theme::{CODE_FONT_FAMILY, Palette, TOOL_OUTPUT_HEIGHT, control, palette, radius, space, text};
 use crate::{App, activity};
 
 fn icon(name: IconName) -> Icon {
     Icon::new(name).size(px(control::ICON)).flex_shrink_0()
 }
 
-fn output(id: SharedString, value: &str) -> Stateful<Div> {
+fn output(id: SharedString, value: &str, colors: &Palette) -> Stateful<Div> {
     div()
         .id(id)
         .w_full()
         .max_h(px(TOOL_OUTPUT_HEIGHT))
         .overflow_scroll()
         .p(px(space::S3))
-        .bg(color::SURFACE)
+        .bg(colors.surface)
         .rounded(px(radius::SM))
         .font_family(CODE_FONT_FAMILY)
         .text_size(px(text::SM))
@@ -34,6 +34,7 @@ fn output(id: SharedString, value: &str) -> Stateful<Div> {
 
 impl App {
     pub(crate) fn tool_row(&self, chat_id: ChatId, call: &ToolCall, millis: f32, cx: &mut Context<Self>) -> Div {
+        let colors = palette(cx);
         let call_id = call.id.clone();
         let id = format!("tool-{chat_id:?}-{}", call.id);
         let (state_icon, label) = match call.state {
@@ -48,7 +49,7 @@ impl App {
                 "read" | "search" => Activity::Searching,
                 _ => Activity::Thinking,
             };
-            status.child(activity::indicator(kind, control::ICON, millis))
+            status.child(activity::indicator(kind, control::ICON, millis, colors.text))
         } else {
             status.child(icon(state_icon))
         }
@@ -88,7 +89,7 @@ impl App {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_color(color::TEXT_MUTED)
+                            .text_color(colors.text_muted)
                             .child(call.summary.clone()),
                     )
                     .child(status),
@@ -116,10 +117,10 @@ impl App {
                         .px(px(space::S3))
                         .text_size(px(text::SM))
                         .child("Arguments")
-                        .child(output(format!("{id}-args").into(), &call.arguments))
+                        .child(output(format!("{id}-args").into(), &call.arguments, colors))
                         .child("Output")
                         .when(!call.output.is_empty(), |this| {
-                            this.child(output(format!("{id}-output").into(), &call.output))
+                            this.child(output(format!("{id}-output").into(), &call.output, colors))
                         })
                         .when(call.output.is_empty(), |this| this.child("—"))
                         .children(
@@ -131,7 +132,7 @@ impl App {
     }
 }
 
-pub(crate) fn outcome_row(id: SharedString, reason: &FinishReason) -> Div {
+pub(crate) fn outcome_row(id: SharedString, reason: &FinishReason, colors: &Palette) -> Div {
     let state_icon = match reason {
         FinishReason::Done => IconName::CircleCheck,
         FinishReason::Interrupted => IconName::Square,
@@ -169,5 +170,5 @@ pub(crate) fn outcome_row(id: SharedString, reason: &FinishReason) -> Div {
                     )
                 }),
         )
-        .children(detail.map(|detail| output(format!("{id}-detail").into(), detail)))
+        .children(detail.map(|detail| output(format!("{id}-detail").into(), detail, colors)))
 }

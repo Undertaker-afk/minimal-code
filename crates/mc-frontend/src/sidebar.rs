@@ -12,7 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::chat::{Chat, ChatId, ProjectGroup};
-use crate::theme::{color, control, radius, space, text};
+use crate::theme::{control, palette, radius, space, text};
 use crate::{App, attachments, dot_matrix};
 
 pub const LOGO_TEXT: &str = "minimal code_";
@@ -45,7 +45,7 @@ impl App {
             .px(px(space::S2))
             .pt(px(space::S2))
             .pb(px(space::S1))
-            .child(dot_matrix::logo(LOGO_TEXT, LOGO_WIDTH, color::TEXT));
+            .child(dot_matrix::logo(LOGO_TEXT, LOGO_WIDTH, palette(cx).text));
 
         let actions = SidebarMenu::new()
             .child(row(SidebarMenuItem::new("New chat")
@@ -163,6 +163,7 @@ impl App {
     }
 
     fn chat_row(&self, chat: &Chat, cx: &mut Context<Self>) -> AnyElement {
+        let colors = palette(cx);
         let id = chat.id();
         let active = self.chats.active_id() == Some(id);
         let app = cx.entity();
@@ -174,7 +175,7 @@ impl App {
             .items_center()
             .pl(px(space::S3))
             .rounded(px(radius::SM))
-            .when(active, |this| this.bg(color::HOVER))
+            .when(active, |this| this.bg(colors.hover))
             .child(
                 Button::new(("open-chat", id.0))
                     .ghost()
@@ -189,7 +190,7 @@ impl App {
                             .w_full()
                             .min_w_0()
                             .truncate()
-                            .text_color(if active { color::TEXT } else { color::TEXT_MUTED })
+                            .text_color(if active { colors.text } else { colors.text_muted })
                             .child(chat.sidebar_title()),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| this.open_chat(id, window, cx))),
@@ -230,7 +231,7 @@ impl App {
                     .h_full()
                     .w(px(6.))
                     .cursor_col_resize()
-                    .hover(|style| style.bg(color::BORDER_STRONG))
+                    .hover(|style| style.bg(palette(cx).border_strong))
                     .on_drag(SidebarEdge, |_, _, _, cx| cx.new(|_| Empty)),
             )
     }

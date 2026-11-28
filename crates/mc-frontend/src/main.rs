@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use chat::{ChatId, Chats};
 use gpui_kit::component::{
-    ActiveTheme, IconName, TitleBar, WindowExt,
+    ActiveTheme, IconName, ThemeMode, TitleBar, WindowExt,
     button::{Button, ButtonVariants},
     command::{Command, CommandItem, CommandState},
     input::{InputEvent, TextareaState},
@@ -36,7 +36,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sidebar::SidebarEdge;
 use sidebar_size::SidebarSize;
-use theme::{color, radius, space, text};
+use theme::{palette, radius, space, text};
 
 actions!(minimal_code, [OpenPalette, OpenSettings, NewChat, ToggleSidebar]);
 
@@ -281,6 +281,7 @@ impl App {
 
     /// The window's own title bar: the sidebar button and the open chat's title.
     fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = palette(cx);
         let (icon, tooltip) = if self.sidebar_size.is_open() {
             (IconName::PanelLeftClose, "Hide sidebar (Ctrl+B)")
         } else {
@@ -311,7 +312,7 @@ impl App {
                         .min_w_0()
                         .truncate()
                         .text_size(px(text::SM))
-                        .text_color(color::TEXT_MUTED)
+                        .text_color(colors.text_muted)
                         .child(title)
                 }))
                 .children(folder.map(|path| {
@@ -328,6 +329,7 @@ impl App {
 
 impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = palette(cx);
         self.animate(window, cx);
         let sidebar_width = self.sidebar_width(window);
         let page = match self.chats.active() {
@@ -355,9 +357,9 @@ impl Render for App {
                         div()
                             .size_full()
                             .overflow_hidden()
-                            .bg(color::BACKGROUND)
+                            .bg(colors.background)
                             .border_1()
-                            .border_color(color::BORDER)
+                            .border_color(colors.border)
                             .rounded(px(radius::MD))
                             .child(page),
                     ),
@@ -380,10 +382,10 @@ impl Render for App {
                 );
                 cx.notify();
             }))
-            .bg(color::SURFACE)
+            .bg(colors.surface)
             .font_family(cx.theme().font_family.clone())
             .text_size(px(text::BASE))
-            .text_color(color::TEXT)
+            .text_color(colors.text)
             .child(self.title_bar(cx))
             .child(body)
     }
@@ -392,7 +394,17 @@ impl Render for App {
 fn main() {
     application().with_assets(assets::Assets).run(|cx| {
         init(cx);
-        theme::install(cx);
+        let has_option = |option: &str, value: &str| {
+            std::env::args()
+                .zip(std::env::args().skip(1))
+                .any(|(arg, next)| arg == option && next == value)
+        };
+        let mode = if has_option("--theme", "light") {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        };
+        theme::install(mode, cx);
         cx.bind_keys([
             KeyBinding::new("ctrl-k", OpenPalette, None),
             KeyBinding::new("ctrl-,", OpenSettings, None),
@@ -410,13 +422,8 @@ fn main() {
 
         // `--mock` fills the app with made-up chats to review the design.
         let mock = std::env::args().any(|arg| arg == "--mock");
-        let show_settings = std::env::args()
-            .zip(std::env::args().skip(1))
-            .any(|(arg, value)| arg == "--show" && value == "settings");
-        let show_diff = mock
-            && std::env::args()
-                .zip(std::env::args().skip(1))
-                .any(|(arg, value)| arg == "--show" && value == "diff");
+        let show_settings = has_option("--show", "settings");
+        let show_diff = mock && has_option("--show", "diff");
         let options = WindowOptions {
             window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
             ..TitleBar::window_options()

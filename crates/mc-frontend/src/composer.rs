@@ -9,7 +9,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
-use crate::theme::{FROST_OPACITY, color, control, float_shadow, radius, space};
+use crate::theme::{FROST_OPACITY, control, float_shadow, palette, radius, space};
 use crate::{App, attachments, dot_matrix};
 
 /// The widest the input field and the messages get.
@@ -27,11 +27,12 @@ impl App {
 
         // Over the moving dots the pane is frosted glass. Over text it is
         // solid, so the text scrolling behind it does not distract.
-        let fill = color::RAISED.opacity(if on_start_page { FROST_OPACITY } else { 1. });
+        let colors = palette(cx);
+        let fill = colors.raised.opacity(if on_start_page { FROST_OPACITY } else { 1. });
         let edge = if is_focused {
-            color::BORDER_STRONG
+            colors.border_strong
         } else {
-            color::BORDER
+            colors.border
         };
 
         let frame = on_start_page.then(|| self.dot_field.read(cx).frame.clone());
@@ -40,7 +41,7 @@ impl App {
             |_, _, _| {},
             move |bounds, _, window, _| {
                 if let Some(frame) = &frame {
-                    dot_matrix::paint_frost(window, bounds, frame.get());
+                    dot_matrix::paint_frost(window, bounds, frame.get(), colors.text);
                 }
             },
         )
@@ -125,7 +126,7 @@ impl App {
             .border_1()
             .border_color(edge)
             .rounded(px(radius::LG))
-            .shadow(float_shadow())
+            .shadow(float_shadow(cx))
             .child(backdrop)
             .children(self.attachment_chips(cx))
             .child(controls)

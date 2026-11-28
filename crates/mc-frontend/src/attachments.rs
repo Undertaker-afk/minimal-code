@@ -10,7 +10,7 @@ use gpui_kit::component::{
 use gpui_kit::*;
 
 use crate::App;
-use crate::theme::{color, radius, space, text};
+use crate::theme::{Palette, palette, radius, space, text};
 
 /// Lucide's paperclip; the component library's default icons do not have it.
 const PAPERCLIP: &[u8] = include_bytes!("../assets/icons/paperclip.svg");
@@ -28,7 +28,7 @@ pub fn file_name(path: &Path) -> String {
 }
 
 /// A box with a file's name, as shown in the input field and in messages.
-pub fn chip(name: String) -> Div {
+pub fn chip(name: String, colors: &Palette) -> Div {
     div()
         .flex()
         .items_center()
@@ -37,10 +37,10 @@ pub fn chip(name: String) -> Div {
         .px(px(space::S3))
         .py(px(space::S1))
         .border_1()
-        .border_color(color::BORDER)
+        .border_color(colors.border)
         .rounded(px(radius::MD))
         .text_size(px(text::SM))
-        .child(paperclip().small().text_color(color::TEXT_MUTED))
+        .child(paperclip().small().text_color(colors.text_muted))
         .child(div().min_w_0().truncate().child(name))
 }
 
@@ -110,9 +110,10 @@ impl App {
             return None;
         }
         let target = self.chats.active_id();
+        let colors = palette(cx);
         let chips = self.chats.draft().attachments.iter().enumerate().map(|(index, path)| {
             let path = path.clone();
-            chip(file_name(&path)).pr(px(space::S1)).child(
+            chip(file_name(&path), colors).pr(px(space::S1)).child(
                 Button::new(SharedString::from(format!("remove-file-{target:?}-{index}")))
                     .ghost()
                     .icon(IconName::Close)

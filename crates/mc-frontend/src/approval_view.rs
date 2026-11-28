@@ -7,16 +7,16 @@ use gpui_kit::*;
 use crate::App;
 use crate::approval::{Approval, Decision};
 use crate::chat::ChatId;
-use crate::theme::{CODE_FONT_FAMILY, color, control, radius, space, text};
+use crate::theme::{CODE_FONT_FAMILY, Palette, control, palette, radius, space, text};
 
-fn detail(id: SharedString, label: &'static str, value: &str) -> Div {
+fn detail(id: SharedString, label: &'static str, value: &str, colors: &Palette) -> Div {
     div()
         .w_full()
         .min_w_0()
         .flex()
         .flex_col()
         .gap(px(space::S2))
-        .child(div().text_color(color::TEXT_MUTED).child(label))
+        .child(div().text_color(colors.text_muted).child(label))
         .child(
             // No byte/line cap, ellipsis or height cap: every character remains
             // available. Long lines scroll horizontally, with a scrollbar.
@@ -24,7 +24,7 @@ fn detail(id: SharedString, label: &'static str, value: &str) -> Div {
                 .w_full()
                 .min_w_0()
                 .p(px(space::S3))
-                .bg(color::SURFACE)
+                .bg(colors.surface)
                 .rounded(px(radius::SM))
                 .font_family(CODE_FONT_FAMILY)
                 .whitespace_nowrap()
@@ -42,6 +42,7 @@ impl App {
         request: &Approval,
         cx: &mut Context<Self>,
     ) -> Div {
+        let colors = palette(cx);
         let id = format!("approval-{chat_id:?}-{message_index}");
         let label = match request.decision() {
             None => "Approval required",
@@ -57,7 +58,7 @@ impl App {
             .gap(px(space::S3))
             .p(px(space::S4))
             .border_1()
-            .border_color(color::BORDER_STRONG)
+            .border_color(colors.border_strong)
             .rounded(px(radius::MD))
             .text_size(px(text::SM))
             .child(
@@ -70,11 +71,17 @@ impl App {
                     .child(label),
             )
             .child("Tool: run · Run this command in the working folder below.")
-            .child(detail(format!("{id}-command").into(), "Full command", &request.command))
+            .child(detail(
+                format!("{id}-command").into(),
+                "Full command",
+                &request.command,
+                colors,
+            ))
             .child(detail(
                 format!("{id}-folder").into(),
                 "Working folder",
                 &request.working_folder,
+                colors,
             ))
             .when(request.decision().is_none(), |this| {
                 this.child("This request only.").child(
@@ -114,7 +121,7 @@ impl App {
             .child(
                 div()
                     .text_size(px(text::XS))
-                    .text_color(color::TEXT_MUTED)
+                    .text_color(colors.text_muted)
                     .child("Mock data: nothing is executed."),
             )
     }

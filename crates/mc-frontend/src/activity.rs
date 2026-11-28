@@ -114,7 +114,7 @@ fn ease(x: f32) -> f32 {
 }
 
 /// The animation of `activity` as a square of `size`, at `millis` since the start.
-pub fn indicator(activity: Activity, size: f32, millis: f32) -> impl IntoElement {
+pub fn indicator(activity: Activity, size: f32, millis: f32, ink: Hsla) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
@@ -125,11 +125,8 @@ pub fn indicator(activity: Activity, size: f32, millis: f32) -> impl IntoElement
                         let origin = bounds.origin + point(px((x - radius) * scale), px((y - radius) * scale));
                         let side = px(2. * radius * scale);
                         window.paint_quad(
-                            fill(
-                                Bounds::new(origin, gpui_kit::size(side, side)),
-                                hsla(0., 0., 1., opacity),
-                            )
-                            .corner_radii(side / 2.),
+                            fill(Bounds::new(origin, gpui_kit::size(side, side)), ink.opacity(opacity))
+                                .corner_radii(side / 2.),
                         );
                     };
                     dot(UNLIT_RADIUS, UNLIT_OPACITY);
