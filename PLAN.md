@@ -2785,17 +2785,32 @@ from a fresh build. Record the build revision, model, outcome and token usage wi
 ### 23.3 Layout
 
 ```text
-<app data>/minimal-code/          (Windows %APPDATA%, macOS ~/Library/Application Support, Linux ~/.local/share)
+<data root>/minimal-code/         (Windows %LOCALAPPDATA%, macOS ~/Library/Application Support, Linux $XDG_DATA_HOME or ~/.local/share)
+  minimal.db                      SQLite state: sessions, tasks, reviews, integration journal and indexes
+  artifacts/                      large transcripts, command logs and diff bodies referenced by the database
   blobs/                          content-addressed chunks (BLAKE3), LZ4 — shared by all projects
   projects/<id>/
     kb/                           project KB (unless shared in-repo as .mc/kb/)
     scratch/                      project scratchpad
     sessions/<sid>/               events.lz4, kb/, scratch/, out/
-  index.sqlite                    sessions, FTS, settings cache, blob refcounts
 ```
 
-In the repository, only by choice: `AGENTS.md`, `.mc/settings.json`, `.mc/kb/` (shared KB), `.mc/agents/`,
-`.agents/skills/`.
+User preferences live in `config.toml` under `%APPDATA%\minimal-code` on Windows,
+`~/Library/Application Support/minimal-code` on macOS and `$XDG_CONFIG_HOME/minimal-code` (default
+`~/.config/minimal-code`) on Linux. Store model defaults, provider definitions, theme and keybindings there.
+Use credential references in TOML and resolve keys from the OS credential store or environment. Keep mutable
+session state, task history, findings, integration intents and artifact indexes in `minimal.db`.
+
+Share path resolution across CLI, TUI and GPUI. Support an explicit data/config root for tests and portable
+installs. Write settings with validated atomic replacement. Confirm that readers never observe partial TOML
+and that stale writers receive a conflict. Explicit session overrides take precedence over project defaults
+and user defaults. Project defaults cannot grant permissions, activate credentials or redefine trusted providers.
+Shareable repository files include `.mc/config.toml`, `AGENTS.md`, `.mc/kb/`, `.mc/agents/` and `.agents/skills/`.
+
+Start with bundled SQLite and versioned transactional migrations. Keep the database and its SQLite sidecars
+on the same local filesystem. Treat large content as an artifact when it can be streamed independently.
+Measure durable bytes, index overhead and restart/query latency before adding compression or considering a
+different embedded store.
 
 ### 23.4 Retention, quotas, integrity
 
