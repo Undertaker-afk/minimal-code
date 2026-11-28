@@ -36,6 +36,11 @@ pub mod color {
     /// Edges that must be found: about 3:1 on the background.
     pub const BORDER_STRONG: Hsla = gray(1., 0.30);
     pub const SHADOW: Hsla = gray(0., 1.);
+    /// Selected text, clearly lighter than every surface.
+    pub const SELECTION: Hsla = gray(1., 0.25);
+    /// The diff component uses these for signs and translucent row backgrounds.
+    pub const DIFF_ADDED: Hsla = gray(1., 1.);
+    pub const DIFF_REMOVED: Hsla = gray(0.42, 1.);
 }
 
 pub mod radius {
@@ -91,6 +96,10 @@ pub const FROST_OPACITY: f32 = 0.80;
 /// Tool arguments and output scroll within this height in the transcript.
 pub const TOOL_OUTPUT_HEIGHT: f32 = 240.;
 
+/// The diff dialog fits within the minimum window, including its title/close row.
+pub const DIFF_DIALOG_MAX_WIDTH: f32 = 1100.;
+pub const DIFF_DIALOG_HEIGHT: f32 = 0.60;
+
 /// The shadow of floating panes: one wide and soft, one close and darker.
 pub fn float_shadow() -> Vec<BoxShadow> {
     vec![shadow(18., 48., 0.65), shadow(4., 14., 0.45)]
@@ -120,6 +129,7 @@ pub fn install(cx: &mut App) {
     let theme = Theme::global_mut(cx);
     theme.font_family = FONT_FAMILY.into();
     theme.mono_font_family = CODE_FONT_FAMILY.into();
+    theme.mono_font_size = px(text::SM);
     theme.font_size = px(text::BASE);
     theme.radius = px(radius::SM);
     theme.radius_lg = px(radius::MD);
@@ -133,6 +143,9 @@ pub fn install(cx: &mut App) {
     theme.border = color::BORDER;
     theme.input = color::BORDER_STRONG;
     theme.ring = color::BORDER_STRONG;
+    theme.selection = color::SELECTION;
+    theme.success = color::DIFF_ADDED;
+    theme.danger = color::DIFF_REMOVED;
     theme.popover = color::BACKGROUND;
     theme.list_active = color::HOVER;
     theme.sidebar = color::SURFACE;

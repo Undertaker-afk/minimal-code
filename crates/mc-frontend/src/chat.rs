@@ -2,6 +2,7 @@
 
 use crate::activity::Activity;
 use crate::approval::{Approval, Decision};
+use crate::changes::ChangedFile;
 use crate::run::{FinishReason, ToolCall, ToolState};
 use std::path::PathBuf;
 
@@ -32,6 +33,8 @@ pub enum Author {
     Activity(Activity),
     Tool(ToolCall),
     Approval(Approval),
+    /// Where the chat's changed files are shown.
+    Changes,
     Finished(FinishReason),
 }
 
@@ -46,6 +49,14 @@ impl Message {
     pub fn approval(request: Approval) -> Self {
         Self {
             author: Author::Approval(request),
+            text: String::new(),
+            files: Vec::new(),
+        }
+    }
+
+    pub fn changes() -> Self {
+        Self {
+            author: Author::Changes,
             text: String::new(),
             files: Vec::new(),
         }
@@ -100,6 +111,8 @@ pub struct Chat {
     pub title: String,
     /// Oldest first.
     pub messages: Vec<Message>,
+    /// UI-only diffs; populated by mock data until snapshot events are connected.
+    pub changes: Vec<ChangedFile>,
     /// First message of the active run. Only mock data starts runs for now.
     pub active_run: Option<usize>,
 }
@@ -112,6 +125,7 @@ impl Chat {
             draft: Draft::default(),
             project_folder: None,
             messages,
+            changes: Vec::new(),
             active_run: None,
         }
     }

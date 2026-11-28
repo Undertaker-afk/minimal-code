@@ -5,6 +5,8 @@ mod activity;
 mod approval;
 mod approval_view;
 mod attachments;
+mod changes;
+mod changes_view;
 mod chat;
 mod chat_view;
 mod composer;
@@ -386,6 +388,10 @@ fn main() {
         let show_settings = std::env::args()
             .zip(std::env::args().skip(1))
             .any(|(arg, value)| arg == "--show" && value == "settings");
+        let show_diff = mock
+            && std::env::args()
+                .zip(std::env::args().skip(1))
+                .any(|(arg, value)| arg == "--show" && value == "diff");
         let options = WindowOptions {
             window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
             ..TitleBar::window_options()
@@ -398,6 +404,11 @@ fn main() {
                 let app = app.clone();
                 window.defer(cx, move |window, cx| {
                     app.update(cx, |this, cx| this.open_settings(window, cx));
+                });
+            } else if show_diff {
+                let app = app.clone();
+                window.defer(cx, move |window, cx| {
+                    app.update(cx, |this, cx| this.open_changes(0, window, cx));
                 });
             }
             app

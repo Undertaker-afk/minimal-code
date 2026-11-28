@@ -2,6 +2,7 @@
 
 use crate::activity::Activity;
 use crate::approval::Approval;
+use crate::changes::ChangedFile;
 use crate::chat::{Chat, Chats, Message};
 use crate::run::{FinishReason, ToolCall, ToolState};
 
@@ -246,5 +247,84 @@ fn chat(title: &str, messages: Vec<Message>) -> Chat {
             .rposition(|message| matches!(message.author, crate::chat::Author::User))
             .map(|index| index + 1);
     }
+    if title == "Parser crash" {
+        chat.changes = parser_changes();
+        chat.messages.push(Message::changes());
+    }
     chat
+}
+
+fn parser_changes() -> Vec<ChangedFile> {
+    vec![
+        ChangedFile::from_patch(
+            "--- a/src/parser.rs
++++ b/src/parser.rs
+@@ -1,4 +1,4 @@
+-pub fn first_word(line: &str) -> &str {
+-    line.split_whitespace().next().unwrap()
++pub fn first_word(line: &str) -> Option<&str> {
++    line.split_whitespace().next()
+ }
+\x20
+@@ -10,9 +10,19 @@
+ }
+\x20
+-pub fn parse(line: &str) -> Option<Command<'_>> {
+-    let mut words = line.split_whitespace();
+-    let name = words.next()?;
+-    Some(match name {
+-        \"open\" => Command::Open(words.next()?),
++#[derive(Debug, PartialEq)]
++pub enum ParseError {
++    Empty,
++    MissingFileName,
++}
++
++pub fn parse(line: &str) -> Result<Command<'_>, ParseError> {
++    let line = line.trim();
++    let (name, rest) = line.split_once(' ').unwrap_or((line, \"\"));
++    if name.is_empty() {
++        return Err(ParseError::Empty);
++    }
++    Ok(match name {
++        \"open\" if rest.trim().is_empty() => return Err(ParseError::MissingFileName),
++        \"open\" => Command::Open(rest.trim()),
+         \"help\" => Command::Help,
+         other => Command::Unknown(other),
+",
+        )
+        .expect("valid mock diff"),
+        ChangedFile::from_patch(
+            "--- a/tests/commands.rs
++++ b/tests/commands.rs
+@@ -1,11 +1,20 @@
+-use parser::{Command, parse};
++use parser::{Command, ParseError, first_word, parse};
+\x20
+ #[test]
+-fn parses_help() {
+-    assert_eq!(parse(\"help\"), Some(Command::Help));
++fn empty_line_has_no_first_word() {
++    assert_eq!(first_word(\"   \"), None);
+ }
+\x20
+ #[test]
+-fn parses_open() {
+-    assert_eq!(parse(\"open a.txt\"), Some(Command::Open(\"a.txt\")));
++fn parses_commands() {
++    let cases = [
++        (\"help\", Ok(Command::Help)),
++        (\"open a.txt\", Ok(Command::Open(\"a.txt\"))),
++        (\"open my notes.txt\", Ok(Command::Open(\"my notes.txt\"))),
++        (\"open\", Err(ParseError::MissingFileName)),
++        (\"\", Err(ParseError::Empty)),
++    ];
++    for (input, expected) in cases {
++        assert_eq!(parse(input), expected, \"input: {input:?}\");
++    }
+ }
+",
+        )
+        .expect("valid mock diff"),
+    ]
 }

@@ -7,6 +7,7 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 - Normal (im Repo-Ordner): `cargo run --release -p mc-frontend`
 - Mit Beispiel-Chats zum Design-Prüfen: `cargo run --release -p mc-frontend -- --mock`
 - Einstellungsdialog direkt öffnen: `cargo run --release -p mc-frontend -- --mock --show settings`
+- Diff direkt öffnen: `cargo run --release -p mc-frontend -- --mock --show diff`
 - Tests: `cargo test -p mc-frontend`
 - Ohne `--release` reagiert die App sehr träge.
 
@@ -27,6 +28,8 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 | `run_view.rs` | Aufklappbare Werkzeugzeilen, scrollbare Argumente/Ausgabe in JetBrains Mono, Exit-Code und Laufabschluss; Fortsetzen noch deaktiviert |
 | `approval.rs` | Lokale Befehlsfreigabe pro Anfrage; einmalige Entscheidung, Stopp bleibt nicht freigegeben |
 | `approval_view.rs` | Freigabekarte mit vollständigem Befehl und Arbeitsordner, horizontal scrollbar; Deny/Allow ohne Freigabe per Tastatur, nur Mock-Zustand |
+| `changes.rs` | Lokale Dateiänderungen mit vollständigen Zeilenzählern; begrenzte Patch-Vorschau und Test für Zeilen-/Byte-Limits |
+| `changes_view.rs` | Changes-Karte im Verlauf; virtualisierte Unified-Diff-Ansicht aus GPUI Component mit Zeilennummern, Graustufen, horizontalem Scrollen und deaktiviertem Undo |
 | `activity.rs` | Kleine Punkt-Animationen: Denken, Subagent, Bearbeiten, Suchen |
 | `dot_matrix.rs` | Animierter Hintergrund der Startseite, Logo, Milchglas |
 | `mock.rs` | Beispiel-Chats, nur mit `--mock` |
@@ -41,6 +44,15 @@ Es gibt keine dauerhafte Freigabe und keine Ausführung. Der vollständige Befeh
 und Arbeitsordner bleiben ohne Textbegrenzung lesbar, lange Zeilen sind scrollbar.
 Werkzeugdetails sind zunächst zugeklappt (Fehler dürfen offen sein); lange
 Ausgaben werden für die Anzeige begrenzt und als „truncated“ markiert.
+
+Im Mock-Chat „Parser crash“ listet die Changes-Karte `src/parser.rs` und
+`tests/commands.rs` mit hinzugefügten/entfernten Zeilen. Ein Klick öffnet den
+Unified-Diff am gewählten Dateikopf. JetBrains Mono, Plus-/Minuszeichen und
+unterschiedliche neutrale Grautöne machen Änderungen lesbar; lange Zeilen
+scrollen horizontal. Pro Datei werden höchstens 400 Patch-Zeilen / 48.000 Bytes
+geparst und angezeigt; gekürzte Ansichten tragen einen „truncated“-Hinweis,
+die Karte behält die vollständigen Zähler. Undo bleibt mit Backend-Hinweis
+deaktiviert. Ohne `--mock` bleiben Änderungen leer, auch bei `--show diff`.
 
 ## Designregeln
 
@@ -67,7 +79,7 @@ Shift+Enter neue Zeile · Esc schließt das Menü oder verwirft den Einstellungs
 2. Steuern während die KI arbeitet: Esc, Enter, Tab, `/btw` (§21.5).
 3. `ask` als Pop-up, `plan` als Checkliste (§21.2).
 4. Sitzungen speichern, fortsetzen, verzweigen (§21.8).
-5. Diff-Ansicht, Backend-Anbindung der Freigaben, Worktree pro Sitzung (§21.7, §21.10).
+5. Backend-Anbindung der Diffs, Freigaben und Undo; Worktree pro Sitzung (§21.7, §21.10).
 
 Offener Punkt: Der Original-Plan nennt `tree-sitter` für Syntax. Die Anzeige
 im Chat nutzt `syntect` (möglichst jede Sprache); der Agenten-Kern kann bei

@@ -90,6 +90,7 @@ impl App {
                 let id = format!("reply-{chat_index}-{index}").into();
                 match &message.author {
                     Author::Approval(request) => self.approval_card(index, request, cx),
+                    Author::Changes => self.changes_card(&chat.changes, cx),
                     Author::Tool(call) => self.tool_row(index, call, millis, cx),
                     Author::Finished(reason) => crate::run_view::outcome_row(id, reason),
                     _ => message_row(id, message, millis),
@@ -271,6 +272,8 @@ fn message_row(id: SharedString, message: &Message, millis: f32) -> Div {
             .text_color(color::TEXT_MUTED)
             .child(activity::indicator(*kind, space::S4, millis))
             .child(message.text.clone()),
-        Author::Tool(_) | Author::Finished(_) | Author::Approval(_) => unreachable!("run entries have their own views"),
+        Author::Tool(_) | Author::Finished(_) | Author::Approval(_) | Author::Changes => {
+            unreachable!("these entries have their own views")
+        }
     }
 }
