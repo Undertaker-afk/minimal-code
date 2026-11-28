@@ -139,7 +139,7 @@ const FONT_DATA: &[u8] = include_bytes!("../assets/fonts/DMSans.ttf");
 pub const CODE_FONT_FAMILY: &str = "JetBrains Mono";
 const CODE_FONT_DATA: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono.ttf");
 
-/// How see-through the input field is over the start page's dots.
+/// How see-through the input field is, on the start page and in a chat.
 pub const FROST_OPACITY: f32 = 0.80;
 
 /// Tool arguments and output scroll within this height in the transcript.

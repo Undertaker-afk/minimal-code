@@ -25,10 +25,9 @@ impl App {
         let on_start_page = target.is_none();
         let running = self.chats.active().is_some_and(|chat| chat.is_running());
 
-        // Over the moving dots the pane is frosted glass. Over text it is
-        // solid, so the text scrolling behind it does not distract.
+        // The pane is equally see-through on both pages.
         let colors = palette(cx);
-        let fill = colors.raised.opacity(if on_start_page { FROST_OPACITY } else { 1. });
+        let fill = colors.raised.opacity(FROST_OPACITY);
         let edge = if is_focused {
             colors.border_strong
         } else {
