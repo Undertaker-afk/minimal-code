@@ -143,7 +143,7 @@ one to one.
 
 | # | Item | Proposed API | Unblocks |
 |---|---|---|---|
-| B1 | Desktop bridge helper | `mc_runtime::desktop::SessionHandle`: owns a tokio runtime thread, `open(chat_id, HostConfig)`, typed events; plus a `reduce` example and a recorded-event fixture for FE tests | FE 1–2 without each UI re-solving threading |
+| B1 | Desktop bridge helper | `DesktopRuntime` plus `SessionHandle::open` / `resume_from_store` (futures polled off Tokio), `ChatView` + `apply`, `fixtures::build_turn`. *Implemented:* shared runtime thread, non-Tokio open/resume/poll, reference reducer, recorded Build turn. | FE 1–2 without each UI re-solving threading |
 | B2 | Changes as events + real undo | `SessionEvent::ChangesUpdated{run, call_id, changes: Vec<UncommittedChange>}`; `Session::undo_call(call_id)` / `undo_path(call_id, path)` that restores files through `mc-undo` and returns `UndoReport` or a typed conflict. Today's `rollback_uncommitted` does not touch files, although TODO.md ticks Undo as done. *Implemented:* `ChangesUpdated.changes` is the full projection after each successful edit/write and after `undo_call` / `undo_path`. Conflicts and in-flight runs restore nothing and keep the record. | FE 6 |
 | B3 | Continue verb | `Session::continue_run()`: resumes after Interrupted/Budget/Truncated/NeedsUser/Error without new user text | Resume button |
 | B4 | Approval scope and edit | `respond_approval(id, Allow{edited_command: Option<String>, remember: Once/Session/Project})`; project allowlist persisted via `RuntimeSettings` | §12.6 |

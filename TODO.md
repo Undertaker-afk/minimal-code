@@ -110,6 +110,7 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 - [ ] Connect GPUI to live core events, model selection, permissions and session state.
 - [X] Extract shared provider and workspace setup and expose a session with prompt, live events, mode, model, cancellation and shutdown ([runtime](crates/mc-runtime/src/session.rs)).
 - [X] Exercise the session from a UI-style consumer with scripted providers ([session fixtures](crates/mc-runtime/tests/session.rs)).
+- [X] Bridge desktop UIs with one Tokio runtime, a reference event reducer and a recorded Build-turn fixture ([desktop](crates/mc-runtime/src/desktop.rs), [fixtures](crates/mc-runtime/src/fixtures.rs)).
 - [ ] Add task history, diff review and local integration controls.
 - [X] Provide prototype edit and token measurement scripts ([benchmarks](bench/prototype/README.md)).
 - [X] Define workspace formatting, clippy, tests and dependency checks in [CI](.github/workflows/ci.yml).
