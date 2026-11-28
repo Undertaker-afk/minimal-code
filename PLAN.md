@@ -48,6 +48,13 @@
     - [Headless CLI crate and live testing](#223-headless-cli)
 23. [Storage and footprint](#23-storage-and-footprint)
 24. [Appendices](#24-appendices)
+25. [Runtime, sessions and state](#25-runtime-sessions-and-state)
+26. [Delegation, coordination and Git](#26-delegation-coordination-and-git)
+27. [Workspace understanding and editing](#27-workspace-understanding-and-editing)
+28. [Providers, context and cost](#28-providers-context-and-cost)
+29. [Execution, policy and integrations](#29-execution-policy-and-integrations)
+30. [Clients, quality and release](#30-clients-quality-and-release)
+31. [Delivery order and repository shape](#31-delivery-order-and-repository-shape)
 
 ---
 
@@ -3055,3 +3062,1595 @@ bench/prototype/
 
 M0 ports the edit benchmark to `mc-bench` (Rust) so it runs against the real engine instead of the Python reference
 appliers used here.
+
+## 25. Runtime, sessions and state
+
+Build a durable runtime before connecting long-lived automation. The first milestone is one scripted CLI session that survives a restart, preserves its file references and exposes a faithful event stream. Read paths must continue to work while a journal migration is being prepared, subject to the storage implementation's supported concurrency.
+
+### 25.1 Session identity
+
+**Required behavior.** Open a session for a canonical workspace and record its model, mode, config digest and creation time. A linked worktree is a separate workspace even when it shares a Git common directory.
+
+**Acceptance result.** Return the same identity on resume and reject a mismatched workspace. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to return the same identity on resume and reject a mismatched workspace.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to return the same identity on resume and reject a mismatched workspace.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts session identity. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Open a session for a canonical workspace and record its model, mode, config digest and creation time. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | A linked worktree is a separate workspace even when it shares a Git common directory. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Return the same identity on resume and reject a mismatched workspace. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 25.2 Event journal
+
+**Required behavior.** Commit ordered events and durable state together with a cursor and operation ID. A disconnected observer can reconnect at its last acknowledged cursor.
+
+**Acceptance result.** Inject a crash between commit and publish and recover each event once in the client projection. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to inject a crash between commit and publish and recover each event once in the client projection.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to inject a crash between commit and publish and recover each event once in the client projection.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts event journal. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Commit ordered events and durable state together with a cursor and operation ID. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | A disconnected observer can reconnect at its last acknowledged cursor. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Inject a crash between commit and publish and recover each event once in the client projection. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 25.3 Turn lifecycle
+
+**Required behavior.** Track waiting, streaming, tools, blocked and terminal phases with stable turn IDs. A provider stop, tool failure, cancellation and budget stop are different outcomes.
+
+**Acceptance result.** Deliver one terminal record per accepted turn. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to deliver one terminal record per accepted turn.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to deliver one terminal record per accepted turn.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts turn lifecycle. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Track waiting, streaming, tools, blocked and terminal phases with stable turn IDs. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | A provider stop, tool failure, cancellation and budget stop are different outcomes. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Deliver one terminal record per accepted turn. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 25.4 Command idempotency
+
+**Required behavior.** Persist caller request keys along with the normalized operation and result. A reused key with a different payload is a conflict.
+
+**Acceptance result.** Replay the same key after process restart and verify that no duplicate side effect occurs. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to replay the same key after process restart and verify that no duplicate side effect occurs.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to replay the same key after process restart and verify that no duplicate side effect occurs.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts command idempotency. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Persist caller request keys along with the normalized operation and result. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | A reused key with a different payload is a conflict. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Replay the same key after process restart and verify that no duplicate side effect occurs. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 25.5 Resume and fork
+
+**Required behavior.** Resume from the last committed transcript boundary or fork at a named event. The fork carries transcript provenance and its own subsequent history.
+
+**Acceptance result.** Recover interrupted turns without automatically re-running a write or shell call. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to recover interrupted turns without automatically re-running a write or shell call.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to recover interrupted turns without automatically re-running a write or shell call.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts resume and fork. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Resume from the last committed transcript boundary or fork at a named event. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | The fork carries transcript provenance and its own subsequent history. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Recover interrupted turns without automatically re-running a write or shell call. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 25.6 Session navigation
+
+**Required behavior.** Search sessions by title, project and date, and export a user-visible transcript. Opaque provider data and secrets stay outside public exports.
+
+**Acceptance result.** Export a mixed session and verify consistent ordering and exclusion rules. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to export a mixed session and verify consistent ordering and exclusion rules.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to export a mixed session and verify consistent ordering and exclusion rules.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts session navigation. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Search sessions by title, project and date, and export a user-visible transcript. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | Opaque provider data and secrets stay outside public exports. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Export a mixed session and verify consistent ordering and exclusion rules. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 25.7 Storage maintenance
+
+**Required behavior.** Measure disk consumption by session and enforce explicit retention quotas. Active sessions and pinned candidates are protected from cleanup.
+
+**Acceptance result.** Interrupt cleanup, reopen storage and verify all live references still resolve. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to interrupt cleanup, reopen storage and verify all live references still resolve.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to interrupt cleanup, reopen storage and verify all live references still resolve.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts storage maintenance. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Measure disk consumption by session and enforce explicit retention quotas. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | Active sessions and pinned candidates are protected from cleanup. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Interrupt cleanup, reopen storage and verify all live references still resolve. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 25.8 Schema migration
+
+**Required behavior.** Run versioned migrations with rollback or an inspectable backup. A new reader can open an older fixture and reports unsupported newer versions.
+
+**Acceptance result.** Interrupt each migration step and retry from a known durable state. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to interrupt each migration step and retry from a known durable state.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to interrupt each migration step and retry from a known durable state.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts schema migration. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Run versioned migrations with rollback or an inspectable backup. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | A new reader can open an older fixture and reports unsupported newer versions. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Interrupt each migration step and retry from a known durable state. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 25.9 Concurrent clients
+
+**Required behavior.** Allow CLI and desktop observers to attach to one session with one write authority. A stale client cannot overwrite newer mode, checklist or approval state.
+
+**Acceptance result.** Submit competing requests and observe a deterministic revision conflict. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to submit competing requests and observe a deterministic revision conflict.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to submit competing requests and observe a deterministic revision conflict.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts concurrent clients. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Allow CLI and desktop observers to attach to one session with one write authority. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | A stale client cannot overwrite newer mode, checklist or approval state. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Submit competing requests and observe a deterministic revision conflict. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 25.10 Clean shutdown
+
+**Required behavior.** Stop accepting new work, cancel foreground runners and flush the journal. Pending approvals and interrupted operations remain visible next time.
+
+**Acceptance result.** Close the host with a turn running and recover the recorded disposition. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to close the host with a turn running and recover the recorded disposition.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to close the host with a turn running and recover the recorded disposition.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts clean shutdown. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Stop accepting new work, cancel foreground runners and flush the journal. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | Pending approvals and interrupted operations remain visible next time. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Close the host with a turn running and recover the recorded disposition. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+## 26. Delegation, coordination and Git
+
+Make a single same-wave API exchange the first delegation milestone. Use two named workers, one repository and two clean worktrees. Compare the host journal, Git refs and user-visible transcript at the end. The owner publishes evidence and the consumer continues against the reviewed local revision.
+
+
+### 26.1 Task lifecycle
+
+**Required behavior.** Integrate the task model and persist stable task IDs, attempt IDs and leases. A retry changes the attempt identity and retains the task identity.
+
+**Acceptance result.** Resume once after interruption without a duplicate budget reservation. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to resume once after interruption without a duplicate budget reservation.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to resume once after interruption without a duplicate budget reservation.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts task lifecycle. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Integrate the task model and persist stable task IDs, attempt IDs and leases. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | A retry changes the attempt identity and retains the task identity. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Resume once after interruption without a duplicate budget reservation. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 26.2 Admission scheduler
+
+**Required behavior.** Reserve task cost and concurrency before dispatch. Waiting tasks release execution slots but retain their remaining budget.
+
+**Acceptance result.** Queue an owner behind blocked consumers and verify it can run. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to queue an owner behind blocked consumers and verify it can run.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to queue an owner behind blocked consumers and verify it can run.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts admission scheduler. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Reserve task cost and concurrency before dispatch. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | Waiting tasks release execution slots but retain their remaining budget. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Queue an owner behind blocked consumers and verify it can run. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 26.3 Role policy
+
+**Required behavior.** Intersect session, workspace and role permissions before constructing a child tool set. Repository rules cannot elevate permissions or provider access.
+
+**Acceptance result.** Start an explore child and verify that writes and shell calls are refused. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to start an explore child and verify that writes and shell calls are refused.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to start an explore child and verify that writes and shell calls are refused.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts role policy. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Intersect session, workspace and role permissions before constructing a child tool set. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | Repository rules cannot elevate permissions or provider access. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Start an explore child and verify that writes and shell calls are refused. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 26.4 Mailbox broker
+
+**Required behavior.** Bind sender and recipient to a session, correlate requests and replies, and limit queue occupancy. A reply is evidence and carries no approval authority.
+
+**Acceptance result.** Reject spoofed, unknown and cross-session recipients without revealing their state. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to reject spoofed, unknown and cross-session recipients without revealing their state.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to reject spoofed, unknown and cross-session recipients without revealing their state.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts mailbox broker. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Bind sender and recipient to a session, correlate requests and replies, and limit queue occupancy. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | A reply is evidence and carries no approval authority. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Reject spoofed, unknown and cross-session recipients without revealing their state. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 26.5 Worker transport
+
+**Required behavior.** Move versioned framed messages through an inherited host-owned endpoint. Validate lengths and version before reading the payload and prevent shell inheritance.
+
+**Acceptance result.** Exercise split frames, malformed frames, abandonment and disconnect without an unbounded allocation. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to exercise split frames, malformed frames, abandonment and disconnect without an unbounded allocation.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to exercise split frames, malformed frames, abandonment and disconnect without an unbounded allocation.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts worker transport. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Move versioned framed messages through an inherited host-owned endpoint. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | Validate lengths and version before reading the payload and prevent shell inheritance. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Exercise split frames, malformed frames, abandonment and disconnect without an unbounded allocation. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 26.6 Message delivery
+
+**Required behavior.** Journal acceptance, queueing and consumption independently of connection lifetime. A stable message ID survives retries and a worker does not consume old history again.
+
+**Acceptance result.** Recover after the sender disconnects before an acknowledgement. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to recover after the sender disconnects before an acknowledgement.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to recover after the sender disconnects before an acknowledgement.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts message delivery. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Journal acceptance, queueing and consumption independently of connection lifetime. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | A stable message ID survives retries and a worker does not consume old history again. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Recover after the sender disconnects before an acknowledgement. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 26.7 Dependency waits
+
+**Required behavior.** Check a wait-for graph before parking the consumer and set a deadline. Timeout or owner termination wakes the consumer with a precise outcome.
+
+**Acceptance result.** Test self-wait, indirect cycle and pending owner retry. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to test self-wait, indirect cycle and pending owner retry.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to test self-wait, indirect cycle and pending owner retry.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts dependency waits. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Check a wait-for graph before parking the consumer and set a deadline. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | Timeout or owner termination wakes the consumer with a precise outcome. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Test self-wait, indirect cycle and pending owner retry. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 26.8 Task worktree leases
+
+**Required behavior.** Pin base commits and create task branch and worktree through the trusted Git service. The parent index, dirty files and untracked files are outside the lease.
+
+**Acceptance result.** Inject interruption after ref creation and before worktree creation. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to inject interruption after ref creation and before worktree creation.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to inject interruption after ref creation and before worktree creation.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts task worktree leases. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Pin base commits and create task branch and worktree through the trusted Git service. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | The parent index, dirty files and untracked files are outside the lease. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Inject interruption after ref creation and before worktree creation. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 26.9 Selective checkpoint
+
+**Required behavior.** Build a checkpoint from explicitly selected workspace paths through an isolated index. Unselected staged, ignored and untracked files remain private to the parent checkout.
+
+**Acceptance result.** Compare the checkpoint tree with the caller tip and assert only selected paths differ. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to compare the checkpoint tree with the caller tip and assert only selected paths differ.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to compare the checkpoint tree with the caller tip and assert only selected paths differ.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts selective checkpoint. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Build a checkpoint from explicitly selected workspace paths through an isolated index. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | Unselected staged, ignored and untracked files remain private to the parent checkout. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Compare the checkpoint tree with the caller tip and assert only selected paths differ. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 26.10 Pinned dependency apply
+
+**Required behavior.** Verify full object ID and owner checkpoint before preparing the consumer candidate. An operation ID maps to the resulting candidate commit, including when cherry-pick changes the SHA.
+
+**Acceptance result.** Retry after the ref moves and verify that the change appears once. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to retry after the ref moves and verify that the change appears once.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to retry after the ref moves and verify that the change appears once.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts pinned dependency apply. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Verify full object ID and owner checkpoint before preparing the consumer candidate. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | An operation ID maps to the resulting candidate commit, including when cherry-pick changes the SHA. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Retry after the ref moves and verify that the change appears once. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 26.11 Fresh review
+
+**Required behavior.** Review immutable base and head SHAs with line anchors and evidence. Old findings remain readable and carry their original revision.
+
+**Acceptance result.** Advance the child head and require a new review against it. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to advance the child head and require a new review against it.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to advance the child head and require a new review against it.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts fresh review. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Review immutable base and head SHAs with line anchors and evidence. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | Old findings remain readable and carry their original revision. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Advance the child head and require a new review against it. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 26.12 Local promotion
+
+**Required behavior.** Bind approval to candidate, target and ordered inputs, then revalidate before promotion. Dirty or moved checkouts and conflicts retain the candidate for inspection.
+
+**Acceptance result.** Race two promotions and verify one successful compare-and-swap. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to race two promotions and verify one successful compare-and-swap.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to race two promotions and verify one successful compare-and-swap.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts local promotion. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Bind approval to candidate, target and ordered inputs, then revalidate before promotion. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | Dirty or moved checkouts and conflicts retain the candidate for inspection. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Race two promotions and verify one successful compare-and-swap. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 26.13 Cleanup
+
+**Required behavior.** Expire only clean inactive leases after retention and retain unmerged task refs. Disposal is explicit for an unintegrated branch.
+
+**Acceptance result.** Test a dirty abandoned worktree and an unresolved integration candidate. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to test a dirty abandoned worktree and an unresolved integration candidate.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to test a dirty abandoned worktree and an unresolved integration candidate.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts cleanup. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Expire only clean inactive leases after retention and retain unmerged task refs. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | Disposal is explicit for an unintegrated branch. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Test a dirty abandoned worktree and an unresolved integration candidate. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 26.14 Checklist
+
+**Required behavior.** Persist the existing revision-checked list and project it into client views. Task outcome links do not implicitly approve Git integration.
+
+**Acceptance result.** Restore a list with reorders and blocked items after reconnect. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to restore a list with reorders and blocked items after reconnect.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to restore a list with reorders and blocked items after reconnect.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts checklist. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Persist the existing revision-checked list and project it into client views. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | Task outcome links do not implicitly approve Git integration. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Restore a list with reorders and blocked items after reconnect. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+## 27. Workspace understanding and editing
+
+Keep editing anchored to verified content. Separate indexing, presentation and authority. Search hits, editor buffers and diagnostic rows can describe different versions of a path. Every feature in this section carries enough provenance to resolve that ambiguity before an edit reaches the filesystem.
+
+
+### 27.1 File inventory
+
+**Required behavior.** Index workspace-relative paths with the same ignore and boundary policy as read. Untrusted symbolic links and external roots stay outside default search scope.
+
+**Acceptance result.** Create duplicate basenames and a path with spaces and verify deterministic picker results. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to create duplicate basenames and a path with spaces and verify deterministic picker results.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to create duplicate basenames and a path with spaces and verify deterministic picker results.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts file inventory. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Index workspace-relative paths with the same ignore and boundary policy as read. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | Untrusted symbolic links and external roots stay outside default search scope. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Create duplicate basenames and a path with spaces and verify deterministic picker results. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 27.2 Incremental indexing
+
+**Required behavior.** Update file and symbol indexes after edits, rename and filesystem changes. Watcher overflow triggers a bounded rescan and keeps stale state explicit.
+
+**Acceptance result.** Apply a bulk rename and compare the recovered index with a fresh scan. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to apply a bulk rename and compare the recovered index with a fresh scan.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to apply a bulk rename and compare the recovered index with a fresh scan.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts incremental indexing. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Update file and symbol indexes after edits, rename and filesystem changes. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | Watcher overflow triggers a bounded rescan and keeps stale state explicit. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Apply a bulk rename and compare the recovered index with a fresh scan. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+
+### 27.3 Workspace orientation
+
+**Required behavior.** Build a compact inventory of entry points, tests, build commands and language boundaries. Each observation carries a source and an index revision.
+
+**Acceptance result.** Change a manifest and verify the orientation map refreshes without rereading the whole repo. Capture the returned state and the relevant external evidence together so a reviewer can trace the outcome to the fixture that produced it.
+
+**Implementation handoff.** The owner identifies the existing crate and normal call site before introducing an interface. Include the accepted inputs, returned fields, authority checks and state transitions in the first implementation review. Expose rejection reasons through typed results so clients can display the next available action. Add a feature-specific fixture before merging the client wiring.
+
+**Verification cases**
+
+1. **First use.** A clean fixture contains only the minimum required state. Run the operation through its normal entry point. Inspect the immediate response and the committed state. Verify that the result remains available to the same caller on a second read. For this feature the reference assertion is to change a manifest and verify the orientation map refreshes without rereading the whole repo.
+
+2. **Invalid input.** Change one required input while keeping the remaining fixture valid. Capture state before submission. Assert a typed error with a field or operation identifier. Compare state after rejection with the baseline and verify that the caller can correct the request.
+
+3. **Duplicate submission.** Submit the same request twice, including a retry after the first response is deliberately dropped. Keep request and result identifiers stable where the operation has side effects. Verify that a different request with the same key returns a conflict where keys are supported.
+
+4. **Concurrent observation.** Attach a second observer before starting the operation. Pause it between related updates, then reconnect at its saved position. Verify that the observer sees a coherent result with ordered evidence. Record whether it resumed from a cursor or had to request a fresh snapshot.
+
+5. **Cancellation.** Hold the operation at its first externally visible boundary using a test barrier. Request cancellation from the owning session. Record whether the operation had already committed. Keep completed effects visible and prevent unfinished effects from being reported as complete.
+
+6. **Interruption and recovery.** Stop the owning process after the first recorded state transition and before the final response. Reopen the same fixture. Reconcile the observed state before permitting a retry. Compare identifiers, resource ownership and the terminal disposition with the uninterrupted reference run.
+
+7. **Resource limit.** Repeat with an intentionally small configured resource or payload budget. Include a fixture that fits exactly at the documented boundary. Verify the boundary case succeeds and the excess is rejected, paginated or truncated according to the contract. Include the applied limit in the result.
+
+8. **Client parity.** Exercise the same fixture through a scriptable adapter and the relevant user-facing client. Capture results before presentation formatting. Compare identifiers, outcome and evidence across clients. Confirm that an unavailable capability is described consistently in both projections.
+
+9. **Release evidence.** Run the fixture twice in a clean workspace and then on a supported second platform when platform behavior matters. Record command, revision, platform, expected result, actual result and limitations. Keep flaky or skipped cases visible in the release report. For this feature the reference assertion is to change a manifest and verify the orientation map refreshes without rereading the whole repo.
+
+**Completion evidence.** Provide the fixture, invocation, observed result and an explanation of any platform dependency. Link the implementation and tests from the checklist. A partial slice can close its own item once it is exercised through the supported entry point. Leave the end-to-end gate open until the acceptance result above is reproducible.
+
+**Implementation review packet**
+
+| Review item | Evidence to provide |
+|---|---|
+| Entry point | Name the client command, public method or event that starts workspace orientation. Include the fixture inputs and the expected response in the test. |
+| Contract | Capture a passing trace for this requirement. Build a compact inventory of entry points, tests, build commands and language boundaries. Identify the code that owns each mutation and the state that remains available after it. |
+| Invariant | Each observation carries a source and an index revision. Exercise the invariant in a negative test with all unrelated options held constant. Include a snapshot or assertion that shows the constrained state. |
+| Compatibility | Verify an existing caller can still use the baseline flow. Introduce an explicit capability, schema version or opt-in when the new behavior needs client cooperation. |
+| Failure evidence | Preserve enough context to tell whether the operation was rejected, partially progressed or completed. Use IDs and a concise reason so users can locate the relevant result without reading debug logs. |
+| Resource evidence | Record the bounded resource at the component that owns it. If the result spans provider, worker and client, record which component generated the count and what was excluded. |
+| Review artifact | Change a manifest and verify the orientation map refreshes without rereading the whole repo. Capture the exact inputs, relevant configuration and observed output. A reviewer should be able to rerun the check with a local fixture and compare the same state. |
+
+**Implementation order.** Pin the contract in a scripted test. Add the smallest core path that exercises it, then add client presentation and restart handling where applicable. When an earlier subsystem is required, record the missing interface and its owner in the checklist. Keep the later gate open until the complete path can be tested without substituting an unrelated mock for the dependency.
+
+### 27.4 Versioned LSP documents
+
+**Contract.** Use monotonic document versions per server and workspace; send open/change/close notifications only for tracked documents.
+
+**Boundary.** Reject diagnostics for a closed document and label versionless diagnostics as unverified.
+
+**Acceptance.** Delay a diagnostic until after a second edit and verify the stale row cannot authorize a patch.
+
+### 27.5 Symbol and reference queries
+
+**Contract.** Return qualified names, kinds, ranges, workspace paths and snapshot IDs; paginate deterministic results.
+
+**Boundary.** Fallback to a text match where a grammar or language server is unavailable.
+
+**Acceptance.** Find the same symbol name in two packages and verify each result opens the intended file.
+
+### 27.6 Selective rereads
+
+**Contract.** Expose fresh, unchanged and changed-range responses based on file content and previous reads.
+
+**Boundary.** Search excerpts and truncated rows cannot substitute for a complete read.
+
+**Acceptance.** Change one line externally and verify only reviewed lines become editable.
+
+### 27.7 Patch previews
+
+**Contract.** Project incoming patches against the declared base version before touching disk.
+
+**Boundary.** A streaming preview is provisional and can be invalidated by parser errors or version drift.
+
+**Acceptance.** Split a patch across transport chunks and compare the final preview with the applied diff.
+
+### 27.8 Crash-safe edit transactions
+
+**Contract.** Journal old and intended content IDs, affected paths and an operation ID before the first file replacement.
+
+**Boundary.** Stop and surface a conflict when actual content matches neither version.
+
+**Acceptance.** Inject interruption after each file write and inspect recovery against user edits.
+
+### 27.9 Selective undo
+
+**Contract.** List changed files and restore selected revisions through the same protection checks as edits.
+
+**Boundary.** A later user edit blocks automatic restoration for that file.
+
+**Acceptance.** Undo two of three changes and verify unselected and externally modified files survive.
+
+### 27.10 Formatter integration
+
+**Contract.** Use configured formatter commands and preview formatter changes with fresh tags.
+
+**Boundary.** Preserve agent edits and expose formatter failure separately from test failure.
+
+**Acceptance.** Exercise formatting, no-op, failure and cancellation with a local fixture.
+
+### 27.11 Binary and large inputs
+
+**Contract.** Recognize supported encodings and attachment types before rendering or indexing.
+
+**Boundary.** Bound reads and return typed limits with an available narrower selector.
+
+**Acceptance.** Include invalid UTF-8, an oversized single line and an ignored generated file.
+
+### 27.12 Monorepo project discovery
+
+**Contract.** Identify package roots, dependency edges and available task commands from declared manifests.
+
+**Boundary.** Cache results per manifest snapshot and allow explicit workspace overrides.
+
+**Acceptance.** Change one subpackage manifest and verify only dependent inventory entries refresh.
+
+## 28. Providers, context and cost
+
+### 28.1 Provider configuration
+
+**Contract.** Store model IDs, supported controls, endpoint rules and credential references separately.
+
+**Boundary.** Resolve config precedence without echoing secrets; only explicit probes spend provider usage.
+
+**Acceptance.** Test malformed config and a model that does not implement an optional control.
+
+### 28.2 Streaming transport
+
+**Contract.** Decode incremental frames into stable response, tool, summary and usage events.
+
+**Boundary.** Reject unfinished tool arguments and bound malformed or oversized frames.
+
+**Acceptance.** Replay fixtures split across byte boundaries and verify the same terminal event.
+
+### 28.3 Retry and fallbacks
+
+**Contract.** Classify rate limits, connection failures, cancellation and provider errors with distinct outcomes.
+
+**Boundary.** Honor deadlines and permitted routing choices; retain committed tool effects across attempts.
+
+**Acceptance.** Disconnect after a tool result and assert it is not executed twice.
+
+### 28.4 Model changes
+
+**Contract.** Preserve user-visible history, tool results and accumulated usage when a model changes between turns.
+
+**Boundary.** Keep old opaque blocks restricted to their originating replay scope.
+
+**Acceptance.** Switch between adapter types after a tool turn and inspect the next request.
+
+### 28.5 Public reasoning summaries
+
+**Contract.** Show waiting, thinking, responding and tool activity with separate summary display.
+
+**Boundary.** Export only provider-designated summary text and report reasoning usage without double counting.
+
+**Acceptance.** Interleave hidden and public events and verify both terminal and JSONL projections.
+
+### 28.6 Context allocation
+
+**Contract.** Reserve capacity for instructions, recent turns, required tool pairs and the next response.
+
+**Boundary.** Expose shortages before dispatch and preserve references when eliding large results.
+
+**Acceptance.** Use a low-context fixture and verify important tool pairs stay together.
+
+### 28.7 Compaction and recall
+
+**Contract.** Record a compact summary with evidence handles and the original transcript range.
+
+**Boundary.** Invalidate editable evidence removed from the live context and retain required opaque data separately.
+
+**Acceptance.** Compact past a read and verify that an edit requests fresh source evidence.
+
+### 28.8 Instructions and skills
+
+**Contract.** Resolve layered project instructions, imports and explicitly selected skills with provenance.
+
+**Boundary.** Reject cyclic imports and guard nested instruction discovery by workspace policy.
+
+**Acceptance.** Test deterministic precedence on a monorepo with sibling instruction files.
+
+### 28.9 Project knowledge
+
+**Contract.** Store scoped notes with source, revision, author and expiry policy.
+
+**Boundary.** A shared note does not grant permission or inherit unseen file access.
+
+**Acceptance.** Expire a stale note and verify the transcript still identifies the evidence it used.
+
+### 28.10 Usage and budget
+
+**Contract.** Track spend and usage per request, attempt, worker and completed task.
+
+**Boundary.** Keep estimates distinct from billed values and fail explicitly when a required price is unknown.
+
+**Acceptance.** Reconcile cache and reasoning counters after a model switch and delegated retry.
+
+## 29. Execution, policy and integrations
+
+### 29.1 Action approvals
+
+**Contract.** Bind grants to the canonical action, workspace, permissions, revision and expiry.
+
+**Boundary.** Reject a stale grant before dispatch and retain a usable audit trail.
+
+**Acceptance.** Modify one parameter after approval and verify a fresh decision is required.
+
+### 29.2 Process isolation
+
+**Contract.** Enforce workspace and process boundaries for generic development jobs.
+
+**Boundary.** Report each available platform guarantee and withhold child shell execution when its required isolation is unavailable.
+
+**Acceptance.** Use benign fixtures for permitted reads, denied paths and descendant cleanup.
+
+### 29.3 Build environment
+
+**Contract.** Supply task-local targets and an explicit environment allowlist with an optional shared compiler cache.
+
+**Boundary.** Keep provider credentials, unrelated user variables and mailbox endpoints out of build subprocesses.
+
+**Acceptance.** Check an isolated child's environment and compare matched cold and warm build workloads.
+
+### 29.4 Output artifacts
+
+**Contract.** Store bounded output locally with stable handles and page offsets.
+
+**Boundary.** Indicate truncation and expire artifacts according to session policy.
+
+**Acceptance.** Run a verbose fixture with long and short rows and verify both memory cap and retained tail.
+
+### 29.5 Job control
+
+**Contract.** Expose foreground and background jobs with owner, deadline, output cursor and termination state.
+
+**Boundary.** Closing a terminal view cannot silently change the job ownership policy.
+
+**Acceptance.** Cancel a process with descendants and confirm a terminal outcome and cleanup.
+
+### 29.6 Verification runner
+
+**Contract.** Run configured build, lint and test checks with explicit project root and duration limits.
+
+**Boundary.** Keep pass, fail, skipped and unverified results distinct.
+
+**Acceptance.** Run multiple checks with one timeout and verify the candidate carries an incomplete result.
+
+### 29.7 Diagnostic provenance
+
+**Contract.** Tie displayed compiler lines to matching file content and capture the exact visible bytes.
+
+**Boundary.** Bare locations and stale or truncated text cannot grant full-line visibility.
+
+**Acceptance.** Use matching, changed and truncated rows in one fixture.
+
+### 29.8 MCP client
+
+**Contract.** Discover configured tools and resources with provenance, timeouts and permission checks.
+
+**Boundary.** Server data does not modify client authority or authorize another tool.
+
+**Acceptance.** Test a changed schema and declined elicitation without invoking the requested operation.
+
+### 29.9 ACP host
+
+**Contract.** Support editor prompt, cancellation, permissions, modes and ordered events over versioned stdio.
+
+**Boundary.** Keep diagnostics separate from protocol output and preserve tool results across reconnect.
+
+**Acceptance.** Drive a fake editor client through cancel and resume and validate events.
+
+### 29.10 Automation hooks
+
+**Contract.** Run explicitly configured development hooks with declared inputs and a bounded runtime.
+
+**Boundary.** Repository content cannot grant new hook permissions.
+
+**Acceptance.** Run passing, denying and timed-out fixtures and inspect how each affects the turn.
+
+### 29.11 Attachment pipeline
+
+**Contract.** Resolve text, images and allowed editor buffers into typed bounded inputs.
+
+**Boundary.** Report unsupported types and unavailable media capability before submitting a turn.
+
+**Acceptance.** Attach one saved file and one unsaved buffer and verify each version is labelled.
+
+## 30. Clients, quality and release
+
+### 30.1 Terminal composer
+
+**Contract.** Support slash commands, mentions, draft navigation, Unicode and paths containing spaces.
+
+**Boundary.** Keep menu selection independent of prompt submission and preserve the draft on errors.
+
+**Acceptance.** Complete a path while editing mid-line, dismiss suggestions and submit exactly once.
+
+### 30.2 Terminal lifecycle
+
+**Contract.** Restore terminal state on successful exit, interruption and partial initialization failure.
+
+**Boundary.** A narrow terminal must still provide input, status and a route to exit.
+
+**Acceptance.** Exercise rendering at small sizes and run a real terminal smoke test on each platform.
+
+### 30.3 Desktop connection
+
+**Contract.** Consume ordered shared host events in GPUI and resume from an acknowledged cursor.
+
+**Boundary.** Keep mock data visibly separate from live session and approval state.
+
+**Acceptance.** Reconnect a window during a tool call and compare the state with headless replay.
+
+### 30.4 Workflow controls
+
+**Contract.** Show Plan or Build and the current model throughout the session.
+
+**Boundary.** Apply changes at a safe boundary and enforce Plan restrictions in the dispatcher.
+
+**Acceptance.** Switch mode during an active turn and verify mutations remain blocked until the transition.
+
+### 30.5 Diff review
+
+**Contract.** Show base, head, candidate, checks and approval scope on a unified review screen.
+
+**Boundary.** Invalidate approval when any pinned input changes and retain historical findings.
+
+**Acceptance.** Advance the target and verify the review can refresh without losing previous evidence.
+
+### 30.6 Accessibility
+
+**Contract.** Provide keyboard navigation, labelled focus, readable contrast and text status.
+
+**Boundary.** Color and glyph shapes are supplementary to readable state.
+
+**Acceptance.** Complete prompt, approval, review and exit workflows without color or mouse input.
+
+### 30.7 Diagnostics and support
+
+**Contract.** Report version, config sources, workspace and verified runtime capabilities.
+
+**Boundary.** Exclude secrets and provider-private reasoning from optional support bundles.
+
+**Acceptance.** Simulate provider, journal and job errors and inspect the exported bundle.
+
+### 30.8 Deterministic benchmarks
+
+**Contract.** Run versioned tasks against scripted providers and fixture repositories.
+
+**Boundary.** Score correct outcomes and verification before comparing cost.
+
+**Acceptance.** Repeat the same suite from clean state and compare result manifests.
+
+### 30.9 Live evaluation
+
+**Contract.** Measure successful tasks, tokens, cost, wall time, retries and interventions across selected providers.
+
+**Boundary.** Compare matched inputs and distinguish unknown usage from zero usage.
+
+**Acceptance.** Publish a repeatable matrix and record outcome counts before reporting savings.
+
+### 30.10 Build performance
+
+**Contract.** Measure queue, dependency, compile, link and test times with isolated target directories.
+
+**Boundary.** Record cache warmness and use matched dependencies when comparing sccache and plain Cargo.
+
+**Acceptance.** Run repeated cold and warm workloads and report dispersion as well as median.
+
+### 30.11 Packaging and updates
+
+**Contract.** Produce platform-specific packages with build revision, checksums and supported schema versions.
+
+**Boundary.** Failed upgrades preserve old sessions and provide a usable recovery path.
+
+**Acceptance.** Install, upgrade, open a saved session and exercise rollback in an isolated fixture.
+
+### 30.12 Release gates
+
+**Contract.** Require formatting, lint, unit and integration tests plus platform-specific smoke evidence.
+
+**Boundary.** Track skipped capabilities and fixtures as explicit release exclusions.
+
+**Acceptance.** Rebuild a release candidate from its tag and compare the documented capabilities.
+
+
+## 31. Delivery order and repository shape
+
+1. Deliver restartable sessions and stable runtime events, then connect the checklist and terminal controls.
+2. Connect the existing in-process mailbox and integrate the task lifecycle, Git leases and review.
+3. Introduce verified worker isolation, durable pipe delivery and same-wave dependency handoffs.
+4. Build language and context integration, then bring the desktop and editor adapters onto the same runtime.
+5. Publish reproducible evaluations and platform support evidence before packaging a release.
+
+The inventory at this planning baseline is 149 tracked Rust files under `crates/`, including tests.
+As the runtime grows, split it by ownership and testability: journal transactions, migrations, transcript
+projection, provider decoders, worker transports, platform isolation, Git reconciliation and client widgets
+each have independently testable responsibilities. Put platform-specific implementations behind shared
+contracts and keep protocol and failure-injection fixtures beside the integration tests. Judge progress by
+working features, verification coverage and cost per completed task.
+
+Mailbox and checklist libraries already exist. The next integration gate is one end-to-end session in which a
+worker asks a sibling for an API, receives a verified local commit, applies it through the host and tests against
+it. Record the source checkpoint, operation ID and resulting consumer commit. A cherry-pick changes object
+identity, so recovery uses the recorded operation and resulting commit to prevent a second application.
+
+For portable acceptance, use local fixture repositories and a scripted provider. Run live provider and real
+terminal checks as separate evidence. Keep the checked-in fixture manifest free of credentials and private traces.
