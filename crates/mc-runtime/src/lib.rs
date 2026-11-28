@@ -15,6 +15,10 @@ pub mod session;
 pub mod tools;
 
 pub use approval::{ApprovalDecision, ApprovalError, ApprovalId, ApprovalOutcome, ApprovalRequest};
+pub use mc_attach::{
+    AttachmentError, AttachmentLimits, Capability, FileRefError, ImageAttachment, MediaCaps, UserInput,
+    ValidatedTurn, validate, validate_turn,
+};
 mod capture;
 
 pub use host::{AgentHost, HostConfig, ModelSwitch, load_registry};
