@@ -8,13 +8,15 @@
 //! * [`RuntimeSettings`]: TOML settings (user + project layers), host construction from settings and the platform
 //!   credential store (resolve/save/delete, never exposing secrets in settings, events or `Debug`).
 //! * [`Session`]: a UI-safe facade for GPUI: open a workspace, nonblocking live events, one prompt in flight,
-//!   cancel, mode and model controls, clean shutdown.
+//!   explicit run state, steer, follow-up queue, cancel, mode and model controls, clean shutdown.
+//! * [`snapshot`]: serializable session snapshots, the [`SessionSnapshotStore`] trait and resume.
 
 pub mod approval;
 pub mod host;
 pub mod provider;
 pub mod session;
 pub mod settings;
+pub mod snapshot;
 pub mod tools;
 
 pub use approval::{ApprovalDecision, ApprovalError, ApprovalId, ApprovalOutcome, ApprovalRequest};
@@ -29,6 +31,13 @@ pub use mc_settings::{
     SessionOverrides, Settings, SettingsError,
 };
 pub use provider::{ProviderFactory, default_provider_factory, provider, provider_with};
-pub use session::{Mode, RunId, Session, SessionError, SessionEvent, SessionEvents, SessionInfo};
+pub use session::{
+    INTERRUPTED_BY_RESTART, Mode, RunId, Session, SessionError, SessionEvent, SessionEvents, SessionInfo,
+    SessionOptions,
+};
 pub use settings::{CREDENTIAL_SERVICE, CredentialStatus, RuntimeSettings, RuntimeSettingsError};
+pub use snapshot::{
+    MemorySnapshotStore, QueueId, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION, SessionId,
+    SessionSnapshot, SessionSnapshotStore, SnapshotError, TranscriptRecord, new_session_id,
+};
 pub use tools::{ApprovedCommands, Workspace, WorkspaceTool, workspace_registry, workspace_registry_with};

@@ -96,7 +96,7 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 - [X] Connect runtime provider setup to TOML settings and add OS credential resolve/save/delete ([settings](crates/mc-runtime/src/settings.rs), [credentials](crates/mc-settings/src/credential_store.rs)).
 - [ ] Map provider kinds and external model metadata to runtime protocol and model configuration.
 - [ ] Add an explicit provider connection probe with typed diagnostics.
-- [ ] Expose steer, queue and resume through the session facade.
+- [X] Expose explicit run state, steer, a follow-up queue and resume through the session facade ([session](crates/mc-runtime/src/session.rs), [snapshot](crates/mc-runtime/src/snapshot.rs), [tests](crates/mc-runtime/tests/controls.rs)).
 - [ ] Persist and restore chats and wire `HistoryStore` to SQLite.
 - [ ] Validate and submit bounded file and image attachments.
 - [ ] Expose questions, checklist updates and live task history through session events.
