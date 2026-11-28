@@ -121,7 +121,7 @@ pub struct OutlineRequest<'a> {
 
 /// Hook for structural summaries. Returning `None` keeps the numbered window
 /// (`:sym` is an error instead — a symbol read must not dump the file).
-pub trait OutlineSource {
+pub trait OutlineSource: Send {
     fn outline(&mut self, req: &OutlineRequest<'_>) -> Option<OutlineRendered>;
 
     fn symbol(&mut self, req: &OutlineRequest<'_>, name: &str) -> Option<OutlineRendered> {

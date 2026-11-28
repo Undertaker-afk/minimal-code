@@ -1,0 +1,29 @@
+[package]
+name = "mc-cli"
+description = "Headless command line front-end for minimal code"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "mc"
+path = "src/main.rs"
+
+[dependencies]
+mc-agent = { path = "../mc-agent" }
+mc-edit = { path = "../mc-edit" }
+mc-fs = { path = "../mc-fs" }
+mc-llm = { path = "../mc-llm" }
+mc-store = { path = "../mc-store" }
+mc-tools = { path = "../mc-tools" }
+mc-tokens = { path = "../mc-tokens" }
+async-trait = "0.1.89"
+serde_json = "1.0.138"
+tokio = { version = "1.43.0", features = ["macros", "rt-multi-thread", "sync"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

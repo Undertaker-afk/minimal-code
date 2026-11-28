@@ -4189,6 +4189,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "mc-cli"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "mc-agent",
+ "mc-edit",
+ "mc-fs",
+ "mc-llm",
+ "mc-store",
+ "mc-tokens",
+ "mc-tools",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "mc-core"
 version = "0.0.1"
 
