@@ -107,12 +107,25 @@ impl Opened {
         (seen, reason)
     }
 
+    /// Every queued event except the detached `ChatTitled`, which may arrive at any point after `Finished`.
     fn drain(&mut self) -> Vec<SessionEvent> {
         let mut out = Vec::new();
         while let Ok(event) = self.events.try_recv() {
-            out.push(event);
+            if !matches!(event, SessionEvent::ChatTitled { .. }) {
+                out.push(event);
+            }
         }
         out
+    }
+
+    /// The next queued event, skipping the detached `ChatTitled`.
+    fn next_event(&mut self) -> SessionEvent {
+        loop {
+            let event = self.events.try_recv().expect("an event is queued");
+            if !matches!(event, SessionEvent::ChatTitled { .. }) {
+                return event;
+            }
+        }
     }
 }
 
@@ -250,7 +263,7 @@ fn undo_restores_modify_add_delete_and_rename() {
     assert!(renamed.removed_paths.iter().any(|path| path == "nested/moved.txt"));
     assert_eq!(disk(&opened.root, "move.txt"), MOVED);
     assert!(!ws(&opened.root, "nested/moved.txt").exists());
-    match opened.events.try_recv().unwrap() {
+    match opened.next_event() {
         SessionEvent::ChangesUpdated {
             run: event_run,
             call_id,
@@ -294,7 +307,7 @@ fn undo_restores_modify_add_delete_and_rename() {
     assert_eq!(added.removed_paths, ["added.txt"]);
     assert!(!opened.root.join("added.txt").exists());
     assert!(opened.session.uncommitted_changes().is_empty());
-    let tail = std::iter::once(opened.events.try_recv().unwrap())
+    let tail = std::iter::once(opened.next_event())
         .chain(opened.drain())
         .collect::<Vec<_>>();
     match &tail[0] {
