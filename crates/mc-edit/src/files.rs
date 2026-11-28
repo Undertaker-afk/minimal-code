@@ -61,6 +61,13 @@ fn path_error(raw: &str, e: &FsError) -> EditError {
             Some(raw),
             messages::protected(raw, "outside the workspace"),
         ),
+        // An OS error while resolving (e.g. ENOTDIR when a parent is a file on Unix)
+        // is the same failure Windows reports at write time: classify it alike.
+        FsError::Io { source, .. } => EditError::new(
+            ErrorKind::WriteFailed,
+            Some(raw),
+            messages::write_failed(raw, &source.to_string()),
+        ),
         other => EditError::new(
             FailKind::Unsupported,
             Some(raw),
