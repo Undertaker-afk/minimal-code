@@ -12,6 +12,7 @@ pub mod approval;
 pub mod host;
 pub mod provider;
 pub mod session;
+pub mod snapshot;
 pub mod tools;
 
 pub use approval::{ApprovalDecision, ApprovalError, ApprovalId, ApprovalOutcome, ApprovalRequest};
@@ -23,4 +24,8 @@ pub use mc_changes::{
 };
 pub use provider::{ProviderFactory, default_provider_factory, provider};
 pub use session::{Mode, RunId, Session, SessionError, SessionEvent, SessionEvents, SessionInfo};
+pub use snapshot::{
+    MemorySnapshotStore, QueueId, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION, SessionId,
+    SessionSnapshot, SessionSnapshotStore, SnapshotError, TranscriptRecord, new_session_id,
+};
 pub use tools::{ApprovedCommands, Workspace, WorkspaceTool, workspace_registry, workspace_registry_with};
