@@ -7,6 +7,12 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+globset = "0.4.22"
+ignore = "0.4.35"
+mc-core = { path = "../mc-core" }
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 
 [lints]
 workspace = true
