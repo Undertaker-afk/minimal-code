@@ -29,6 +29,16 @@ pub const MAX_WAIT: Duration = Duration::from_secs(240);
 /// Live background jobs one [`Session`] will keep.
 pub const MAX_LIVE_JOBS: usize = 16;
 
+/// Hard cap on captured stdout+stderr bytes for one job.
+///
+/// A runaway producer (`yes`, a binary dump, a build with a runaway warning)
+/// would otherwise grow the per-job line vector without bound. Once the cap is
+/// exceeded the oldest lines are dropped, so the most recent output (the tail
+/// shown by `Event::Exited` and the shaping pipeline) survives. Normal local
+/// developer commands stay far below this and are unaffected; override in
+/// [`Config::max_capture_bytes`] for smaller budgets or tests.
+pub const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
+
 /// Id of a job returned as [`Outcome::Running`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct JobId(pub u64);

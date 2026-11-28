@@ -491,6 +491,34 @@ fn stdout_and_stderr_stay_separate() {
 }
 
 #[test]
+fn captured_output_is_capped_and_keeps_the_tail() {
+    let dir = TempDir::new();
+    let cap = 512;
+    let session = Session::with_config(Config {
+        max_capture_bytes: cap,
+        ..Config::default()
+    })
+    .expect("shell");
+    let script = sh(
+        "1..400 | ForEach-Object { Write-Output \"line-$_\" }",
+        "for i in $(seq 1 400); do echo line-$i; done",
+    );
+    let (code, stdout, stderr) = finished(
+        session
+            .start(&script, dir.path(), false, Some(Duration::from_secs(30)), None)
+            .expect("start"),
+    );
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert!(
+        stdout.len() <= cap,
+        "captured {} bytes, cap {cap}: {stdout}",
+        stdout.len()
+    );
+    assert!(stdout.contains("line-400"), "tail lost: {stdout}");
+    assert!(!stdout.contains("line-1\n"), "head should be evicted: {stdout}");
+}
+
+#[test]
 fn dropping_the_session_kills_a_sleeper() {
     let dir = TempDir::new();
     let started = Instant::now();

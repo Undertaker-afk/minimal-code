@@ -14,7 +14,7 @@ use crate::error::Error;
 use crate::output::{Assembler, Output, OutputLine, Stream, line_text};
 use crate::proc::{self, Process, Readers};
 use crate::shell::{self, ShellInfo, ShellOptions};
-use crate::{DEFAULT_WAIT, JobId, MAX_LIVE_JOBS, MAX_WAIT};
+use crate::{DEFAULT_WAIT, JobId, MAX_CAPTURE_BYTES, MAX_LIVE_JOBS, MAX_WAIT};
 
 /// Session-wide settings. Extra environment entries are the "project-declared" set.
 #[derive(Clone, Debug)]
@@ -23,6 +23,9 @@ pub struct Config {
     /// Use Git Bash (`bash.exe -c`) instead of PowerShell. Ignored off Windows.
     pub git_bash: bool,
     pub max_live_jobs: usize,
+    /// Max captured stdout+stderr bytes per job; oldest lines are dropped when
+    /// the cap is exceeded. Defaults to [`MAX_CAPTURE_BYTES`].
+    pub max_capture_bytes: usize,
 }
 
 impl Default for Config {
@@ -31,6 +34,7 @@ impl Default for Config {
             extra_env: Vec::new(),
             git_bash: false,
             max_live_jobs: MAX_LIVE_JOBS,
+            max_capture_bytes: MAX_CAPTURE_BYTES,
         }
     }
 }
@@ -73,7 +77,10 @@ struct ExitInfo {
 
 struct Shared {
     lines: Vec<OutputLine>,
+    /// Index of the first line not yet returned to the caller.
     cursor: usize,
+    /// Sum of `line.bytes.len()` over `lines`, so capping needs no rescan.
+    captured_bytes: usize,
     exit: Option<ExitInfo>,
     /// Returned to the caller as [`Outcome::Running`] at least once.
     backgrounded: bool,
@@ -182,6 +189,7 @@ impl Session {
             Mutex::new(Shared {
                 lines: Vec::new(),
                 cursor: 0,
+                captured_bytes: 0,
                 exit: None,
                 backgrounded: false,
                 waiters: 0,
@@ -202,6 +210,7 @@ impl Session {
             notify,
             started,
             tty,
+            max_capture_bytes: self.config.max_capture_bytes,
         })?;
 
         {
@@ -407,6 +416,40 @@ fn peek_unread(guard: &Shared) -> Output {
     }
 }
 
+/// Append lines to a job's capture and enforce the byte cap. Keeping the most
+/// recent lines preserves the tail that callers and exit events show.
+fn append_lines(guard: &mut Shared, lines: impl IntoIterator<Item = OutputLine>, cap: usize) {
+    for line in lines {
+        guard.captured_bytes = guard.captured_bytes.saturating_add(line.bytes.len());
+        guard.lines.push(line);
+    }
+    trim_capture(guard, cap);
+}
+
+/// Drop the oldest lines until the capture fits `cap`.
+///
+/// `cursor` indexes the unread suffix, so it moves back by the number of lines
+/// removed, saturating at zero when already-read lines are evicted too.
+fn trim_capture(guard: &mut Shared, cap: usize) {
+    if guard.captured_bytes <= cap {
+        return;
+    }
+    let mut freed = 0;
+    let mut drop = 0;
+    for line in &guard.lines {
+        if guard.captured_bytes.saturating_sub(freed) <= cap {
+            break;
+        }
+        freed = freed.saturating_add(line.bytes.len());
+        drop += 1;
+    }
+    if drop > 0 {
+        guard.lines.drain(..drop);
+        guard.captured_bytes = guard.captured_bytes.saturating_sub(freed);
+        guard.cursor = guard.cursor.saturating_sub(drop);
+    }
+}
+
 struct Supervisor {
     id: JobId,
     process: Process,
@@ -420,6 +463,7 @@ struct Supervisor {
     /// Pipes do not speak terminal queries. A PTY does: Windows PowerShell
     /// asks for the cursor position (`ESC [ 6 n`) and waits until the host answers.
     tty: bool,
+    max_capture_bytes: usize,
 }
 
 fn spawn_supervisor(supervisor: Supervisor) -> Result<(), Error> {
@@ -511,15 +555,14 @@ impl Supervisor {
         let mut notify = Vec::new();
         {
             let mut guard = lock(&self.shared.0);
-            for line in lines {
-                if let Some(pattern) = &self.notify
-                    && !line.partial
-                    && pattern.is_match(&line_text(&line.bytes))
-                {
-                    notify.push(line.clone());
+            if let Some(pattern) = &self.notify {
+                for line in &lines {
+                    if !line.partial && pattern.is_match(&line_text(&line.bytes)) {
+                        notify.push(line.clone());
+                    }
                 }
-                guard.lines.push(line);
             }
+            append_lines(&mut guard, lines, self.max_capture_bytes);
         }
         for line in notify {
             let _ = self.events.send(Event::Notify { job_id: self.id, line });
@@ -557,12 +600,14 @@ impl Supervisor {
         let mut send_exit = false;
         {
             let mut guard = lock(&self.shared.0);
+            let mut partials = Vec::with_capacity(2);
             if let Some(line) = asm_out.flush_partial(elapsed) {
-                guard.lines.push(line);
+                partials.push(line);
             }
             if let Some(line) = asm_err.flush_partial(elapsed) {
-                guard.lines.push(line);
+                partials.push(line);
             }
+            append_lines(&mut guard, partials, self.max_capture_bytes);
             guard.exit = Some(ExitInfo {
                 code,
                 duration: elapsed,
@@ -643,5 +688,103 @@ mod tests {
         assert_eq!(clamp_wait(Some(Duration::from_secs(3))), Duration::from_secs(3));
         assert_eq!(clamp_wait(Some(Duration::from_secs(1_000))), MAX_WAIT);
         assert_eq!(Duration::from_secs(0), clamp_wait(Some(Duration::ZERO)));
+    }
+
+    fn shared_with(lines: &[&[u8]], cursor: usize) -> Shared {
+        let lines: Vec<OutputLine> = lines
+            .iter()
+            .map(|bytes| OutputLine {
+                at_ms: 0,
+                stream: Stream::Stdout,
+                bytes: bytes.to_vec(),
+                partial: false,
+            })
+            .collect();
+        let captured_bytes = lines.iter().map(|line| line.bytes.len()).sum();
+        Shared {
+            lines,
+            cursor,
+            captured_bytes,
+            exit: None,
+            backgrounded: false,
+            waiters: 0,
+            event_sent: false,
+        }
+    }
+
+    fn bytes_of(guard: &Shared) -> Vec<&[u8]> {
+        guard.lines.iter().map(|line| line.bytes.as_slice()).collect()
+    }
+
+    #[test]
+    fn capture_cap_keeps_the_tail() {
+        let mut guard = shared_with(&[b"aaaa\n", b"bbbb\n", b"cccc\n"], 0);
+        trim_capture(&mut guard, 10);
+        assert_eq!(bytes_of(&guard), vec![b"bbbb\n".as_slice(), b"cccc\n".as_slice()]);
+        assert_eq!(guard.captured_bytes, 10);
+        assert_eq!(guard.cursor, 0);
+    }
+
+    #[test]
+    fn capture_cap_at_or_below_leaves_capture_untouched() {
+        let mut guard = shared_with(&[b"aaaa\n", b"bbbb\n"], 2);
+        trim_capture(&mut guard, 10);
+        assert_eq!(bytes_of(&guard), vec![b"aaaa\n".as_slice(), b"bbbb\n".as_slice()]);
+        assert_eq!(guard.captured_bytes, 10);
+        assert_eq!(guard.cursor, 2);
+    }
+
+    #[test]
+    fn capture_cap_moves_the_unread_cursor_back() {
+        let mut guard = shared_with(&[b"aaaa\n", b"bbbb\n", b"cccc\n", b"dddd\n"], 3);
+        trim_capture(&mut guard, 10);
+        assert_eq!(bytes_of(&guard), vec![b"cccc\n".as_slice(), b"dddd\n".as_slice()]);
+        assert_eq!(guard.cursor, 1);
+        assert_eq!(take_unread(&mut guard).text(), "dddd\n");
+    }
+
+    #[test]
+    fn capture_cap_saturates_cursor_when_read_lines_are_evicted() {
+        let mut guard = shared_with(&[b"aaaa\n", b"bbbb\n", b"cccc\n"], 1);
+        trim_capture(&mut guard, 5);
+        assert_eq!(bytes_of(&guard), vec![b"cccc\n".as_slice()]);
+        assert_eq!(guard.captured_bytes, 5);
+        assert_eq!(guard.cursor, 0);
+        assert_eq!(take_unread(&mut guard).text(), "cccc\n");
+    }
+
+    #[test]
+    fn append_lines_enforces_cap_on_new_output() {
+        let mut guard = shared_with(&[], 0);
+        append_lines(
+            &mut guard,
+            [b"1111\n", b"2222\n", b"3333\n"].map(|bytes| OutputLine {
+                at_ms: 1,
+                stream: Stream::Stderr,
+                bytes: bytes.to_vec(),
+                partial: false,
+            }),
+            5,
+        );
+        assert_eq!(bytes_of(&guard), vec![b"3333\n".as_slice()]);
+        assert_eq!(guard.captured_bytes, 5);
+        assert_eq!(guard.lines[0].stream, Stream::Stderr);
+    }
+
+    #[test]
+    fn oversized_line_is_dropped_rather_than_exceeding_cap() {
+        let mut guard = shared_with(&[], 0);
+        append_lines(
+            &mut guard,
+            [OutputLine {
+                at_ms: 0,
+                stream: Stream::Stdout,
+                bytes: vec![b'x'; 20],
+                partial: true,
+            }],
+            8,
+        );
+        assert!(guard.lines.is_empty());
+        assert_eq!(guard.captured_bytes, 0);
     }
 }
