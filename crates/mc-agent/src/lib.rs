@@ -20,7 +20,7 @@ pub mod testing;
 pub mod tool;
 pub mod transcript;
 
-pub use agent::{Agent, AgentConfig, AgentError};
+pub use agent::{Agent, AgentConfig, AgentError, RestoredTotals};
 pub use budget::{Budget, BudgetKind, BudgetState};
 pub use control::AgentHandle;
 pub use event::{AgentEvent, EventSink, FinishReason, InjectKind, ResultOrigin, RunSummary};

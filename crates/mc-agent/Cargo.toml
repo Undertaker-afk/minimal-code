@@ -12,6 +12,7 @@ futures-util = "0.3.31"
 mc-core = { path = "../mc-core" }
 mc-llm = { path = "../mc-llm" }
 mc-tokens = { path = "../mc-tokens" }
+serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.138"
 tokio = { version = "1.43.0", features = ["macros", "rt", "sync", "time"] }
 tokio-util = "0.7.13"

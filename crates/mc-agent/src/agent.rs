@@ -113,12 +113,25 @@ impl AgentConfig {
 pub enum AgentError {
     /// `budget.max_usd` is set but the model has no price, so the cap could not be enforced.
     PriceRequired,
+    /// [`Agent::restore`] was given a transcript that breaks the tool-use invariant or whose turn stamps exceed
+    /// the restored turn count.
+    InvalidTranscript(String),
+}
+
+/// Session totals restored together with a transcript (see [`Agent::restore`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RestoredTotals {
+    /// Requests issued before the snapshot; the next request is `turns + 1`.
+    pub turns: u32,
+    pub usage: Usage,
+    pub usd: f64,
 }
 
 impl fmt::Display for AgentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::PriceRequired => f.write_str("a $ budget needs a model price"),
+            Self::InvalidTranscript(why) => write!(f, "invalid transcript: {why}"),
         }
     }
 }
@@ -200,6 +213,30 @@ impl Agent {
         Ok(())
     }
 
+    /// Replaces the conversation and session totals of an idle agent with saved ones, e.g. to resume a session
+    /// after a restart. Budgets keep counting from the restored totals. Opaque provider blocks are replayed, so
+    /// restore onto the model the transcript was recorded with. Rejects an invalid transcript and leaves the agent
+    /// unchanged.
+    pub fn restore(&mut self, transcript: Transcript, totals: RestoredTotals) -> Result<(), AgentError> {
+        transcript.check_valid().map_err(AgentError::InvalidTranscript)?;
+        if let Some(turn) = transcript.records().map(|(n, _)| n).max()
+            && turn > totals.turns + 1
+        {
+            return Err(AgentError::InvalidTranscript(format!(
+                "entry stamped with turn {turn} but only {} turns were issued",
+                totals.turns
+            )));
+        }
+        self.transcript = transcript;
+        self.state = BudgetState::default();
+        self.state.turns = totals.turns;
+        self.state.usage = totals.usage;
+        self.state.tokens = totals.usage.total_input() + u64::from(totals.usage.output);
+        self.state.usd = totals.usd;
+        self.replay_opaque_from = 0;
+        Ok(())
+    }
+
     pub fn set_plan_mode(&mut self, enabled: bool) {
         self.plan_mode = enabled;
     }
@@ -239,6 +276,7 @@ impl Agent {
 
     /// Appends `input` as a user message and runs until the model stops, the user interrupts or a budget trips.
     pub async fn run(&mut self, input: impl Into<String>, events: &EventSink) -> RunSummary {
+        self.transcript.set_turn(self.state.turns + 1);
         self.transcript.push(Entry::User(input.into()));
         self.drive(events).await
     }
@@ -300,6 +338,7 @@ impl Agent {
     ) -> Option<FinishReason> {
         self.state.turns += 1;
         let turn = self.state.turns;
+        self.transcript.set_turn(turn);
         self.emit_warnings(tx);
 
         let started = Instant::now();
