@@ -91,6 +91,10 @@ pub(crate) fn resolve_path(canonical_root: &Path, raw: &str, policy: AccessPolic
     }
 
     let cleaned_str = strip_raw_verbatim(raw);
+    // Model-supplied paths mean the same thing on every OS: treat `\` as a
+    // separator on Unix too (filenames containing a backslash are not supported).
+    #[cfg(not(windows))]
+    let cleaned_str = cleaned_str.replace('\\', "/");
     let candidate = Path::new(&cleaned_str);
 
     // Reject Windows device namespace paths like `\\.\NUL` or `\\.\pipe\foo`.
