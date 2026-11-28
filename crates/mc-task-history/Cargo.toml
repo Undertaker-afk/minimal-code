@@ -1,0 +1,12 @@
+[package]
+name = "mc-task-history"
+description = "Session-scoped PLAN task history: typed records, filters, and keyset pages (PLAN.md §21.3, §23.3)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
