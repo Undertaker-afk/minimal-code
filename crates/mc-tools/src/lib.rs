@@ -4,6 +4,7 @@
 //! JSON arguments and returns a [`ToolOutput`]. Snapshots and seen lines go into [`mc_store::Store`].
 //! Structural outlines come from [`SyntaxOutline`] (`mc-syntax`). [`OutlineSource`] is the hook.
 
+mod diagnostics;
 mod dirlist;
 mod messages;
 mod outline_syntax;
@@ -19,9 +20,10 @@ use mc_fs::WorkspaceFs;
 use mc_store::{CallId, Store};
 use mc_text::Eol;
 
+pub use diagnostics::anchor_diagnostics;
 pub use outline_syntax::SyntaxOutline;
 pub use read::read;
-pub use run::{RunApproval, RunTool};
+pub use run::{RunApproval, RunTool, integrate_run_output};
 pub use search::search;
 pub use write::write;
 
