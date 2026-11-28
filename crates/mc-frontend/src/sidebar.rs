@@ -144,6 +144,7 @@ impl App {
                     .gap(px(space::S2))
                     .w_full()
                     .min_w_0()
+                    .text_size(px(text::BASE))
                     .child(icon(if group.collapsed {
                         IconName::ChevronRight
                     } else {
@@ -203,7 +204,8 @@ impl App {
                     .h(px(control::ROW))
                     .flex_1()
                     .min_w_0()
-                    .pl(px(space::S3 + space::S2))
+                    // Starts under the project's folder icon.
+                    .pl(px(2. * space::S2 + control::ICON))
                     .pr(px(space::S2))
                     .accessibility_label(chat.title.clone())
                     .tooltip(chat.title.clone())
@@ -212,6 +214,7 @@ impl App {
                             .w_full()
                             .min_w_0()
                             .truncate()
+                            .text_size(px(text::BASE))
                             .text_color(if active { colors.text } else { colors.text_muted })
                             .child(chat.sidebar_title()),
                     )

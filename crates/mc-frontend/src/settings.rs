@@ -3,7 +3,7 @@
 use std::cell::Cell;
 
 use gpui_kit::component::{
-    Disableable, Icon, IconName, Selectable, Theme, ThemeMode, WindowExt,
+    Icon, IconName, Selectable, Theme, ThemeMode, WindowExt,
     button::{Button, ButtonVariants},
     input::{Input, InputContentType, InputEvent, InputState},
     scroll::Scrollbar,
@@ -22,11 +22,32 @@ const BASE_URL: &str = "Provider base URL";
 const API_KEY: &str = "API key";
 const MODEL: &str = "Model name";
 
-#[derive(Default)]
+// No Debug: the key must not end up in a log.
+#[derive(Default, PartialEq)]
 pub(crate) struct Settings {
     base_url: String,
     api_key: String,
     model: String,
+}
+
+impl Settings {
+    /// What Save keeps: trimmed values with a usable base URL.
+    fn cleaned(base_url: &str, api_key: &str, model: &str) -> Result<Self, &'static str> {
+        let base_url = base_url.trim();
+        if !valid_base_url(base_url) {
+            return Err("Use an http:// or https:// URL with a host, or leave it empty.");
+        }
+        Ok(Self {
+            base_url: base_url.into(),
+            api_key: api_key.trim().into(),
+            model: model.trim().into(),
+        })
+    }
+
+    /// Whether the fields differ from what is saved, so closing would lose it.
+    fn differs_from(&self, base_url: &str, api_key: &str, model: &str) -> bool {
+        self.base_url != base_url || self.api_key != api_key || self.model != model
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -54,7 +75,8 @@ impl Category {
 
     fn matches(self, query: &str) -> bool {
         let titles: &[_] = match self {
-            Self::Appearance => &[THEME],
+            // The options are searchable too.
+            Self::Appearance => &[THEME, "Dark", "Light"],
             Self::Providers => &[BASE_URL, API_KEY, MODEL],
         };
         titles.iter().any(|title| self.shows(query, title))
@@ -73,8 +95,15 @@ fn valid_base_url(value: &str) -> bool {
     let Some((scheme, rest)) = value.split_once("://") else {
         return false;
     };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    // Neither user info nor a port is a host.
+    let host_and_port = authority.rsplit('@').next().unwrap_or_default();
+    let host = match host_and_port.strip_prefix('[') {
+        Some(ipv6) => ipv6.split_once(']').map_or("", |(address, _)| address),
+        None => host_and_port.split(':').next().unwrap_or_default(),
+    };
     (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-        && !rest.split(['/', '?', '#']).next().unwrap_or_default().is_empty()
+        && !host.is_empty()
         && !value.chars().any(char::is_whitespace)
 }
 
@@ -88,53 +117,109 @@ struct SettingsView {
     model: Entity<InputState>,
     revealed: bool,
     error: Option<&'static str>,
-    /// Set by the first try to close while a draft is unsaved.
-    close_warned: bool,
-    clear_search: bool,
+    /// A close was refused because of an unsaved draft.
+    close_blocked: bool,
 }
 
 impl SettingsView {
     fn is_dirty(&self, cx: &gpui_kit::App) -> bool {
-        let saved = &self.app.read(cx).settings;
-        self.base_url.read(cx).value().as_ref() != saved.base_url
-            || self.api_key.read(cx).value().as_ref() != saved.api_key
-            || self.model.read(cx).value().as_ref() != saved.model
+        self.app.read(cx).settings.differs_from(
+            &self.base_url.read(cx).value(),
+            &self.api_key.read(cx).value(),
+            &self.model.read(cx).value(),
+        )
     }
 
-    /// Whether closing may go ahead. An unsaved draft is only discarded by a
-    /// second try, after the warning is on screen.
+    /// An unsaved draft keeps the window open. The bar at the bottom, which is
+    /// always in view, then asks to save or discard it.
     fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.is_dirty(cx) || self.close_warned {
+        if !self.is_dirty(cx) {
             return true;
         }
-        self.close_warned = true;
-        self.category = Category::Providers;
-        self.clear_search = true;
+        self.close_blocked = true;
         cx.notify();
         false
     }
 
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_warned = false;
-        let base_url = self.base_url.read(cx).value().trim().to_owned();
-        if !valid_base_url(&base_url) {
-            self.error = Some("Use an http:// or https:// URL with a host, or leave it empty.");
-            cx.notify();
-            return;
+    fn set_fields(&mut self, values: [String; 3], window: &mut Window, cx: &mut Context<Self>) {
+        for (input, value) in [&self.base_url, &self.api_key, &self.model].into_iter().zip(values) {
+            input.update(cx, |state, cx| state.set_value(value, window, cx));
         }
-        let model = self.model.read(cx).value().trim().to_owned();
-        self.base_url
-            .update(cx, |state, cx| state.set_value(base_url.clone(), window, cx));
-        self.model
-            .update(cx, |state, cx| state.set_value(model.clone(), window, cx));
-        let settings = Settings {
-            base_url,
-            api_key: self.api_key.read(cx).value().to_string(),
-            model,
-        };
-        self.app.update(cx, |app, _| app.settings = settings);
+        self.close_blocked = false;
         self.error = None;
         cx.notify();
+    }
+
+    fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = &self.app.read(cx).settings;
+        let values = [saved.base_url.clone(), saved.api_key.clone(), saved.model.clone()];
+        self.set_fields(values, window, cx);
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cleaned = Settings::cleaned(
+            &self.base_url.read(cx).value(),
+            &self.api_key.read(cx).value(),
+            &self.model.read(cx).value(),
+        );
+        match cleaned {
+            Err(message) => {
+                // Show the URL row with its error, wherever Save was pressed.
+                self.error = Some(message);
+                self.category = Category::Providers;
+                self.search.update(cx, |search, cx| search.set_value("", window, cx));
+                self.scroll.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+            }
+            Ok(settings) => {
+                let values = [
+                    settings.base_url.clone(),
+                    settings.api_key.clone(),
+                    settings.model.clone(),
+                ];
+                self.app.update(cx, |app, _| app.settings = settings);
+                self.set_fields(values, window, cx);
+            }
+        }
+    }
+
+    /// Save and Discard stay in view while there is a draft or an error.
+    fn draft_bar(&self, dirty: bool, cx: &mut Context<Self>) -> Option<Div> {
+        let colors = palette(cx);
+        let message = match (self.error, self.close_blocked) {
+            (Some(_), _) => "Check the provider base URL.",
+            (None, true) => "Save or discard your changes before closing.",
+            (None, false) => "Unsaved provider changes.",
+        };
+        dirty.then(|| {
+            div()
+                .flex()
+                .flex_shrink_0()
+                .flex_wrap()
+                .items_center()
+                .gap(px(space::S2))
+                .px(px(space::S4))
+                .py(px(space::S2))
+                .border_t_1()
+                .border_color(colors.border)
+                .child(div().flex_1().min_w_0().text_size(px(text::SM)).child(message))
+                .child(
+                    Button::new("discard-provider-settings")
+                        .outline()
+                        .h(px(control::ROW))
+                        .px(px(space::S4))
+                        .label("Discard")
+                        .on_click(cx.listener(|this, _, window, cx| this.discard(window, cx))),
+                )
+                .child(
+                    Button::new("save-provider-settings")
+                        .primary()
+                        .h(px(control::ROW))
+                        .px(px(space::S4))
+                        .label("Save")
+                        .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                )
+        })
     }
 
     fn navigation(
@@ -250,12 +335,12 @@ impl SettingsView {
         )))
     }
 
-    fn providers(&self, query: &str, narrow: bool, dirty: bool, cx: &mut Context<Self>) -> Div {
+    fn providers(&self, query: &str, narrow: bool, cx: &mut Context<Self>) -> Div {
         let colors = palette(cx);
         let rows = [
             (
                 BASE_URL,
-                "The HTTP or HTTPS endpoint for your provider.",
+                self.error.unwrap_or("The HTTP or HTTPS endpoint for your provider."),
                 input(BASE_URL, &self.base_url, colors)
                     .content_type(InputContentType::Url)
                     .into_any_element(),
@@ -308,34 +393,12 @@ impl SettingsView {
         }));
 
         section("Provider connection", colors)
-            .child(caption("Nothing is stored on disk. No backend is connected.", colors))
-            .child(card)
-            .children(self.error.map(|error| div().text_size(px(text::SM)).child(error)))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(space::S3))
-                    .child(div().flex_1().min_w_0().children(dirty.then(|| {
-                        let warning = if self.close_warned {
-                            "Unsaved changes. Save them, or close again to discard them."
-                        } else {
-                            "Unsaved changes."
-                        };
-                        caption(warning, colors)
-                    })))
-                    .child(
-                        Button::new("save-provider-settings")
-                            .primary()
-                            .h(px(control::ROW))
-                            .px(px(space::S4))
-                            .flex_shrink_0()
-                            .label("Save")
-                            .disabled(!dirty)
-                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                    ),
+                    .px(px(space::S4))
+                    .child(caption("Nothing is stored on disk. No backend is connected.", colors)),
             )
+            .child(card)
     }
 }
 
@@ -343,7 +406,8 @@ fn input(label: &'static str, state: &Entity<InputState>, colors: &Palette) -> I
     Input::new(state)
         .aria_label(label)
         .bg(colors.background)
-        .h(px(control::ROW))
+        // A minimum, because the component sets its own height.
+        .min_h(px(control::ROW))
 }
 
 fn caption(label: &'static str, colors: &Palette) -> Div {
@@ -360,6 +424,7 @@ fn section(title: &'static str, colors: &Palette) -> Div {
         .text_color(colors.text)
         .child(
             div()
+                .px(px(space::S4))
                 .text_size(px(text::SECTION))
                 .font_weight(FontWeight::BOLD)
                 .child(title),
@@ -410,9 +475,6 @@ fn dialog_size(window: &Window) -> Size<Pixels> {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = palette(cx);
-        if std::mem::take(&mut self.clear_search) {
-            self.search.update(cx, |search, cx| search.set_value("", window, cx));
-        }
         let query = self.search.read(cx).value().trim().to_ascii_lowercase();
         let categories: Vec<_> = Category::ALL
             .into_iter()
@@ -427,7 +489,7 @@ impl Render for SettingsView {
         let narrow = dialog_size(window).width - px(SETTINGS_NAV_WIDTH) < px(SETTINGS_STACK_BELOW);
         let content = match active {
             Some(Category::Appearance) => self.appearance(narrow, cx),
-            Some(Category::Providers) => self.providers(&query, narrow, dirty, cx),
+            Some(Category::Providers) => self.providers(&query, narrow, cx),
             None => caption("No matching settings.", colors),
         };
         let breadcrumb = div()
@@ -472,11 +534,7 @@ impl Render for SettingsView {
                                     .ghost()
                                     .size(px(control::ROW))
                                     .icon(IconName::Close)
-                                    .tooltip(if dirty {
-                                        "Close Settings and discard unsaved provider changes (Esc)"
-                                    } else {
-                                        "Close Settings (Esc)"
-                                    })
+                                    .tooltip("Close Settings (Esc)")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         if this.may_close(cx) {
                                             window.close_dialog(cx);
@@ -506,7 +564,8 @@ impl Render for SettingsView {
                                     .w(px(space::S3))
                                     .child(Scrollbar::vertical(&self.scroll)),
                             ),
-                    ),
+                    )
+                    .children(self.draft_bar(dirty, cx)),
             )
     }
 }
@@ -536,7 +595,7 @@ impl App {
             cx.subscribe(&base_url, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.error = None;
-                    this.close_warned = false;
+                    this.close_blocked = false;
                     cx.notify();
                 }
             })
@@ -544,7 +603,7 @@ impl App {
             for input in [&api_key, &model] {
                 cx.subscribe(input, |this, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
-                        this.close_warned = false;
+                        this.close_blocked = false;
                         cx.notify();
                     }
                 })
@@ -560,8 +619,7 @@ impl App {
                 model,
                 revealed: false,
                 error: None,
-                close_warned: false,
-                clear_search: false,
+                close_blocked: false,
             }
         });
         let needs_focus = Cell::new(true);
@@ -593,7 +651,35 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{API_KEY, Category, MODEL};
+    use super::{API_KEY, Category, MODEL, Settings};
+
+    #[test]
+    fn save_trims_every_field_and_rejects_a_bad_url() {
+        let saved = Settings::cleaned(" https://provider.example/v1 ", " key \n", " model ").ok();
+        let expected = Settings {
+            base_url: "https://provider.example/v1".into(),
+            api_key: "key".into(),
+            model: "model".into(),
+        };
+        assert!(saved == Some(expected));
+        assert!(Settings::cleaned("provider.example", "key", "model").is_err());
+    }
+
+    #[test]
+    fn only_a_changed_field_counts_as_a_draft() {
+        let saved = Settings::default();
+        assert!(!saved.differs_from("", "", ""));
+        assert!(saved.differs_from("h", "", ""));
+        assert!(saved.differs_from("", "k", ""));
+        assert!(saved.differs_from("", "", "m"));
+    }
+
+    #[test]
+    fn theme_options_are_searchable() {
+        assert!(Category::Appearance.matches("dark"));
+        assert!(Category::Appearance.matches("light"));
+        assert!(!Category::Providers.matches("dark"));
+    }
 
     #[test]
     fn searches_categories_and_setting_titles() {
@@ -611,6 +697,8 @@ mod tests {
         for value in [
             "",
             "http://localhost:8080/v1",
+            "http://[::1]:8080",
+            "http://user@host.example",
             "https://provider.example/v1",
             "HTTPS://provider.example",
         ] {
@@ -623,6 +711,9 @@ mod tests {
             "http:///v1",
             "https://?q=x",
             "https://bad host/v1",
+            "http://:80",
+            "https://@",
+            "http://[]:80",
         ] {
             assert!(!super::valid_base_url(value));
         }
