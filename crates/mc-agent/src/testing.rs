@@ -49,7 +49,11 @@ impl Script {
             id: id.to_owned(),
             delta: args[mid..].to_owned(),
         }));
-        self.steps.push(Step::Event(Event::ToolCallEnd { id: id.to_owned() }));
+        self.steps.push(Step::Event(Event::ToolCallEnd {
+            id: id.to_owned(),
+            arguments: serde_json::from_str(args).unwrap_or(serde_json::Value::Null),
+            recovered: false,
+        }));
         self
     }
 

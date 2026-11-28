@@ -528,7 +528,7 @@ impl Agent {
                         d.args.push_str(&delta);
                     }
                 }
-                Event::ToolCallEnd { id } => {
+                Event::ToolCallEnd { id, .. } => {
                     if let Some(d) = out.drafts.iter_mut().rev().find(|d| d.id == id) {
                         d.ended = true;
                     }
