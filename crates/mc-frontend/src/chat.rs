@@ -120,6 +120,7 @@ pub struct Chat {
     pub changes: Vec<ChangedFile>,
     /// First message of the active run. Only mock data starts runs for now.
     pub active_run: Option<usize>,
+    pub expanded_tool_groups: HashSet<String>,
 }
 
 impl Chat {
@@ -133,6 +134,7 @@ impl Chat {
             messages,
             changes: Vec::new(),
             active_run: None,
+            expanded_tool_groups: HashSet::new(),
         }
     }
 
@@ -155,6 +157,24 @@ impl Chat {
 
     pub fn is_running(&self) -> bool {
         self.active_run.is_some()
+    }
+
+    /// The newest live event owns the status line. A pending approval takes its place.
+    pub fn live_step(&self) -> Option<usize> {
+        let start = self.active_run?;
+        let (offset, message) =
+            self.messages
+                .get(start..)?
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, message)| match &message.author {
+                    Author::Activity(_) => true,
+                    Author::Tool(call) => call.state == ToolState::Running,
+                    Author::Approval(request) => request.decision().is_none(),
+                    _ => false,
+                })?;
+        (!matches!(message.author, Author::Approval(_))).then_some(start + offset)
     }
 
     /// Local mock cancellation, matching the backend's synthetic interrupted results.
@@ -295,6 +315,19 @@ impl Chats {
             return true;
         }
         false
+    }
+
+    pub fn toggle_tool_group(&mut self, id: ChatId, first_call_id: &str) -> bool {
+        if self.active != Some(id) {
+            return false;
+        }
+        let Some(chat) = self.active_mut() else {
+            return false;
+        };
+        if !chat.expanded_tool_groups.remove(first_call_id) {
+            chat.expanded_tool_groups.insert(first_call_id.to_owned());
+        }
+        true
     }
 
     pub fn draft(&self) -> &Draft {
@@ -451,6 +484,39 @@ mod tests {
             chat.messages[2].author,
             Author::Finished(FinishReason::Interrupted)
         ));
+    }
+
+    #[test]
+    fn timeline_shows_one_current_step_and_keeps_completed_counts_after_stop() {
+        use super::{Author, Message};
+        use crate::{activity::Activity, approval::Approval, run::work_summary};
+
+        let mut chats = crate::mock::chats();
+        let chat = chats.active_mut().unwrap();
+        let live = chat.live_step().unwrap();
+        assert!(matches!(&chat.messages[live].author, Author::Tool(call) if call.name == "edit"));
+
+        let approval = chat.messages.len();
+        chat.messages.push(Message::approval(Approval::new("cargo test", ".")));
+        assert_eq!(chat.live_step(), None);
+        let Author::Approval(request) = &mut chat.messages[approval].author else {
+            panic!("missing approval");
+        };
+        request.answer(crate::approval::Decision::Denied);
+        chat.messages
+            .push(Message::activity(Activity::Subagent, "Checking tests"));
+        assert_eq!(chat.live_step(), Some(approval + 1));
+
+        assert!(chat.stop());
+        assert_eq!(chat.live_step(), None);
+        let calls = chat.messages.iter().filter_map(|message| match &message.author {
+            Author::Tool(call) => Some(call),
+            _ => None,
+        });
+        assert_eq!(
+            work_summary(calls).as_deref(),
+            Some("Worked: read 1 path, ran 1 command")
+        );
     }
 
     #[test]

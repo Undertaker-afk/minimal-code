@@ -5,13 +5,12 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::App;
-use crate::activity;
 use crate::attachments;
 use crate::chat::{Author, Chat, Message};
 use crate::composer::{COLUMN_WIDTH, FLOAT_GAP};
-use crate::theme::{Palette, control, float_shadow, palette, radius, space, text};
+use crate::theme::{control, float_shadow, palette, radius, space, text};
 
-const HEADLINE: &str = "What do you want to build today?";
+const HEADLINE: &str = "What should we work on?";
 /// Scrolled further up than this, the button to jump down appears.
 const JUMP_AFTER: f32 = 80.;
 
@@ -83,21 +82,29 @@ impl App {
         let colors = palette(cx);
         let chat_id = chat.id();
         let millis = self.started.elapsed().as_secs_f32() * 1000.;
-        let messages: Vec<Div> = chat
+        let live_step = chat.live_step();
+        let mut messages = Vec::new();
+        let mut index = 0;
+        for group in chat
             .messages
-            .iter()
-            .enumerate()
-            .map(|(index, message)| {
-                let id = format!("reply-{chat_id:?}-{index}").into();
-                match &message.author {
-                    Author::Approval(request) => self.approval_card(chat_id, index, request, cx),
-                    Author::Changes => self.changes_card(chat_id, &chat.changes, cx),
-                    Author::Tool(call) => self.tool_row(chat_id, call, millis, cx),
-                    Author::Finished(reason) => crate::run_view::outcome_row(id, reason, colors),
-                    _ => message_row(id, message, millis, colors),
+            .chunk_by(|a, b| matches!(a.author, Author::Tool(_)) && matches!(b.author, Author::Tool(_)))
+        {
+            let id = format!("reply-{chat_id:?}-{index}").into();
+            let row = match &group[0].author {
+                Author::Tool(_) => {
+                    let live_offset = live_step.and_then(|step| step.checked_sub(index));
+                    self.tool_group(chat, group, live_offset, millis, cx)
                 }
-            })
-            .collect();
+                Author::Approval(request) => Some(self.approval_card(chat_id, index, request, cx)),
+                Author::Changes => Some(self.changes_card(chat_id, &chat.changes, cx)),
+                Author::Finished(reason) => Some(crate::run_view::outcome_row(id, reason, colors)),
+                Author::Activity(kind) => (live_step == Some(index))
+                    .then(|| crate::run_view::activity_line(*kind, group[0].text.clone(), millis, colors)),
+                _ => Some(message_row(id, &group[0], colors)),
+            };
+            messages.extend(row);
+            index += group.len();
+        }
         // The last message stays readable above the floating input field.
         let bottom_room = self.composer_height.get() + FLOAT_GAP + space::S6;
 
@@ -235,7 +242,7 @@ fn redraw(window: &mut Window) {
 }
 
 /// The user's messages sit in a box on the right; replies run along the left.
-fn message_row(id: SharedString, message: &Message, millis: f32, colors: &Palette) -> Div {
+fn message_row(id: SharedString, message: &Message, colors: &crate::theme::Palette) -> Div {
     match &message.author {
         Author::User => div().flex().justify_end().child(
             div()
@@ -269,16 +276,6 @@ fn message_row(id: SharedString, message: &Message, millis: f32, colors: &Palett
                         .child(Clipboard::new(SharedString::from(format!("copy-{code}"))).value(code))
                 }),
         ),
-        Author::Activity(kind) => div()
-            .flex()
-            .items_center()
-            .gap(px(space::S3))
-            .text_size(px(text::SM))
-            .text_color(colors.text_muted)
-            .child(activity::indicator(*kind, space::S4, millis, colors.text))
-            .child(message.text.clone()),
-        Author::Tool(_) | Author::Finished(_) | Author::Approval(_) | Author::Changes => {
-            unreachable!("these entries have their own views")
-        }
+        _ => unreachable!("these entries have their own views"),
     }
 }
