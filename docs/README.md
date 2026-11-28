@@ -20,6 +20,7 @@ this repository today. The full design — including everything still to build �
 3. [Tools and agent flow](tools-and-agent.md) — the `Tool` trait, registry, scheduler, edit pipeline, loop,
    budgets, guards, events and the ledger.
 4. [CLI, TUI and GPUI](cli-tui-gpui.md) — the three front-ends and the `mc-runtime::Session` boundary.
+   [Desktop frontend integration](frontend-integration.md) — what the GPUI app has, what the backend offers, and the gaps on each side.
 5. [Models and configuration](models-config.md) — `models.toml`, provider resolution, tokenizers, prompt
    variants and costs (variable names only; no credentials).
 6. [Build, test and CI](build-test-ci.md) — toolchain, commands, CI jobs, fuzzing and benchmarks.

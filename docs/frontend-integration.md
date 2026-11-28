@@ -1,0 +1,182 @@
+# Desktop frontend integration plan
+
+Status on 2026-11-28 at `067d69f`. This compares the GPUI app (`crates/mc-frontend`, owned by the frontend
+maintainer) with the backend surface in `mc-runtime`. It lists what each side already has and what each side still
+needs. Spec references: PLAN.md §12, §21 and §22.1.2.
+
+## 1. Verdict
+
+- **The frontend is not connected to the backend at all.** `mc-frontend/Cargo.toml` depends only on `gpui-kit`.
+  Every run, tool call, approval, diff and setting is a UI-local mirror type fed by `--mock` data. Without
+  `--mock`, sending a prompt only appends the user's own message.
+- **The backend covers most of what the frontend draws.** Its contracts are in `mc-runtime`: `Session`,
+  `SessionEvent`/`AgentEvent`, approvals, uncommitted changes (but undo does not restore files yet), typed command results, settings and
+  credentials, the provider catalog with a probe, SQLite chats, and attachments. Six of the seven §22.1.2 items are
+  done.
+- **The main gap is the wiring itself**: a runtime bridge between GPUI and the tokio session, and an event reducer
+  that turns `SessionEvent`s into the frontend's `Chat`/`Message` model. After that, the frontend is missing a few
+  views, and the backend is missing a few events and tools (sections 5 and 6).
+
+## 2. What the frontend has today
+
+| Element | File | Behaviour today | Data source |
+|---|---|---|---|
+| Window, title bar, shortcuts (Ctrl+N/K/,/B, Enter, Shift+Enter, Esc) | `main.rs` | Working | Local |
+| Sidebar: chats grouped by project folder, collapse, resize, hide | `sidebar.rs`, `sidebar_size.rs` | Working | In-memory `Chats` |
+| Rename and delete chat dialogs | `chat_management.rs` | Working; delete needs a confirm click | In memory |
+| Ctrl+K palette: New chat, Settings, search titles and messages | `main.rs` | Working | In memory |
+| Start page: headline, dot-matrix background, "Choose project folder" | `chat_view.rs`, `dot_matrix.rs` | Working | Local |
+| Composer: auto-grow, draft per chat, Send becomes Stop while running | `composer.rs` | Send appends text; Stop is local only | Mock |
+| Attachments: file picker, chips, deduplication | `attachments.rs` | Collects paths only; nothing is sent | Local |
+| Message rows: user and assistant markdown with syntect code blocks | `chat_view.rs` | Rendering works | Mock |
+| Activity rows: Thinking, Subagent, Editing, Searching (dot animations) | `activity.rs` | Animations only | Mock |
+| Tool rows: name, summary, args and output (bounded), exit code, state | `run.rs`, `run_view.rs` | Collapsible; Running/Succeeded/Failed | Mock `ToolCall` |
+| Run outcome row with `FinishReason` labels | `run_view.rs` | Rendering works; **Resume button disabled** | Mock |
+| Approval card: full command and cwd, Allow/Deny, Stop cancels | `approval.rs`, `approval_view.rs` | One answer per request, local | Mock `Approval` |
+| Changes card and unified diff view (400 lines / 48 KB per file) | `changes.rs`, `changes_view.rs` | Rendering works; **Undo disabled** | Mock unified patches |
+| Settings: Appearance (dark/light), Providers (base URL, key, model) | `settings.rs` | Validates URL; **memory only**; one provider | Local |
+| Console preview (`examples/console.rs`): `/help /history /quit` | example | No agent | Local |
+
+The mirror types already use the backend's vocabulary. `FinishReason` and `BudgetKind` match `mc_agent` exactly,
+and `ToolCall.id` is meant to be the `ToolStarted`/`ToolResult` id. They can be swapped for the real types or mapped
+one to one.
+
+## 3. What the backend already offers (all through `mc-runtime`)
+
+| Area | API | Notes |
+|---|---|---|
+| Open and close a session | `Session::open / open_with / open_blocking(HostConfig, tokio::Handle)`, `shutdown` | Needs a tokio runtime handle |
+| Event stream | `SessionEvents::{recv, try_recv, drain, poll_recv}` | `poll_recv` lets a GPUI task poll without tokio |
+| Prompt and attachments | `prompt(text)`, `submit(Vec<UserInput>)`, `submit_with_limits` | `UserInput`: Text, File, Image, ImageBytes; typed `AttachmentError` |
+| Streaming | `AgentEvent::{TextDelta, Thinking, ReasoningSummaryDelta}` | |
+| Tool lifecycle | `ToolStarted, ToolArgsDelta, ToolRunning, ToolProgress, ToolResult{is_error, origin, command}` | `command: CommandResult` holds the exit code, elapsed time, truncation, and the states exited/running/launch_failed/denied/cancelled |
+| Run state | `SessionEvent::RunStarted / RunState{running, awaiting_approval, cancelling, finished, cancelled, failed}` | Then `AgentEvent::Finished(FinishReason)` |
+| Steer, cancel | `steer`, `cancel`, `try_cancel`; `SteerUndelivered{text}` | |
+| Queue | `queue, queued, move_queued, remove_queued, clear_queue, hold_queue, release_queue`; `QueueChanged`, `QueuedPromptStarted` | |
+| Approvals | `ApprovalRequested{id, run, call_id, command, cwd}`, `respond_approval`, `ApprovalResolved{outcome}` | `Allowed / Denied / Cancelled`; late and duplicate replies are rejected |
+| Changes | `uncommitted_changes()`, `rollback_uncommitted(call_id)`, `rollback_uncommitted_path` | `UncommittedChange` holds the call id, kind, paths, before/after snapshots and a bounded unified diff. **Pull only, no event.** The rollback calls only remove the record from the list and **do not restore files**. `mc-undo` has the restore engine with conflict checks (`undo_call`), but `mc-runtime` does not use it yet |
+| Mode and model | `set_mode(Plan/Build)`, `set_model(id)`, `models()`; `ModeChanged`, `ModelChanged` | Plan mode is read-only at dispatch |
+| Usage and cost | `AgentEvent::Usage{turn, usage, usd}`, `BudgetWarning`, `Guard`, `TurnDone`; `SessionInfo{usage, usd, turns}` | |
+| Chats | `SqliteChatStore::{create, get, list, rename, set_archived, set_model, delete, reopen, transcript}` | `ChatRecord` holds the workspace, title, model, mode and totals |
+| Resume | `Session::resume / resume_from_store`, `Resumed`, `SnapshotFailed` | An interrupted run comes back `failed`, with its prompt re-queued and the queue held |
+| Settings and keys | `RuntimeSettings::{load, save, update, effective, host_config, set_provider_api_key, clear_provider_api_key, credential_status}` | `SecretString` is redacted; values are never shown in events |
+| Providers and models | `Catalog`, `adapter_for`, `build_provider`, `probe_connection`, `probe_saved_provider` | Typed `ProbeFailure` values: DNS, Connect, TLS, Timeout, HTTP, Auth, WrongProtocol, ModelNotFound |
+
+## 4. Feature matrix
+
+✅ done · 🟡 partial · ❌ missing. **FE** = frontend maintainer, **BE** = backend (us).
+
+| Feature (spec) | Frontend | Backend | Gap and owner |
+|---|---|---|---|
+| Live chat: prompt → streamed reply | 🟡 view only | ✅ | Bridge and reducer (FE, BE helps, see §5.1) |
+| Thinking and reasoning summary | 🟡 activity row | ✅ `Thinking`, `ReasoningSummaryDelta` | FE: map to the Thinking row and a collapsible summary |
+| Tool rows with exit code and duration | 🟡 mock | ✅ `ToolResult.command` | FE: map `CommandResult`; show `launch_failed`, `denied` and `running` distinctly |
+| Live tool output | ❌ | ✅ `ToolProgress` | FE |
+| Activity kind (Editing/Searching/Subagent) | 🟡 mock | 🟡 derivable from the tool name | FE: derive it from `ToolRunning.name`; Subagent waits for BE subagents |
+| Stop / interrupt | 🟡 local | ✅ `cancel` | FE |
+| Steer (Enter while running) | ❌ Send is blocked while running | ✅ `steer`, `SteerUndelivered` | FE |
+| Queue (Tab) with reorder/remove UI | ❌ | ✅ | FE |
+| Resume a stopped run | 🟡 button disabled | 🟡 `Interrupted` + `release_queue`; no "continue" verb | **BE**: add `Session::continue_run()` or document "send 'continue'"; FE wires the button |
+| Command approval | 🟡 mock | ✅ | FE: `Decision::Stopped` ↔ `ApprovalOutcome::Cancelled`; attach to the tool row via `call_id` |
+| Editable command before approving; per-project allowlist (§12.6) | ❌ | ❌ | **BE**: `respond_approval` with an edited command and an "always allow" scope that persists to project settings; then FE |
+| Changes card and diff | 🟡 mock patches | 🟡 pull only | **BE**: emit a `ChangesUpdated` event after edit/write; FE: feed `UncommittedChange.diff` into `ChangedFile::from_patch` |
+| Undo per call or per file | 🟡 disabled | ❌ only the record is dropped; files stay changed | **BE**: `Session::undo(call_id / path)` through `mc-undo::undo_call` with a typed conflict report (the file changed since the edit), then drop the record; FE: wire the button |
+| Per-hunk accept/reject (§12.6) | ❌ | ❌ | BE then FE (later) |
+| Streaming edit preview (§12.3 `PatchEvent`) | ❌ | ❌ `mc-patch` has the parser but `AgentEvent` does not carry it | **BE**: emit `PatchEvent`s from `ToolArgsDelta` of `edit`; FE: ghost lines in the diff view |
+| Chats persisted across restarts | ❌ memory only | ✅ `SqliteChatStore` | FE: replace `Chats` storage; IDs: `ChatId(usize)` → `chat_id: String` |
+| Rename and delete chat | ✅ local | ✅ | FE: call the store |
+| Archive chat | ❌ | ✅ `set_archived` | FE |
+| Search chats (Ctrl+K) | ✅ local scan | ❌ no FTS | **BE**: `SqliteChatStore::search` (FTS5, §21.8); FE switches to it once chats live in SQLite |
+| Auto title from the first turn | ❌ first line of the prompt | ❌ | **BE**: title model role + `ChatTitled` event (§21.8) |
+| Fork, rewind, export | ❌ | ❌ | BE then FE (later, §21.8) |
+| Attachments sent with a prompt | 🟡 paths only | ✅ `submit` | FE: build `UserInput::File`/`Image`; show `AttachmentError` inline |
+| Image paste, drag and drop | ❌ | ✅ `ImageBytes` | FE |
+| `/` command palette and `@` file picker in the composer (§12.7) | ❌ | 🟡 command table and mention logic live in `mc-tui` | **BE**: move slash command metadata and workspace file completion into `mc-runtime` (shared with the TUI), then FE |
+| Plan/Build mode switch | ❌ | ✅ | FE: toggle in the title bar or composer |
+| Model picker | 🟡 free-text field | ✅ `models()`, `set_model`, catalog | FE: dropdown from `Catalog` + `models()` |
+| Several providers, typed kind, probe button | ❌ one URL/key/model | ✅ | FE: provider list (kind, endpoint, key status); "Test connection" → `ProbeReport` |
+| Settings saved to disk, keys in the OS keychain | ❌ memory only | ✅ (keyring feature off by default) | FE: call `RuntimeSettings`; **BE**: decide whether the desktop build enables `os-keyring` |
+| Base URL that already ends in `/v1` | – | 🟡 `ApiRoot` appends `/v1/...` again | **BE**: normalize a trailing `/v1` or warn in the probe |
+| Token and cost meter (title bar $ / cache %, per turn, per tool) §12.5, §21.9 | ❌ | 🟡 per-turn `Usage` + usd; no per-tool tokens, no cache-miss cause | FE: session meter now; **BE**: tokens per `ToolResult`, cache-hit % and miss cause later |
+| Budget warnings, guard interventions | ❌ | ✅ `BudgetWarning`, `Guard` | FE |
+| `ask` questions as a modal (§21.2) | ❌ | ❌ no `ask` tool, no event | **BE**: `ask` tool + `QuestionAsked` / `answer_question`, blocking like approvals |
+| `plan` checklist pinned in the header (§21.2.1) | ❌ | 🟡 `mc-checklist` exists but is not wired to the session | **BE**: plan tool + `ChecklistChanged{revision, items}` + edit APIs |
+| Subagents, live task history (§21.3) | ❌ mock row | 🟡 `mc-task-history`, `mc-task-mailbox` exist; no subagent runner | BE (large) then FE |
+| `/btw` side question (§21.5) | ❌ | ❌ | BE then FE |
+| Goal mode (§21.6), `/review` (§21.7) | ❌ | 🟡 `mc-review` has git diff types; no session API | Later |
+| Worktree per session (§21.10) | ❌ | ❌ | Later |
+| OS notifications (approval, done, error) | ❌ | ✅ the events exist | FE |
+| Write/network permission grants | ❌ | 🟡 in settings; not enforced through `HostConfig` | BE |
+
+## 5. What the frontend is missing (FE work, in order)
+
+1. **Runtime bridge.** Add the `mc-runtime` dependency. Start one tokio runtime on a background thread and keep
+   its `Handle`. Open the `Session` per chat with `open_blocking`, or `cx.background_spawn` + `open`. Read
+   `SessionEvents::poll_recv` from a GPUI task and call `cx.notify()` once per frame. Drop the session or call
+   `shutdown` when the chat closes.
+2. **Event reducer.** Write a pure `fn apply(chat: &mut Chat, event: SessionEvent)` with unit tests:
+   - `TextDelta` appends to the open assistant message.
+   - `ToolStarted`/`ToolArgsDelta`/`ToolRunning`/`ToolProgress`/`ToolResult` build up `ToolCall` by id.
+   - `ApprovalRequested` and `ApprovalResolved` drive the approval card.
+   - `RunState` sets `active_run`; `Finished` pushes the outcome row; `UserMessage` shows steered text.
+   Keep the reducer UI-free so it can be tested without GPUI. Mock mode becomes a recorded event list replayed
+   through the same reducer.
+3. **Composer controls.** While a run is active, Enter calls `steer`, Tab calls `queue`, and Esc or Stop calls
+   `cancel`. A queue strip with reorder and remove. `SteerUndelivered` puts the text back in the draft.
+4. **Attachments.** Turn draft paths into `UserInput` and submit them. Show `AttachmentError` and missing vision
+   support on the chip before sending. Add image paste and drag and drop.
+5. **Approvals.** Call `respond_approval`. Show `Cancelled` like today's Stopped state.
+6. **Changes and Undo.** On `ToolResult` of edit/write (later on `ChangesUpdated`), read `uncommitted_changes()` and
+   build `ChangedFile::from_patch(diff)`. Enable Undo per file and per call once B2's `Session::undo` exists. Do not
+   wire Undo to `rollback_uncommitted`, because that leaves the files unchanged.
+7. **Persistent chats.** Back the sidebar with `SqliteChatStore::list` (grouped by `workspace`). Wire rename,
+   delete and archive. On reopen, render from `transcript()` and resume with `resume_from_store`.
+8. **Settings.** Load and save through `RuntimeSettings`. A provider list with kind, endpoint and key status
+   (`credential_status`), never the key itself. "Test connection" runs `probe_saved_provider` and shows the
+   `ProbeFailure` kind. A model dropdown from `Catalog` with unknown values shown as "–".
+9. **Mode and model** in the title bar: Plan/Build toggle and model switcher. Session $ and turns from
+   `SessionInfo`. Toasts for budget warnings and guard interventions.
+10. Later, once the backend side exists: `/` and `@` pickers, the `ask` modal, the pinned checklist, subagent rows,
+    the streaming edit preview, the cost panel, fork/rewind, and OS notifications.
+
+## 6. What we (backend) are missing, in order
+
+| # | Item | Proposed API | Unblocks |
+|---|---|---|---|
+| B1 | Desktop bridge helper | `mc_runtime::desktop::SessionHandle`: owns a tokio runtime thread, `open(chat_id, HostConfig)`, typed events; plus a `reduce` example and a recorded-event fixture for FE tests | FE 1–2 without each UI re-solving threading |
+| B2 | Changes as events + real undo | `SessionEvent::ChangesUpdated{run, call_id, changes: Vec<UncommittedChange>}`; `Session::undo(call_id)` / `undo_path(call_id, path)` that restores files through `mc-undo` and returns `UndoReport` or a typed conflict. Today's `rollback_uncommitted` does not touch files, although TODO.md ticks Undo as done | FE 6 |
+| B3 | Continue verb | `Session::continue_run()`: resumes after Interrupted/Budget/Truncated/NeedsUser/Error without new user text | Resume button |
+| B4 | Approval scope and edit | `respond_approval(id, Allow{edited_command: Option<String>, remember: Once/Session/Project})`; project allowlist persisted via `RuntimeSettings` | §12.6 |
+| B5 | `ask` tool + questions | `SessionEvent::QuestionAsked{id, run, call_id, questions}`, `Session::answer_question(id, answers)`; cancel and shutdown resolve it like approvals | §21.2, last §22.1.2 item |
+| B6 | `plan` tool + checklist | Wire `mc-checklist` into the session: `ChecklistChanged{revision, items}`, `checklist()`, `edit_checklist(op, expected_revision)`; persisted in the snapshot | §21.2.1 |
+| B7 | Shared composer metadata | Move slash command metadata and `@` workspace file completion from `mc-tui` into `mc-runtime` (`commands()`, `complete_path(prefix)` under the `mc-fs` policy) | §12.7 in GPUI and TUI |
+| B8 | Chat search and titles | `SqliteChatStore::search(query)` (FTS5); title model role + `ChatTitled{chat_id, title}` | Ctrl+K over stored chats, sidebar titles |
+| B9 | `/v1` endpoint fix | Strip or detect a trailing `/v1` on `ApiRoot`; the probe reports it | Correct setup for tnt-flo-style URLs |
+| B10 | Token visibility | Token count per `ToolResult`; cache-hit % and miss cause in `Usage` | §12.5 meter |
+| B11 | Streaming edit preview | Run the `mc-patch` streaming parser on `ToolArgsDelta` of `edit` and emit `AgentEvent::Patch(PatchEvent)` | §12.3 |
+| B12 | Live task history | Subagent runner on `mc-task-mailbox` + `TaskEvent`s from `mc-task-history` | §21.3, subagent rows |
+| B13 | Deferred session items | Attachments in queued prompts; per-turn snapshots; keep uncommitted changes across resume; enforce `allow_write`/`allow_network`; decide on `os-keyring` for the desktop build | Robust restart |
+
+## 7. Suggested sequence
+
+1. **Wave A (backend, now):** B1, B2, B3, B9, then B5 + B6 (closes §22.1.2 item 7), B7. Each comes with a recorded
+   `SessionEvent` fixture so the frontend can write reducer tests before wiring live.
+2. **Frontend milestone 1 (FE):** items 1–6 of §5. Goal from §22.1.2: one live Build turn with an approved
+   command, a structured result and a reviewable, undoable change.
+3. **Frontend milestone 2 (FE):** items 7–9 (persistent chats, settings, mode and model).
+4. **Wave B (backend):** B4, B8, B10, B11. **Wave C:** B12, plus goal mode, review and worktrees.
+
+## 8. Contract notes for the frontend maintainer
+
+- **Threading:** `Session` is a handle around an `Arc`. Its control methods (`prompt`, `submit`, `steer`, `cancel`,
+  `queue*`, `respond_approval`, `set_mode`) are synchronous and return immediately. `open`, `resume*`,
+  `set_model`, `flush_snapshots` and `shutdown` are async and need the tokio runtime; do not block the UI on them.
+- **IDs:** a chat's identity is `ChatRecord.chat_id` (String). Keep `ChatId(usize)` only as a view key, or replace
+  it. A tool row is keyed by the tool call id. Approvals are keyed by `ApprovalId` and attach to the row through
+  `call_id`.
+- **Order:** `RunStarted` → `RunState(Running)` → agent events → terminal `RunState` → `Finished`. A queued
+  follow-up announces itself with `QueuedPromptStarted` before its `RunStarted`.
+- **Display limits** stay in the UI (`run::bounded`, `changes::bounded_patch`). The backend already bounds diffs.
+  Keep both.
+- **Secrets:** never put an API key into `Settings` or the UI state. Use `set_provider_api_key` and show only
+  `CredentialStatus`.
