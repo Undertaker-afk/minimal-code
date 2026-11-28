@@ -1,0 +1,12 @@
+[package]
+name = "mc-task-mailbox"
+description = "In-process bounded session-scoped task inbox broker for agent-to-agent requests (PLAN.md §21.3.6)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
