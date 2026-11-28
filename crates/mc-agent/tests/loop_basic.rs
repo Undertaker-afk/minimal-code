@@ -113,10 +113,8 @@ async fn responses_wire_lowers_to_function_items() {
     );
     run(&mut r.agent, "go").await;
     let reqs = r.provider.requests();
-    assert!(
-        matches!(&reqs[1].messages[2], Message::ToolResult { tool_call_id, content, .. }
-        if tool_call_id == "a" && content == "ok:x")
-    );
+    assert!(matches!(&reqs[1].messages[2], Message::ToolResults { results, .. }
+        if results.len() == 1 && results[0].tool_call_id == "a" && results[0].content == "ok:x"));
 }
 
 #[tokio::test]

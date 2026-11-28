@@ -1,12 +1,11 @@
 //! Append-only transcript (D8) and its lowering to `mc-llm` messages.
 //!
-//! `mc_llm::Message` has no tool-use block and carries one tool result per message, so the loop keeps its own
-//! richer entries and lowers them in exactly one place ([`Transcript::lower`]).
+//! The loop keeps richer entries and lowers them in exactly one place ([`Transcript::lower`]).
 
-use mc_llm::{ContentBlock, Message, OpaqueBlock};
-use serde_json::{Value, json};
+use mc_llm::{ContentBlock, Message, OpaqueBlock, ToolResultBlock};
+use serde_json::Value;
 
-/// How tool calls/results are encoded on the wire (until `mc-llm` grows first-class blocks).
+/// The agent's transcript format for provider-specific opaque blocks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WireFormat {
     /// Anthropic Messages: `tool_use` blocks in the assistant message; ALL results (plus steer notes) in ONE
@@ -134,34 +133,20 @@ impl Transcript {
                 }),
                 Entry::System(text) => out.push(Message::System { content: text.clone() }),
                 Entry::Assistant(blocks) => out.push(Message::Assistant {
-                    content: blocks.iter().map(|b| lower_block(b, wire)).collect(),
+                    content: blocks.iter().map(lower_block).collect(),
                 }),
                 Entry::ToolResults { results, notes } => match wire {
                     WireFormat::Anthropic => {
-                        let mut content: Vec<ContentBlock> = results
-                            .iter()
-                            .map(|r| {
-                                ContentBlock::Opaque(OpaqueBlock {
-                                    value: json!({
-                                        "type": "tool_result",
-                                        "tool_use_id": r.id,
-                                        "content": r.text,
-                                        "is_error": r.is_error,
-                                    }),
-                                })
-                            })
-                            .collect();
-                        content.extend(notes.iter().map(|n| ContentBlock::Text(n.clone())));
-                        out.push(Message::User { content });
+                        out.push(Message::ToolResults {
+                            results: results.iter().map(lower_result).collect(),
+                            content: notes.iter().map(|n| ContentBlock::Text(n.clone())).collect(),
+                        });
                     }
                     WireFormat::Responses => {
-                        for r in results {
-                            out.push(Message::ToolResult {
-                                tool_call_id: r.id.clone(),
-                                content: r.text.clone(),
-                                is_error: r.is_error,
-                            });
-                        }
+                        out.push(Message::ToolResults {
+                            results: results.iter().map(lower_result).collect(),
+                            content: vec![],
+                        });
                         if !notes.is_empty() {
                             out.push(Message::User {
                                 content: notes.iter().map(|n| ContentBlock::Text(n.clone())).collect(),
@@ -175,27 +160,30 @@ impl Transcript {
     }
 }
 
-fn lower_block(block: &AssistantBlock, wire: WireFormat) -> ContentBlock {
+fn lower_result(result: &CallResult) -> ToolResultBlock {
+    ToolResultBlock {
+        tool_call_id: result.id.clone(),
+        content: result.text.clone(),
+        is_error: result.is_error,
+    }
+}
+
+fn lower_block(block: &AssistantBlock) -> ContentBlock {
     match block {
         AssistantBlock::Thinking(o) => ContentBlock::Opaque(o.clone()),
         AssistantBlock::Text(t) => ContentBlock::Text(t.clone()),
-        AssistantBlock::Call(c) => ContentBlock::Opaque(OpaqueBlock {
-            value: match wire {
-                WireFormat::Anthropic => json!({"type": "tool_use", "id": c.id, "name": c.name, "input": c.args}),
-                WireFormat::Responses => json!({
-                    "type": "function_call",
-                    "call_id": c.id,
-                    "name": c.name,
-                    "arguments": c.args.to_string(),
-                }),
-            },
-        }),
+        AssistantBlock::Call(c) => ContentBlock::ToolUse {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            input: c.args.clone(),
+        },
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn sample() -> Transcript {
         let mut t = Transcript::new();
@@ -235,24 +223,26 @@ mod tests {
     fn anthropic_lowering_puts_all_results_in_one_user_message() {
         let msgs = sample().lower(WireFormat::Anthropic);
         assert_eq!(msgs.len(), 3);
-        let Message::User { content } = &msgs[2] else {
+        let Message::ToolResults { results, .. } = &msgs[2] else {
             panic!("expected user message")
         };
-        assert_eq!(content.len(), 3);
-        let ContentBlock::Opaque(first) = &content[0] else {
-            panic!()
-        };
-        assert_eq!(first.value["tool_use_id"], "a");
-        assert_eq!(first.value["is_error"], false);
-        assert_eq!(content[2], ContentBlock::Text("steer".into()));
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].tool_call_id, "a");
+        assert!(!results[0].is_error);
+        assert!(
+            matches!(&msgs[2], Message::ToolResults { content, .. } if content == &[ContentBlock::Text("steer".into())])
+        );
         let Message::Assistant { content } = &msgs[1] else {
             panic!()
         };
-        let ContentBlock::Opaque(call) = &content[1] else {
-            panic!()
-        };
-        assert_eq!(call.value["type"], "tool_use");
-        assert_eq!(call.value["input"], json!({"path": "x"}));
+        assert_eq!(
+            content[1],
+            ContentBlock::ToolUse {
+                id: "a".into(),
+                name: "read".into(),
+                input: json!({"path": "x"})
+            }
+        );
     }
 
     #[test]
@@ -261,14 +251,18 @@ mod tests {
         let Message::Assistant { content } = &msgs[1] else {
             panic!()
         };
-        let ContentBlock::Opaque(call) = &content[1] else {
-            panic!()
-        };
-        assert_eq!(call.value["type"], "function_call");
-        assert_eq!(call.value["call_id"], "a");
-        assert_eq!(call.value["arguments"], r#"{"path":"x"}"#);
-        assert!(matches!(&msgs[2], Message::ToolResult { tool_call_id, .. } if tool_call_id == "a"));
-        assert!(matches!(&msgs[4], Message::User { .. }));
+        assert_eq!(
+            content[1],
+            ContentBlock::ToolUse {
+                id: "a".into(),
+                name: "read".into(),
+                input: json!({"path": "x"})
+            }
+        );
+        assert!(
+            matches!(&msgs[2], Message::ToolResults { results, .. } if results.len() == 2 && results[0].tool_call_id == "a")
+        );
+        assert!(matches!(&msgs[3], Message::User { .. }));
     }
 
     #[test]
