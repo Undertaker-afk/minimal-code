@@ -7,6 +7,13 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+imara-diff = "0.2.0"
+mc-core = { path = "../mc-core" }
+mc-text = { path = "../mc-text" }
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
+
+[dev-dependencies]
+proptest = "1.6.0"
 
 [lints]
 workspace = true
