@@ -6,7 +6,8 @@
 //! * [`AgentHost`] / [`HostConfig`]: registry + instructions + provider + tools -> a configured [`mc_agent::Agent`],
 //!   plus model switching. The CLI and the TUI use this directly.
 //! * [`Session`]: a UI-safe facade for GPUI: open a workspace, nonblocking live events, one prompt in flight,
-//!   cancel, mode and model controls, clean shutdown.
+//!   explicit run state, steer, follow-up queue, cancel, mode and model controls, clean shutdown.
+//! * [`snapshot`]: serializable session snapshots, the [`SessionSnapshotStore`] trait and resume.
 
 pub mod approval;
 pub mod host;
@@ -27,7 +28,10 @@ pub use mc_changes::{
     CaptureError, ChangeKind, ChangeLimits, ChangeLog, FileSnapshot, PatchTruncationReason, UncommittedChange,
 };
 pub use provider::{ProviderFactory, default_provider_factory, provider};
-pub use session::{Mode, RunId, Session, SessionError, SessionEvent, SessionEvents, SessionInfo};
+pub use session::{
+    INTERRUPTED_BY_RESTART, Mode, RunId, Session, SessionError, SessionEvent, SessionEvents, SessionInfo,
+    SessionOptions,
+};
 pub use snapshot::{
     MemorySnapshotStore, QueueId, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION, SessionId,
     SessionSnapshot, SessionSnapshotStore, SnapshotError, TranscriptRecord, new_session_id,
