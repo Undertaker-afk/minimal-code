@@ -11,6 +11,8 @@
 //!   local overrides, and a user-triggered connection probe.
 //! * [`Session`]: a UI-safe facade for GPUI: open a workspace, nonblocking live events, one prompt in flight,
 //!   explicit run state, steer, follow-up queue, cancel, mode and model controls, clean shutdown.
+//! * [`desktop`]: one Tokio runtime for UI executors that are not Tokio, plus a reference event reducer.
+//! * [`fixtures`]: a recorded Build turn for reducer tests, with no model provider.
 //! * [`snapshot`]: serializable session snapshots, the [`SessionSnapshotStore`] trait and resume.
 //! * [`composer`]: slash command metadata and validated `@` workspace file completion shared by the TUI, CLI and
 //!   GPUI composer (PLAN.md §12.7).
@@ -19,6 +21,8 @@ pub mod approval;
 pub mod catalog;
 pub mod chat_store;
 pub mod composer;
+pub mod desktop;
+pub mod fixtures;
 pub mod history_store;
 pub mod host;
 pub mod probe;
@@ -56,6 +60,10 @@ pub use chat_store::{
 };
 pub use history_store::SqliteHistoryStore;
 
+pub use desktop::{
+    ApprovalPrompt, BridgeFuture, ChatView, DesktopRuntime, DisplayRow, ResumeNotice, SessionHandle, ToolRow,
+    ToolRowState, UserKind, apply, apply_all,
+};
 pub use host::{AgentHost, HostConfig, ModelSwitch, ProjectCommandStore, ProjectStoreError, load_registry};
 pub use mc_changes::{
     CaptureError, ChangeKind, ChangeLimits, ChangeLog, FileSnapshot, PatchTruncationReason, UncommittedChange,

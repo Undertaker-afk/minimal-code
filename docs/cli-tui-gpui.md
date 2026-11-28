@@ -120,7 +120,25 @@ and the source notes that steering is not connected. Local design notes are in
   whose run task panicked.
 - `Mode::Plan` mirrors `/plan` and is enforced in the dispatcher, not just the UI.
 
-The planned wiring ([PLAN.md §22.1.1](../PLAN.md#2211-first-gpui-backend-handoff)) adds `mc-runtime` to the desktop
-crate, keeps one Tokio runtime and one session per chat, keyes events by chat id + run id, projects `TextDelta`
-into the assistant row and tool events into rows by call id, and keeps mock data visibly separate from live state.
-The acceptance fixtures for that handoff are already in the runtime tests.
+GPUI has no Tokio runtime. [`DesktopRuntime`](../crates/mc-runtime/src/desktop.rs) owns one shared multi-thread
+runtime. [`SessionHandle::open`](../crates/mc-runtime/src/desktop.rs) and `resume_from_store` return futures any
+executor can poll. `poll_event` / `try_recv` read the stream without entering Tokio. Drop sessions, then the
+runtime; drop bounds shutdown to two seconds.
+
+```rust
+let runtime = mc_runtime::DesktopRuntime::start().expect("runtime");
+let mut session = mc_runtime::SessionHandle::open(&runtime, config, options).await.expect("open");
+session.session().prompt(text).expect("idle");
+let mut view = mc_runtime::ChatView::new(&session.session().info().model);
+view.push_prompt(text);
+for event in session.drain() {
+    mc_runtime::apply(&mut view, &event);
+}
+```
+
+[`fixtures::build_turn`](../crates/mc-runtime/src/fixtures.rs) is a recorded Build turn (assistant text, an approved
+`run` with `CommandResult`, an edit, `Finished`) for reducer tests. It does not open a provider.
+
+The desktop crate still does not link this bridge. The remaining wiring
+([PLAN.md §22.1.1](../PLAN.md#2211-first-gpui-backend-handoff)) adds `mc-runtime` to `mc-frontend`, keeps one runtime
+and one session per chat, and keeps mock data separate from live state.
