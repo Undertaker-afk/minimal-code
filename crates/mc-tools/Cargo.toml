@@ -1,0 +1,22 @@
+[package]
+name = "mc-tools"
+description = "read, search, and write tools over a workspace filesystem and snapshot store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ignore = "0.4.35"
+mc-core = { path = "../mc-core" }
+mc-fs = { path = "../mc-fs" }
+mc-search = { path = "../mc-search" }
+mc-store = { path = "../mc-store" }
+mc-text = { path = "../mc-text" }
+serde_json = "1.0.145"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true
