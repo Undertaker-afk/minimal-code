@@ -1,7 +1,65 @@
 # Provider endpoint and credentials are read from MC_BASE_URL / MC_API_KEY or
-# ~/.config/opencode/opencode.json. Add model-specific pricing when known.
+# ~/.config/opencode/opencode.json. Model IDs match the tnt-flo API.
+# Pricing is optional. Unspecified tokenizers use the o200k estimate.
 [models."mimo-2.6-flash"]
 provider = "tnt-flo"
 tokenizer = "o200k"
+edit_format = "linepatch"
+prompt_variant = "compact"
+
+[models."deepseek-v4.1-flash"]
+provider = "tnt-flo"
+edit_format = "linepatch"
+prompt_variant = "compact"
+
+[models."glm-5.3-flash"]
+provider = "tnt-flo"
+context = 320000
+edit_format = "linepatch"
+prompt_variant = "compact"
+
+[models."qwen-3.8-flash"]
+provider = "tnt-flo"
+edit_format = "linepatch"
+prompt_variant = "compact"
+
+[models."minimax-m3.1-flash"]
+provider = "tnt-flo"
+edit_format = "linepatch"
+prompt_variant = "compact"
+
+[models."muse-ember"]
+provider = "tnt-flo"
+edit_format = "linepatch"
+prompt_variant = "compact"
+
+[models."solar-mini-4"]
+provider = "tnt-flo"
+edit_format = "linepatch"
+prompt_variant = "compact"
+
+[models."gpt-6-luna"]
+provider = "tnt-flo"
+context = 320000
+edit_format = "linepatch"
+prompt_variant = "compact"
+
+[models."claude-haiku-5-5"]
+provider = "tnt-flo"
+edit_format = "linepatch"
+prompt_variant = "compact"
+
+[models."mimo-2.6-pro"]
+provider = "tnt-flo"
+edit_format = "linepatch"
+prompt_variant = "compact"
+
+[models."glyph-cluster"]
+provider = "tnt-flo"
+edit_format = "linepatch"
+prompt_variant = "compact"
+
+[models."deepai-cyber"]
+provider = "tnt-flo"
 edit_format = "linepatch"
 prompt_variant = "compact"

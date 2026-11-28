@@ -11,6 +11,7 @@ name = "mc"
 path = "src/main.rs"
 
 [dependencies]
+mc-tui = { path = "../mc-tui" }
 mc-agent = { path = "../mc-agent" }
 mc-edit = { path = "../mc-edit" }
 mc-fs = { path = "../mc-fs" }

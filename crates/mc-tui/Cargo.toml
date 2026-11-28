@@ -1,0 +1,19 @@
+[package]
+name = "mc-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mc-fs = { path = "../mc-fs" }
+serde_json = "1.0.138"
+mc-agent = { path = "../mc-agent" }
+mc-tokens = { path = "../mc-tokens" }
+tokio = { version = "1.43.0", features = ["macros", "rt", "sync"] }
+crossterm = { version = "0.28.1", features = ["event-stream"] }
+futures-util = "0.3.31"
+ratatui = "0.29.0"
+
+[lints]
+workspace = true

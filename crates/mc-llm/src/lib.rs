@@ -147,6 +147,7 @@ pub enum StopReason {
 pub enum Event {
     TextDelta(String),
     ThinkingDelta(String),
+    ReasoningSummaryDelta(String),
     ThinkingBlock(OpaqueBlock),
     ToolCallStart {
         id: String,
@@ -857,7 +858,7 @@ fn decode_responses(ev: &SseEvent, state: &mut ToolDecodeState) -> Result<Vec<Ev
     match typ {
         "response.output_text.delta" => out.push(Event::TextDelta(v["delta"].as_str().unwrap_or("").into())),
         "response.reasoning_summary_text.delta" => {
-            out.push(Event::ThinkingDelta(v["delta"].as_str().unwrap_or("").into()))
+            out.push(Event::ReasoningSummaryDelta(v["delta"].as_str().unwrap_or("").into()))
         }
         "response.reasoning.delta" => out.push(Event::ThinkingBlock(OpaqueBlock { value: v.clone() })),
         "response.output_item.added" => {

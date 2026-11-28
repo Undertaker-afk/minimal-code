@@ -69,7 +69,8 @@ pub struct RunSummary {
 #[derive(Clone, Debug, PartialEq)]
 pub enum AgentEvent {
     TextDelta(String),
-    ThinkingDelta(String),
+    Thinking,
+    ReasoningSummaryDelta(String),
     /// A tool call began streaming from the model.
     ToolStarted {
         id: String,

@@ -1,5 +1,6 @@
 use std::{
     env,
+    io::{self, BufRead, IsTerminal, Write},
     path::Path,
     path::PathBuf,
     process::ExitCode,
@@ -23,7 +24,8 @@ use serde_json::{Value, json};
 
 #[derive(Debug)]
 struct Args {
-    task: String,
+    task: Option<String>,
+    tui: bool,
     json: bool,
     model: Option<String>,
     models: PathBuf,
@@ -34,6 +36,8 @@ struct Args {
 
 fn args() -> Result<Args, String> {
     let mut task = None;
+    let mut interactive = false;
+    let mut tui = false;
     let mut json = false;
     let mut model = None;
     let mut models = PathBuf::from("models.toml");
@@ -45,6 +49,8 @@ fn args() -> Result<Args, String> {
         match arg.as_str() {
             "-p" | "--prompt" => task = Some(it.next().ok_or("-p requires a task")?),
             "--json" => json = true,
+            "-i" | "--interactive" => interactive = true,
+            "--tui" => tui = true,
             "--model" => model = Some(it.next().ok_or("--model requires a model id")?),
             "--models" => models = PathBuf::from(it.next().ok_or("--models requires a path")?),
             "--max-usd" => {
@@ -65,7 +71,7 @@ fn args() -> Result<Args, String> {
             }
             "-h" | "--help" => {
                 return Err(
-                    "usage: mc -p <task> [--json] [--model ID] [--models FILE] [--max-usd USD] [--bare] [--allow-run COMMAND]...".into(),
+                    "usage: mc (-p <task> | --interactive | --tui) [--json] [--model ID] [--models FILE] [--max-usd USD] [--bare] [--allow-run COMMAND]...".into(),
                 );
             }
             x if x.starts_with('-') => return Err(format!("unknown option: {x}")),
@@ -76,8 +82,17 @@ fn args() -> Result<Args, String> {
             }
         }
     }
+    if tui && (interactive || json || task.is_some()) {
+        return Err("--tui requires its own terminal mode".into());
+    }
+    match (interactive || tui, task.is_some()) {
+        (false, false) => return Err("missing task; use mc -p <task> or mc --interactive".into()),
+        (true, true) => return Err("choose either a prompt or --interactive".into()),
+        _ => {}
+    }
     Ok(Args {
-        task: task.ok_or("missing task; use mc -p <task>")?,
+        task,
+        tui,
         json,
         model,
         models,
@@ -132,8 +147,17 @@ fn provider(spec: &ModelSpec) -> Result<Arc<dyn Provider>, String> {
             let url = endpoint
                 .or_else(|| env::var("OPENAI_BASE_URL").ok())
                 .ok_or_else(|| format!("provider `{}` needs MC_BASE_URL", spec.provider))?;
-            Ok(Arc::new(OpenAiCompatibleProvider::new(url, key)))
+            Ok(Arc::new(OpenAiCompatibleProvider::new(chat_endpoint(&url), key)))
         }
+    }
+}
+
+fn chat_endpoint(url: &str) -> String {
+    let base = url.trim_end_matches('/');
+    if base.ends_with("/v1") {
+        format!("{base}/chat/completions")
+    } else {
+        url.to_owned()
     }
 }
 
@@ -260,7 +284,11 @@ fn emit(jsonl: bool, event: &AgentEvent) {
         println!("{value}");
     } else {
         match event {
-            AgentEvent::TextDelta(s) => print!("{s}"),
+            AgentEvent::TextDelta(s) => {
+                print!("{s}");
+                let _ = io::stdout().flush();
+            }
+            AgentEvent::ToolStarted { name, .. } => eprintln!("Running {name}…"),
             AgentEvent::Error { message } => eprintln!("{message}"),
             AgentEvent::Finished(_) => println!(),
             _ => {}
@@ -312,26 +340,104 @@ async fn run(args: Args) -> Result<u8, String> {
             .map_err(|e| e.to_string())?;
     }
     let mut agent = Agent::new(provider, tools, cfg, Arc::new(NullLedger)).map_err(|e| e.to_string())?;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
-    let jsonl = args.json;
-    let task = args.task;
-    let run = tokio::spawn(async move { agent.run(task, &tx).await });
-    println_if_json(jsonl, json!({"type":"thread.started"}));
-    println_if_json(jsonl, json!({"type":"turn.started"}));
-    while let Some(event) = rx.recv().await {
-        let done = matches!(event, AgentEvent::Finished(_));
-        emit(jsonl, &event);
-        if done {
-            break;
+    if args.tui {
+        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+            return Err("--tui requires an interactive terminal".into());
         }
+        let result = mc_tui::run_tui(agent, model, None, WorkspaceFs::new(&root).map_err(|e| e.to_string())?)
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok(result.summary.map_or(0, |summary| exit_code(summary.reason)));
     }
-    let summary = run.await.map_err(|e| e.to_string())?;
-    Ok(match summary.reason {
+    let jsonl = args.json;
+    if !jsonl {
+        eprintln!("Using {} ({})", model, spec.provider);
+    }
+    println_if_json(jsonl, json!({"type":"thread.started"}));
+    let fs = WorkspaceFs::new(&root).map_err(|e| e.to_string())?;
+    let Some(task) = args.task else {
+        let stdin = io::stdin();
+        let show_prompt = !jsonl && stdin.is_terminal();
+        let mut lines = stdin.lock().lines();
+        let mut status = 0;
+        let mut show_summary = false;
+        loop {
+            if show_prompt {
+                eprint!("mc> ");
+            }
+            let Some(line) = lines.next() else {
+                return Ok(status);
+            };
+            let line = line.map_err(|e| format!("read prompt: {e}"))?;
+            match line.trim() {
+                "" => {}
+                "/quit" | "/exit" => return Ok(status),
+                "/help" => eprintln!("{}", mc_tui::command_help()),
+                "/model" => eprintln!("{model}"),
+                "/thinking" => {
+                    show_summary = !show_summary;
+                    eprintln!("Reasoning summaries: {}", if show_summary { "on" } else { "off" });
+                }
+                "/clear" if show_prompt => eprint!("\x1b[2J\x1b[H"),
+                "/clear" => {}
+                prompt if prompt.starts_with('/') => eprintln!("Unknown command. Use /help."),
+                prompt => match mc_tui::prepare_prompt(prompt, &fs) {
+                    Ok(prompt) => status = run_turn(&mut agent, prompt, jsonl, show_summary).await,
+                    Err(error) => eprintln!("{error}"),
+                },
+            }
+        }
+    };
+    Ok(run_turn(&mut agent, mc_tui::prepare_prompt(&task, &fs)?, jsonl, false).await)
+}
+
+async fn run_turn(agent: &mut Agent, task: String, jsonl: bool, show_summary: bool) -> u8 {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
+    println_if_json(jsonl, json!({"type":"turn.started"}));
+    let execute = async {
+        let summary = agent.run(task, &tx).await;
+        drop(tx);
+        summary
+    };
+    let render = async {
+        let mut thinking = false;
+        while let Some(event) = rx.recv().await {
+            match &event {
+                AgentEvent::Thinking | AgentEvent::ReasoningSummaryDelta(_) if !thinking => {
+                    thinking = true;
+                    if jsonl {
+                        println_if_json(true, json!({"type":"reasoning.started"}));
+                    } else {
+                        eprintln!("Thinking...");
+                    }
+                }
+                AgentEvent::TextDelta(_) | AgentEvent::ToolStarted { .. } | AgentEvent::Finished(_) if thinking => {
+                    thinking = false;
+                    println_if_json(jsonl, json!({"type":"reasoning.finished"}));
+                }
+                _ => {}
+            }
+            if show_summary && let AgentEvent::ReasoningSummaryDelta(delta) = &event {
+                if jsonl {
+                    println_if_json(true, json!({"type":"reasoning.summary.delta","text":delta}));
+                } else {
+                    eprintln!("Reasoning summary: {delta}");
+                }
+            }
+            emit(jsonl, &event);
+        }
+    };
+    let (summary, ()) = tokio::join!(execute, render);
+    exit_code(summary.reason)
+}
+
+fn exit_code(reason: FinishReason) -> u8 {
+    match reason {
         FinishReason::Done => 0,
         FinishReason::Budget(_) => 2,
         FinishReason::NeedsUser(_) => 3,
         _ => 1,
-    })
+    }
 }
 fn println_if_json(jsonl: bool, value: Value) {
     if jsonl {

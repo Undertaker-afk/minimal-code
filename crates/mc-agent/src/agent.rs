@@ -494,7 +494,8 @@ impl Agent {
                         _ => out.blocks.push(Block::Text(t)),
                     }
                 }
-                Event::ThinkingDelta(t) => emit(tx, AgentEvent::ThinkingDelta(t)),
+                Event::ThinkingDelta(_) => emit(tx, AgentEvent::Thinking),
+                Event::ReasoningSummaryDelta(t) => emit(tx, AgentEvent::ReasoningSummaryDelta(t)),
                 Event::ThinkingBlock(b) => out.blocks.push(Block::Thinking(b)),
                 Event::ToolCallStart { id, name } => {
                     emit(

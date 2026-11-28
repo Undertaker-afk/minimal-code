@@ -30,6 +30,7 @@
 8. [The edit engine — Rust architecture](#8-the-edit-engine--rust-architecture)
 9. [The agent around the tools](#9-the-agent-around-the-tools)
 10. [Provider layer: caching, streaming, transport](#10-provider-layer-caching-streaming-transport)
+    - [Thinking and reasoning display](#107-thinking-and-reasoning-display)
 11. [Context management over long sessions](#11-context-management-over-long-sessions)
 12. [GPUI application design](#12-gpui-application-design)
 13. [Evaluation, benchmarks, token ledger](#13-evaluation-benchmarks-token-ledger)
@@ -44,6 +45,7 @@
     - [Subagent subsystem](#213-subagents)
     - [Subagent workflow acceptance tests](#2135-workflow-acceptance-tests)
 22. [Integration surfaces](#22-integration-surfaces)
+    - [Headless CLI crate and live testing](#223-headless-cli)
 23. [Storage and footprint](#23-storage-and-footprint)
 24. [Appendices](#24-appendices)
 
@@ -1488,6 +1490,36 @@ and replayed unchanged.
 
 ---
 
+### 10.7 Thinking and reasoning display
+
+Track three distinct types of data. Provider adapters classify them before events reach the UI.
+
+| Data | Handling |
+|---|---|
+| Reasoning activity | Emit a phase change when the provider explicitly signals reasoning. While awaiting the first event, show `Waiting for model`. Show `Thinking` with elapsed time once reasoning is signalled. Clear it when the response or tool activity begins, or when the attempt ends. |
+| User-visible summary | Stream only content the provider explicitly exposes as a reasoning summary. Keep it separate from answer text and tool output. Allow users to expand it during or after a turn. |
+| Private reasoning and replay data | Keep raw reasoning, signatures, encrypted payloads and other opaque blocks on the provider replay path. Keep them out of renderer events, JSONL exports, debug logs, clipboard actions and child reports. |
+
+- Normalize public events as `reasoning.started`, `reasoning.summary.delta` and `reasoning.finished` with turn,
+  attempt and block identifiers. Detect missing or terminated blocks on disconnect, retry or cancellation. Never
+  infer thinking from silence or synthesize a summary from private fields. Compatible endpoints may send fields
+  such as `reasoning_content`. Treat them as private unless the adapter has an explicit summary contract.
+- Keep replay blocks in their original order and replay only as required by the originating provider and model.
+  Store them in provider-scoped session state if durable resume requires them. Keep UI visibility settings separate
+  from the replay decision. Follow §11 for compaction and resume.
+- **GPUI and Ratatui:** show one compact activity row for the active turn. If a summary is available, offer a
+  collapsed `Reasoning summary` section. Expansion preserves the user's scroll position. Show child reasoning
+  status in its own task view, with optional summaries there. Keep parent chat focused on child outcomes.
+- **Line-oriented CLI and JSONL:** write optional phase notifications to stderr. Keep answer text on stdout.
+  JSONL can stream public phase events and opt-in summary deltas on stdout. Coalesce short deltas to limit redraws
+  and event traffic. Carry no private reasoning in the public event schema.
+- Show model-specific reasoning effort options only when supported. Apply effort changes on the next request.
+  Display provider-reported reasoning tokens when available and leave the value unavailable otherwise. If reasoning
+  tokens are already included in output, display them as a breakdown and charge them only once.
+- Test with scripted streams that provide status only, public summaries, opaque-only replay, interleaved tool calls,
+  cancellation and retry. Assert that private block contents never appear in client events or exports, and verify
+  that provider round trips preserve required replay blocks exactly.
+
 ## 11. Context management over long sessions
 
 > Round 2 update: cache-aware observation masking and model-callable `checkpoint`/`rewind` are in §21.4; project and
@@ -1601,6 +1633,14 @@ real result replaces the preview.
   its anchors valid where possible.
 
 ### 12.7 Headless first
+
+The GPUI composer offers a keyboard-accessible palette when a prompt starts with `/` and a workspace file picker
+when the user types `@`. Filter commands by name and description. Filter files by workspace-relative path and
+show the parent directory for duplicate filenames. Arrow keys select, Enter or Tab inserts, and Escape dismisses
+without submitting the prompt. Slash commands execute locally. File selections reference validated workspace paths
+and can be removed from the draft. Let the agent use the normal read tool for file contents and version tags.
+Reuse the terminal command metadata and workspace path policy. Report unsupported attachments and invalid mentions
+in the composer before submission. Test keyboard and mouse selection, paths with spaces, and workspace boundaries.
 
 `mc-agent` + `mc-llm` + tools run without GPUI (`mc` CLI) for: the benchmark harness, CI regression gates,
 reproducing bugs from recorded sessions (JSONL replay), and scripting.
@@ -2275,9 +2315,18 @@ cached docs (`llms.txt`).
 
 ### 21.1 Modes
 
-Plan mode is a value of the approval axis (§19.1): write tools are **denied at execution time** — their definitions stay
-in the request, so the cached prefix is untouched. The plan lands in `kb://session/plan.md` (or the repo's `PLAN.md`
-when asked); leaving plan mode is an approval in the UI. ACP's `session/set_mode` maps onto these modes directly.
+Expose two workflow modes initially. Enforce them in the shared tool dispatcher so CLI, TUI, GPUI, ACP and
+subagents use the same rules. Keep tool definitions stable across mode changes to preserve the cached prefix.
+
+| Mode | Behavior |
+|---|---|
+| **Plan** | Read and search the workspace, ask questions and draft the proposed changes and verification steps. Deny workspace edits, shell execution and write-capable delegation at dispatch. Store the draft in `kb://session/plan.md`. The user can explicitly export it to a repository file. |
+| **Build** | Carry out the task or accepted plan using read, search, edit, write and approved commands. Existing filesystem policy, command approvals and sandbox checks still apply (§19). |
+
+Switch modes only on an explicit user action. Apply the switch at the next safe turn boundary, preserving history and
+the draft plan. A request from the model to switch to Build is shown for user approval. Read-only children inherit the
+parent's restrictions, and a child cannot gain capabilities by switching modes. ACP's `session/set_mode` maps to the
+same host transition.
 
 ### 21.2 `ask` and `plan` (core tools)
 
@@ -2297,6 +2346,21 @@ The description says: never ask what the code can answer.
 and it maps to ACP plan updates. A full-list rewrite (TodoWrite style) resends every item on every update; the delta form
 costs ≈ 8 tokens per update. It is **disabled for models that track work without it** — Claude Code already turns its
 todo tools off for newer models.
+
+#### 21.2.1 Session task list
+
+Provide a persistent checklist for the current session, visible in the CLI, TUI and GPUI. Give each item a stable ID,
+title, status (`pending`, `in_progress`, `done`, `blocked`), and optional evidence or blocker. Items can reference a
+subagent task ID. The list tracks steps the user can inspect and edit. The supervisor retains ownership of execution
+state, Git operations and approvals.
+
+Use incremental add, update and reorder operations with a list revision to reject stale updates from another client.
+Journal changes and emit compact events so reconnecting clients can restore the list. Keep the full list available
+on demand and send the model only the requested items or changed rows. Plans can draft checklist items in Plan mode.
+Mark a step done when its result is verified. A failed child leaves its item open with the reason.
+
+Add a `/tasks` view in interactive mode and include task-list updates in JSONL. Test status transitions, stale
+revisions, restart recovery, and linking a completed child without automatically approving Git integration.
 
 ### 21.3 Subagents
 
@@ -2355,6 +2419,39 @@ todo tools off for newer models.
 5. Journal Git operations so recovery can identify the outcome by inspecting refs and worktrees. Refuse cleanup of
    active leases, unresolved integration worktrees and worktrees with uncommitted changes. Remove clean worktrees
    when requested or after retention expires. Preserve unintegrated branches until explicit disposal.
+
+**Implementation sequence.** Start with a repository-scoped Git service and fixture repositories. Parse
+`git worktree list --porcelain -z`, resolve local refs to commit IDs, and identify linked checkouts by their
+canonical Git common directory. Use argument arrays for Git calls. Journal a unique operation ID and the intended
+branch, path and base before allocating a worktree. On restart, reconcile the actual branch and worktree against the
+recorded intent. Surface mismatches for inspection.
+
+- Persist task, attempt, request ID, lease, Git operation, approval and event records. Reserve the request ID and
+  budget in one transaction before allocating a branch. Persist each state change with its event in the same
+  transaction. Reuse `Agent::run`, `Agent::resume` and `AgentHandle` for execution and controls. Attribute usage to
+  the attempt and release unused reservations once on terminal transition.
+- Use `gix` for inspection and the trusted host Git service for mutations. Sanitize ambient Git configuration,
+  disable interactive prompts, and use a host-owned hook policy. Account for other executable Git configuration
+  such as filters when checking out or staging repository content. Validate staged paths against workspace policy.
+  Reserve task refs with a create-only ref transaction and refuse an occupied worktree path.
+- Give each worker its own `WorkspaceFs`, `Store`, and build target directory. A brokered compiler cache can be
+  shared when policy permits. The existing `RunApproval` allowlist and process-tree controls do not isolate the
+  shell from the parent checkout or Git common directory. Child shell access requires the sandbox in §21.3.3.
+
+Next add review candidates. Pin the target and ordered source commits, prepare the candidate in a separate
+worktree, and show the resulting diff and checks before approval. Bind approval to the candidate SHA as well as its
+inputs. Journal promotion intent before modifying the target. On restart, compare the target with both the expected
+old tip and the approved candidate. If the target points elsewhere, stop and require a new review. For checked-out
+targets, also verify index and working-tree state before reporting successful recovery.
+
+Test with real local repositories and injected interruption points before and after worktree creation and ref
+promotion. Include two concurrent promotions from the same target SHA, a target checked out in a sibling worktree,
+staged and untracked changes, a conflict after one successful cherry-pick, and worktree paths containing spaces.
+Verify the losing operation preserves its candidate and the parent checkout stays intact.
+Also verify duplicate launches reserve one branch and budget, source or target movement invalidates approval,
+and recovery after a successful ref update completes the journal without applying commits again. Verify an explicit
+checkpoint passes only selected unpublished changes to the child and that stale child excerpts do not update the
+parent's seen set.
 
 #### 21.3.3 Sandbox and approvals
 
@@ -2511,12 +2608,58 @@ scales with diff size; a lower effort level reports fewer, higher-confidence fin
 - When the client offers `fs/*` and `terminal/*`, use them — editors can then serve unsaved buffers.
 - Why: free distribution into editors people already use. Later, the GPUI app can host other ACP agents as a client.
 
-### 22.3 Headless
+### 22.3 Headless CLI
 
-`mc -p "<task>" [--json] [--max-usd 2] [--bare]`. `--bare` skips discovery (instruction files, skills, MCP) for fast CI
-start-up. JSONL events: `thread.started`, `turn.started`, `item.*`,
-`turn.completed {usage: {input, cached, output, reasoning, usd}}`. Exit codes: 0 done, 1 error, 2 budget exhausted, 3
-needs approval. The same events drive the benchmark harness (§13) and session replay.
+**Crate boundary.** `crates/mc-cli` builds the `mc` binary. It handles arguments, provider configuration,
+terminal and JSONL input/output, and tool registration. The agent loop, tool behavior, permissions, task supervisor
+and persistence belong in core crates. CLI and GPUI consume the same core APIs and events. Building and testing
+`mc-cli` requires no GPUI dependencies. Keep the terminal interface line-oriented so the CLI can ship and iterate
+while the GPUI app is developed independently.
+
+#### 22.3.1 Live testing today
+
+Run from the repository root in PowerShell. The checked-in model configuration selects the tnt-flo backend.
+The CLI reads endpoint and credentials from `MC_BASE_URL` and `MC_API_KEY` or the tnt-flo options in the local
+OpenCode configuration. Keep credentials out of command arguments, repository config, event logs and transcripts.
+
+```powershell
+cargo run -q -p mc-cli -- --model mimo-2.6-flash -p "Read README.md and summarize the project in three bullets. Do not edit files."
+cargo run -q -p mc-cli -- --model mimo-2.6-flash --json --allow-run "cargo test -p mc-tools" -p "Run cargo test -p mc-tools and summarize the result."
+```
+
+The first command exercises model selection, provider streaming and file reads. The second exposes tool events and
+exercises the explicit shell allowlist. Use a disposable Git worktree for edit and recovery tests. Keep a short set of
+repeatable prompts covering reads, edits, command output and errors so changes to tools or providers can be checked
+from a fresh build. Record the build revision, model, outcome and token usage with each run.
+
+#### 22.3.2 Interactive mode and session continuity
+
+- Add an explicit interactive mode alongside `-p`. Accept one prompt at a time and retain messages, tool history
+  and workspace version state across turns. Stream replies and show a compact tool status, changed paths and usage
+  where available. Support multiline input, EOF to exit and Ctrl+C to cancel the active turn and its foreground work.
+- Add session IDs and explicit resume after the in-memory loop works. The journal stores events and provenance.
+  Resume validates the workspace identity and rechecks file state before reusing edit anchors. Display the build
+  revision and session ID so the tester can rebuild, restart and see which version they are using.
+- Start with a small terminal command set for help, exit, cancellation and session status. When §21.3 lands, expose
+  task status, follow-up, review and integration through the shared supervisor. Apply the same approval and sandbox
+  policy in all clients. In automation, a missing approval yields a structured event and exits with a distinct status.
+
+#### 22.3.3 Automation contract and release gates
+
+- Add `--mode plan|build` for one-shot runs and a visible mode indicator and switch in the interactive CLI and TUI.
+  Keep Build as the default for existing `-p` callers. In a Plan run, an attempted edit or shell call returns a
+  structured denial. Test that the same prompt can draft a change in Plan and apply it after the user switches to Build,
+  with shell approval still required.
+
+- Preserve `mc -p "<task>" [--json] [--max-usd 2] [--bare]`. In JSONL mode, stdout contains only events and
+  stderr carries human diagnostics. Version the event stream before publishing it as a stable interface. Include
+  thread, turn and tool call IDs as applicable. Publish start, streaming, tool, usage and terminal events in order.
+  Keep exit codes 0 for success, 1 for error, 2 for budget exhaustion and reserve 3 for pending approval.
+- Test the built binary with a scripted provider, including a multi-turn exchange that depends on an earlier tool
+  result, malformed config, EOF, cancellation and JSONL parsing. Keep live tests opt-in with a user-selected
+  provider and bounded usage. Use the same events for the benchmark harness (§13) and session replay.
+- Deliver in order: one-shot live workflow, interactive loop, persisted sessions, then task controls. Verify each
+  slice with `cargo test -p mc-cli` and a live smoke test when credentials and budget are available.
 
 ---
 
