@@ -226,6 +226,12 @@ impl Session {
         self.park(job_id, clamp_wait(wait), WaitMode::Yield)
     }
 
+    /// Wait for more output from a job without writing to its stdin.
+    pub fn wait(&self, job_id: JobId, wait: Option<Duration>) -> Result<Outcome, Error> {
+        self.reap_except(job_id);
+        self.park(job_id, clamp_wait(wait), WaitMode::Yield)
+    }
+
     /// Ctrl-C the job, then kill the process tree if it is still alive.
     pub fn kill(&self, job_id: JobId) -> Result<Outcome, Error> {
         self.send(job_id, Msg::Kill)?;

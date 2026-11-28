@@ -4355,10 +4355,14 @@ dependencies = [
 name = "mc-tools"
 version = "0.0.1"
 dependencies = [
+ "async-trait",
  "ignore",
+ "mc-agent",
  "mc-core",
+ "mc-exec",
  "mc-fs",
  "mc-search",
+ "mc-shape",
  "mc-store",
  "mc-syntax",
  "mc-text",

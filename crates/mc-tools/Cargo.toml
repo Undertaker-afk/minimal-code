@@ -9,12 +9,16 @@ repository.workspace = true
 [dependencies]
 ignore = "0.4.35"
 mc-core = { path = "../mc-core" }
+mc-agent = { path = "../mc-agent" }
+mc-exec = { path = "../mc-exec" }
 mc-fs = { path = "../mc-fs" }
+mc-shape = { path = "../mc-shape" }
 mc-search = { path = "../mc-search" }
 mc-store = { path = "../mc-store" }
 mc-syntax = { path = "../mc-syntax" }
 mc-text = { path = "../mc-text" }
 serde_json = "1.0.145"
+async-trait = "0.1.89"
 
 [dev-dependencies]
 tempfile = "3.27.0"

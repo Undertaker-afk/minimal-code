@@ -9,6 +9,7 @@ mod messages;
 mod outline_syntax;
 mod read;
 mod resolve;
+mod run;
 mod search;
 mod selector;
 mod write;
@@ -20,6 +21,7 @@ use mc_text::Eol;
 
 pub use outline_syntax::SyntaxOutline;
 pub use read::read;
+pub use run::{RunApproval, RunTool};
 pub use search::search;
 pub use write::write;
 
