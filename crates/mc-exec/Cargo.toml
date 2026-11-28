@@ -7,6 +7,26 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+base64 = "=0.22.1"
+portable-pty = "=0.9.0"
+regex = "=1.13.2"
+
+# Unix process groups. Windows tree kill is win32job with KILL_ON_JOB_CLOSE:
+# process-wrap's std JobObject terminates the job on kill but does not set that
+# flag (only its Tokio KillOnDrop wrapper does).
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
+process-wrap = { version = "=10.0.2", default-features = false, features = ["std", "process-group"] }
+
+[target.'cfg(windows)'.dependencies]
+win32job = "=2.1.0"
+windows = { version = "=0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
 
 [lints]
 workspace = true
