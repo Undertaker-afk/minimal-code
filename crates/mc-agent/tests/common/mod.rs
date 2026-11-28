@@ -138,18 +138,19 @@ pub async fn run(agent: &mut Agent, input: &str) -> (RunSummary, Vec<AgentEvent>
 
 /// Text of every tool-result block in the `n`-th (0-based) message of a request, in order.
 pub fn result_texts(messages: &[Message], n: usize) -> Vec<String> {
-    let Message::User { content } = &messages[n] else {
-        panic!("message {n} is not a user message: {:?}", messages[n]);
-    };
-    content
-        .iter()
-        .filter_map(|b| match b {
-            ContentBlock::Opaque(o) if o.value["type"] == "tool_result" => {
-                Some(o.value["content"].as_str().unwrap().to_owned())
-            }
-            _ => None,
-        })
-        .collect()
+    match &messages[n] {
+        Message::ToolResults { results, .. } => results.iter().map(|r| r.content.clone()).collect(),
+        Message::User { content } => content
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Opaque(o) if o.value["type"] == "tool_result" => {
+                    Some(o.value["content"].as_str().unwrap().to_owned())
+                }
+                _ => None,
+            })
+            .collect(),
+        other => panic!("message {n} is not a tool-result message: {other:?}"),
+    }
 }
 
 pub fn texts(events: &[AgentEvent], id: &str) -> Vec<String> {

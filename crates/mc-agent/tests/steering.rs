@@ -218,9 +218,11 @@ async fn steer_is_delivered_with_the_current_tool_results() {
         AgentEvent::UserMessage { text, kind: InjectKind::Steer } if text == "use foo instead"
     )));
     let msgs = &r.provider.requests()[1].messages;
-    let Message::User { content } = &msgs[2] else { panic!() };
-    assert_eq!(content.len(), 2, "tool result + steer note in ONE message");
-    assert_eq!(content[1], ContentBlock::Text("use foo instead".into()));
+    let Message::ToolResults { results, content } = &msgs[2] else {
+        panic!()
+    };
+    assert_eq!(results.len(), 1);
+    assert_eq!(content, &[ContentBlock::Text("use foo instead".into())]);
 }
 
 #[tokio::test]
@@ -307,7 +309,7 @@ async fn queued_messages_wait_while_tools_keep_the_task_going() {
     // The queued text did not ride along with the tool results.
     let msgs = &r.provider.requests()[1].messages;
     assert_eq!(result_texts(msgs, 2).len(), 1);
-    assert!(matches!(&msgs[2], Message::User { content } if content.len() == 1));
+    assert!(matches!(&msgs[2], Message::ToolResults { results, content } if results.len() == 1 && content.is_empty()));
 }
 
 #[tokio::test]

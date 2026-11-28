@@ -23,8 +23,25 @@ pub struct Caps {
 #[serde(tag = "type", content = "content", rename_all = "snake_case")]
 pub enum ContentBlock {
     Text(String),
-    Image { media_type: String, data: String },
+    Image {
+        media_type: String,
+        data: String,
+    },
+    /// A first-class assistant tool call. Its position in `content` is preserved on every backend.
+    ToolUse {
+        id: String,
+        name: String,
+        input: Value,
+    },
     Opaque(OpaqueBlock),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolResultBlock {
+    pub tool_call_id: String,
+    pub content: String,
+    #[serde(default)]
+    pub is_error: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -61,6 +78,12 @@ pub enum Message {
         content: String,
         #[serde(default)]
         is_error: bool,
+    },
+    /// Several tool results from one assistant turn, kept together in transcript order.
+    ToolResults {
+        results: Vec<ToolResultBlock>,
+        #[serde(default)]
+        content: Vec<ContentBlock>,
     },
     /// Provider-specific operator note. It remains in append-only history.
     System {
@@ -464,6 +487,7 @@ fn block_text(block: &ContentBlock) -> Value {
         ContentBlock::Image { media_type, data } => {
             json!({"type":"image","source":{"type":"base64","media_type":media_type,"data":data}})
         }
+        ContentBlock::ToolUse { id, name, input } => json!({"type":"tool_use","id":id,"name":name,"input":input}),
         ContentBlock::Opaque(o) => o.value.clone(),
     }
 }
@@ -494,6 +518,11 @@ fn anthropic_request(req: &Request) -> Value {
         Message::User{content} => { let mut blocks = content.iter().map(block_text).collect::<Vec<_>>(); if let Some(last) = blocks.last_mut() && cache_control(req, CacheScope::Message, Some(i)) { last["cache_control"] = json!({"type":"ephemeral"}); } json!({"role":"user","content":blocks}) },
         Message::Assistant{content} => { let mut blocks = content.iter().map(block_text).collect::<Vec<_>>(); if let Some(last) = blocks.last_mut() && cache_control(req, CacheScope::Message, Some(i)) { last["cache_control"] = json!({"type":"ephemeral"}); } json!({"role":"assistant","content":blocks}) },
         Message::ToolResult{tool_call_id,content,is_error} => json!({"role":"user","content":[{"type":"tool_result","tool_use_id":tool_call_id,"content":content,"is_error":is_error}]}),
+        Message::ToolResults{results,content} => {
+            let mut blocks = results.iter().map(|r| json!({"type":"tool_result","tool_use_id":r.tool_call_id,"content":r.content,"is_error":r.is_error})).collect::<Vec<_>>();
+            blocks.extend(content.iter().map(block_text));
+            json!({"role":"user","content":blocks})
+        },
         Message::System{content} => json!({"role":"system","content":content}),
     }).collect::<Vec<_>>();
     let out = json!({"model":req.model,"max_tokens":req.max_tokens,"stream":true,"messages":messages,"tools":tools,"tool_choice":{"type":"auto"},"thinking":{"type":"adaptive"},"output_config":{"effort":req.effort.as_deref().unwrap_or("medium")},"system":system});
@@ -560,6 +589,27 @@ fn parse_tool_arguments(raw: &str) -> Result<(Value, bool), LlmError> {
 
 fn responses_request(req: &Request) -> Value {
     let mut input = Vec::new();
+    let custom_calls = req
+        .messages
+        .iter()
+        .flat_map(|message| match message {
+            Message::Assistant { content } => content
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::ToolUse { id, name, .. }
+                        if req
+                            .tools
+                            .iter()
+                            .any(|tool| tool.name == *name && tool.grammar.is_some()) =>
+                    {
+                        Some(id.as_str())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .collect::<std::collections::BTreeSet<_>>();
     for m in &req.messages {
         match m {
             Message::User { content } => {
@@ -568,10 +618,20 @@ fn responses_request(req: &Request) -> Value {
             Message::Assistant { content } => {
                 let mut standard = Vec::new();
                 for block in content {
-                    if let ContentBlock::Opaque(opaque) = block {
-                        input.push(opaque.value.clone());
-                    } else {
-                        standard.push(block_text(block));
+                    match block {
+                        ContentBlock::Opaque(opaque) => input.push(opaque.value.clone()),
+                        ContentBlock::ToolUse { id, name, input: args } => {
+                            let custom = req
+                                .tools
+                                .iter()
+                                .any(|tool| tool.name == *name && tool.grammar.is_some());
+                            if custom {
+                                input.push(json!({"type":"custom_tool_call","call_id":id,"name":name,"input":args.to_string()}));
+                            } else {
+                                input.push(json!({"type":"function_call","call_id":id,"name":name,"arguments":args.to_string()}));
+                            }
+                        }
+                        _ => standard.push(block_text(block)),
                     }
                 }
                 if !standard.is_empty() {
@@ -581,7 +641,27 @@ fn responses_request(req: &Request) -> Value {
             Message::System { content } => input.push(json!({"role":"system","content":content})),
             Message::ToolResult {
                 tool_call_id, content, ..
-            } => input.push(json!({"type":"function_call_output","call_id":tool_call_id,"output":content})),
+            } => {
+                let typ = if custom_calls.contains(tool_call_id.as_str()) {
+                    "custom_tool_call_output"
+                } else {
+                    "function_call_output"
+                };
+                input.push(json!({"type":typ,"call_id":tool_call_id,"output":content}));
+            }
+            Message::ToolResults { results, content } => {
+                for result in results {
+                    let typ = if custom_calls.contains(result.tool_call_id.as_str()) {
+                        "custom_tool_call_output"
+                    } else {
+                        "function_call_output"
+                    };
+                    input.push(json!({"type":typ,"call_id":result.tool_call_id,"output":result.content}));
+                }
+                if !content.is_empty() {
+                    input.push(json!({"role":"user","content":content.iter().map(block_text).collect::<Vec<_>>()}));
+                }
+            }
         }
     }
     let tools=sorted_tools(req).into_iter().map(|t| if let Some(grammar)=&t.grammar { json!({"type":"custom","name":t.name,"description":t.description,"format":{"type":"grammar","syntax":"lark","definition":grammar}}) } else { json!({"type":"function","name":t.name,"description":t.description,"parameters":t.schema,"strict":t.strict}) }).collect::<Vec<_>>();
@@ -621,9 +701,34 @@ fn compatible_request(req: &Request) -> Value {
     for m in &req.messages {
         match m {
         Message::User{content} => messages.push(json!({"role":"user","content":content.iter().filter_map(|b| if let ContentBlock::Text(t)=b {Some(t.as_str())} else {None}).collect::<Vec<_>>().join("\n")})),
-        Message::Assistant{content} => messages.push(json!({"role":"assistant","content":content.iter().filter_map(|b| if let ContentBlock::Text(t)=b {Some(t.as_str())} else {None}).collect::<Vec<_>>().join("\n")})),
+        Message::Assistant{content} => {
+            let text = content.iter().filter_map(|b| if let ContentBlock::Text(t)=b {Some(t.as_str())} else {None}).collect::<Vec<_>>().join("\n");
+            let calls = content.iter().filter_map(|b| match b {
+                ContentBlock::ToolUse { id, name, input } => Some(json!({"id":id,"type":"function","function":{"name":name,"arguments":input.to_string()}})),
+                _ => None,
+            }).collect::<Vec<_>>();
+            let mut message = json!({"role":"assistant","content":if text.is_empty() { Value::Null } else { Value::String(text) }});
+            if !calls.is_empty() { message["tool_calls"] = json!(calls); }
+            for opaque in content.iter().filter_map(|block| match block {
+                ContentBlock::Opaque(opaque) => opaque.value.as_object(),
+                _ => None,
+            }) {
+                if let Some(fields) = message.as_object_mut() {
+                    for (key, value) in opaque {
+                        if !matches!(key.as_str(), "role" | "content" | "tool_calls") {
+                            fields.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
+            }
+            messages.push(message);
+        },
         Message::System{content} => messages.push(json!({"role":"system","content":content})),
         Message::ToolResult{tool_call_id,content,..} => messages.push(json!({"role":"tool","tool_call_id":tool_call_id,"content":content})),
+        Message::ToolResults{results,content} => {
+            for result in results { messages.push(json!({"role":"tool","tool_call_id":result.tool_call_id,"content":result.content})); }
+            if !content.is_empty() { messages.push(json!({"role":"user","content":content.iter().filter_map(|b| if let ContentBlock::Text(t)=b {Some(t.as_str())} else {None}).collect::<Vec<_>>().join("\n")})); }
+        },
     }
     }
     let tools=sorted_tools(req).into_iter().map(|t| json!({"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.schema,"strict":t.strict}})).collect::<Vec<_>>();
@@ -934,6 +1039,73 @@ mod tests {
             previous_response_id: None,
         }
     }
+    fn two_turn_tool_req() -> Request {
+        Request {
+            model: "m".into(),
+            system: vec![],
+            tools: vec![
+                Tool {
+                    name: "ping".into(),
+                    description: "Ping".into(),
+                    schema: json!({"type":"object","properties":{"message":{"type":"string"}}}),
+                    strict: false,
+                    eager_input_streaming: false,
+                    grammar: None,
+                },
+                Tool {
+                    name: "edit".into(),
+                    description: "Edit".into(),
+                    schema: json!({"type":"object","properties":{"input":{"type":"string"}}}),
+                    strict: false,
+                    eager_input_streaming: false,
+                    grammar: Some("start: \"x\"".into()),
+                },
+            ],
+            messages: vec![
+                Message::User {
+                    content: vec![ContentBlock::Text("call ping".into())],
+                },
+                Message::Assistant {
+                    content: vec![ContentBlock::ToolUse {
+                        id: "call-1".into(),
+                        name: "ping".into(),
+                        input: json!({"message":"hi"}),
+                    }],
+                },
+                Message::ToolResults {
+                    results: vec![ToolResultBlock {
+                        tool_call_id: "call-1".into(),
+                        content: "pong".into(),
+                        is_error: false,
+                    }],
+                    content: vec![],
+                },
+                Message::User {
+                    content: vec![ContentBlock::Text("now edit".into())],
+                },
+                Message::Assistant {
+                    content: vec![ContentBlock::ToolUse {
+                        id: "call-2".into(),
+                        name: "edit".into(),
+                        input: json!({"input":"x"}),
+                    }],
+                },
+                Message::ToolResults {
+                    results: vec![ToolResultBlock {
+                        tool_call_id: "call-2".into(),
+                        content: "edited".into(),
+                        is_error: false,
+                    }],
+                    content: vec![],
+                },
+            ],
+            cache_breakpoints: vec![],
+            effort: None,
+            max_tokens: 64,
+            prompt_cache_key: None,
+            previous_response_id: None,
+        }
+    }
     #[test]
     fn sse_handles_split_utf8_crlf_and_multiline() {
         let mut p = SseParser::default();
@@ -967,6 +1139,72 @@ mod tests {
             OpenAiCompatibleProvider::request_json(&req()),
             json!({"model":"m","messages":[{"role":"system","content":"sys"},{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true},"tools":[{"type":"function","function":{"name":"z_tool","description":"desc","parameters":{"type":"object","properties":{}},"strict":true}}],"max_tokens":123,"reasoning_effort":"low"})
         );
+    }
+    #[test]
+    fn two_turn_tool_conversation_request_json_golden_per_backend() {
+        let req = two_turn_tool_req();
+        assert_eq!(
+            AnthropicProvider::request_json(&req),
+            json!({
+                "model":"m","max_tokens":64,"stream":true,"system":[],"tool_choice":{"type":"auto"},"thinking":{"type":"adaptive"},"output_config":{"effort":"medium"},
+                "tools":[
+                    {"name":"edit","description":"Edit","input_schema":{"type":"object","properties":{"input":{"type":"string"}},"additionalProperties":false},"strict":false,"eager_input_streaming":false},
+                    {"name":"ping","description":"Ping","input_schema":{"type":"object","properties":{"message":{"type":"string"}},"additionalProperties":false},"strict":false,"eager_input_streaming":false}
+                ],
+                "messages":[
+                    {"role":"user","content":[{"type":"text","text":"call ping"}]},
+                    {"role":"assistant","content":[{"type":"tool_use","id":"call-1","name":"ping","input":{"message":"hi"}}]},
+                    {"role":"user","content":[{"type":"tool_result","tool_use_id":"call-1","content":"pong","is_error":false}]},
+                    {"role":"user","content":[{"type":"text","text":"now edit"}]},
+                    {"role":"assistant","content":[{"type":"tool_use","id":"call-2","name":"edit","input":{"input":"x"}}]},
+                    {"role":"user","content":[{"type":"tool_result","tool_use_id":"call-2","content":"edited","is_error":false}]}
+                ]
+            })
+        );
+        assert_eq!(
+            OpenAiResponsesProvider::request_json(&req),
+            json!({
+                "model":"m","input":[
+                    {"role":"user","content":[{"type":"text","text":"call ping"}]},
+                    {"type":"function_call","call_id":"call-1","name":"ping","arguments":"{\"message\":\"hi\"}"},
+                    {"type":"function_call_output","call_id":"call-1","output":"pong"},
+                    {"role":"user","content":[{"type":"text","text":"now edit"}]},
+                    {"type":"custom_tool_call","call_id":"call-2","name":"edit","input":"{\"input\":\"x\"}"},
+                    {"type":"custom_tool_call_output","call_id":"call-2","output":"edited"}
+                ],"tools":[
+                {"type":"custom","name":"edit","description":"Edit","format":{"type":"grammar","syntax":"lark","definition":"start: \"x\""}},
+                {"type":"function","name":"ping","description":"Ping","parameters":{"type":"object","properties":{"message":{"type":"string"}}},"strict":false}
+                ],"stream":true,"store":false,"max_output_tokens":64,"parallel_tool_calls":true,"include":["reasoning.encrypted_content"]
+            })
+        );
+        assert_eq!(
+            OpenAiCompatibleProvider::request_json(&req),
+            json!({
+                "model":"m","messages":[
+                    {"role":"user","content":"call ping"},
+                    {"role":"assistant","content":null,"tool_calls":[{"id":"call-1","type":"function","function":{"name":"ping","arguments":"{\"message\":\"hi\"}"}}]},
+                    {"role":"tool","tool_call_id":"call-1","content":"pong"},
+                    {"role":"user","content":"now edit"},
+                    {"role":"assistant","content":null,"tool_calls":[{"id":"call-2","type":"function","function":{"name":"edit","arguments":"{\"input\":\"x\"}"}}]},
+                    {"role":"tool","tool_call_id":"call-2","content":"edited"}
+                ],"stream":true,"stream_options":{"include_usage":true},"tools":[
+                    {"type":"function","function":{"name":"edit","description":"Edit","parameters":{"type":"object","properties":{"input":{"type":"string"}}},"strict":false}},
+                    {"type":"function","function":{"name":"ping","description":"Ping","parameters":{"type":"object","properties":{"message":{"type":"string"}}},"strict":false}}
+                ],"max_tokens":64
+            })
+        );
+    }
+    #[test]
+    fn compatible_request_replays_opaque_assistant_fields_verbatim() {
+        let mut request = two_turn_tool_req();
+        if let Message::Assistant { content } = &mut request.messages[1] {
+            content.push(ContentBlock::Opaque(OpaqueBlock {
+                value: json!({"reasoning_content":"provider reasoning","encrypted_reasoning":"ciphertext"}),
+            }));
+        }
+        let encoded = OpenAiCompatibleProvider::request_json(&request);
+        assert_eq!(encoded["messages"][1]["reasoning_content"], "provider reasoning");
+        assert_eq!(encoded["messages"][1]["encrypted_reasoning"], "ciphertext");
     }
     #[test]
     fn anthropic_fixture_decodes_text_tool_usage_stop() {
