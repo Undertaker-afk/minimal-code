@@ -19,7 +19,7 @@ use std::{
     collections::HashMap,
     fmt,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use async_trait::async_trait;
@@ -27,7 +27,7 @@ use mc_agent::ToolCtx;
 use mc_tools::RunApproval;
 use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
-use crate::session::{RunId, SessionEvent};
+use crate::session::{RunId, RunTracker, SessionEvent};
 
 /// Identifies one approval request; unique within a session, starting at 1.
 pub type ApprovalId = u64;
@@ -112,16 +112,25 @@ struct Inner {
 pub(crate) struct Approvals {
     events: UnboundedSender<SessionEvent>,
     allowed: Vec<String>,
+    /// Told how many requests of a run are pending, so the run shows as awaiting approval.
+    tracker: Arc<RunTracker>,
     inner: Mutex<Inner>,
 }
 
 impl Approvals {
-    pub(crate) fn new(events: UnboundedSender<SessionEvent>, allowed: Vec<String>) -> Self {
+    pub(crate) fn new(events: UnboundedSender<SessionEvent>, allowed: Vec<String>, tracker: Arc<RunTracker>) -> Self {
         Self {
             events,
             allowed,
+            tracker,
             inner: Mutex::new(Inner::default()),
         }
+    }
+
+    /// Reports `run`'s pending count to the run tracker (under the registry lock, so states follow the requests).
+    fn pending_changed(&self, inner: &Inner, run: RunId) {
+        let pending = inner.pending.values().filter(|p| p.run == run).count();
+        self.tracker.approvals_pending(run, pending);
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -133,8 +142,9 @@ impl Approvals {
         let _ = self.events.send(event);
     }
 
-    fn resolve(&self, id: ApprovalId, run: RunId, outcome: ApprovalOutcome) {
+    fn resolve(&self, inner: &Inner, id: ApprovalId, run: RunId, outcome: ApprovalOutcome) {
         self.emit(SessionEvent::ApprovalResolved { run, id, outcome });
+        self.pending_changed(inner, run);
     }
 
     /// Tools of `run` may now ask.
@@ -177,7 +187,7 @@ impl Approvals {
             if let Some(pending) = inner.pending.remove(&id) {
                 // Dropping the sender wakes the waiting tool with a denial.
                 inner.settled.insert(id, Settled::Cancelled);
-                self.resolve(id, pending.run, ApprovalOutcome::Cancelled);
+                self.resolve(inner, id, pending.run, ApprovalOutcome::Cancelled);
             }
         }
     }
@@ -205,7 +215,7 @@ impl Approvals {
         if pending.reply.send(allow).is_err() {
             // The tool future is already gone (cancelled); nobody will act on the answer.
             inner.settled.insert(id, Settled::Cancelled);
-            self.resolve(id, pending.run, ApprovalOutcome::Cancelled);
+            self.resolve(&inner, id, pending.run, ApprovalOutcome::Cancelled);
             return Err(ApprovalError::Stale);
         }
         inner.settled.insert(id, Settled::Answered);
@@ -214,7 +224,7 @@ impl Approvals {
         } else {
             ApprovalOutcome::Denied
         };
-        self.resolve(id, pending.run, outcome);
+        self.resolve(&inner, id, pending.run, outcome);
         Ok(())
     }
 
@@ -223,7 +233,7 @@ impl Approvals {
         let mut inner = self.lock();
         if let Some(pending) = inner.pending.remove(&id) {
             inner.settled.insert(id, Settled::Cancelled);
-            self.resolve(id, pending.run, ApprovalOutcome::Cancelled);
+            self.resolve(&inner, id, pending.run, ApprovalOutcome::Cancelled);
         }
     }
 
@@ -248,6 +258,7 @@ impl Approvals {
         // Nobody can answer if the event stream is gone; deny instead of waiting forever.
         self.events.send(SessionEvent::ApprovalRequested(request)).ok()?;
         inner.pending.insert(id, Pending { run, reply });
+        self.pending_changed(&inner, run);
         Some((id, answer))
     }
 }
