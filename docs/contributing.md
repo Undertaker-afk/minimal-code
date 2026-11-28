@@ -59,9 +59,18 @@ verified baseline tree, so check the current `Cargo.toml` before relying on them
   and the `history` schema module. Public entry points: `Database::open(path, modules)`, `open_in_memory(modules)`,
   `transaction(|tx| ...)`, `connection()`, `applied_migrations()`, `close()`; `Migration`, `SchemaModule`,
   `DbError`, `mc_db::rusqlite`, and `mc_db::history::{MODULE, next_seq}`. See `crates/mc-db/src/lib.rs` once merged.
-- **Settings** — planned to own user paths and `config.toml` (model defaults, provider definitions, theme,
-  keybindings) and to pass `Paths::database_file()` into `Database::open`. `mc-db` deliberately has no platform or
-  environment logic, and settings do not live in SQLite.
+- **Settings (`mc-settings`, owner-reported API pending final local commit)** — owns app paths and typed `config.toml`
+  preferences per [PLAN §23.3](../PLAN.md#233-layout). `Paths::{platform(), new(data_root, config_root)}` exposes
+  `data_dir`, `config_dir`, `config_file` (`<config>/minimal-code/config.toml`), `database_file`
+  (`<data>/minimal-code/minimal.db`), `artifacts_dir`, `blobs_dir`, `projects_dir` and `project_dir(id)`; this is the
+  shared path API the CLI/TUI/GPUI and `mc-db` should consume. `Settings` carries revision, general settings, model
+  defaults, provider definitions (credential **references** only), theme, keybindings and permissions.
+  `CredentialRef` supports env/keychain references only — raw secrets cannot be deserialized; resolution is via
+  `CredentialResolver`. `ProjectDefaults` is a restricted subset (`deny_unknown_fields`, no permissions, providers
+  or credential activation). `SessionOverrides` + `EffectiveSettings` implement session > project > user precedence.
+  `SettingsStore::{load, save(expected_revision), update}` uses validated atomic replacement and returns
+  `SettingsError::RevisionConflict { expected, actual }` for stale writers; readers never see partial TOML.
+  `mc-db` deliberately has no platform/env logic, and settings do not live in SQLite.
 - **History** — planned to own idempotency (`event_key` plus identical payload vs conflict), keyset queries
   (`limit` 1..=100, `seq` ASC/DESC) and the latest-task projection. It consumes `mc_db::rusqlite` and the
   `history` schema module; it ships no SQL of its own and never opens SQLite directly.

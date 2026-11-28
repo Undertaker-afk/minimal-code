@@ -294,3 +294,19 @@ not an exhaustive API dump. Dependency direction and the layering rule are in [a
   5 s busy timeout. Naming: objects are `<owner>` or `<owner>_*`; `mc_` is reserved for `mc-db`.
 - **Consumers (planned):** history via `Database::transaction` + `mc_db::rusqlite`; hosts via a path supplied by the
   settings crate. No current crate depends on `mc-db` yet.
+
+### `mc-settings`
+
+- **Status:** owner-reported API **pending final local commit**; not in the verified baseline. Check
+  [Cargo.toml](../Cargo.toml) before treating it as present. Per [PLAN §23.3](../PLAN.md#233-layout).
+- **Purpose:** shared app paths and typed user preferences, independent of SQLite.
+- **Public surface:** `Paths::{platform(), new(data_root, config_root)}` with `data_dir`, `config_dir`,
+  `config_file`, `database_file`, `artifacts_dir`, `blobs_dir`, `projects_dir`, `project_dir(id)`;
+  `Settings` (revision, general, model defaults, provider definitions as credential references, theme, keybindings,
+  permissions); `CredentialRef` (env/keychain references only) + `CredentialResolver`; `ProjectDefaults`
+  (`deny_unknown_fields`, restricted subset); `SessionOverrides` + `EffectiveSettings` (session > project > user);
+  `SettingsStore::{load, save, update}` and `SettingsError::RevisionConflict { expected, actual }`.
+- **Guarantees:** raw secrets cannot be deserialized into `Settings`; writes use validated atomic replacement with
+  expected-revision checks, so readers never observe partial TOML and stale writers get a conflict.
+- **Boundary:** `mc-db` has no platform/env logic and receives `Paths::database_file()` from callers; settings stay in
+  `config.toml`, not in SQLite.

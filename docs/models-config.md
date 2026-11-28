@@ -91,7 +91,10 @@ and sorted, so the whole prefix stays byte-stable and cache-friendly.
 ## Planned — not current
 
 - User settings file (`config.toml`) with model defaults, provider definitions, theme and keybindings, plus
-  credential references resolved from an OS store — [PLAN.md §23.3](../PLAN.md#233-layout).
+  credential references resolved from an OS store — [PLAN.md §23.3](../PLAN.md#233-layout). An `mc-settings` API is
+  in progress (owner-reported, pending commit): `SettingsStore` with revision-checked atomic saves, `CredentialRef`
+  that cannot deserialise raw secrets, and `EffectiveSettings` precedence session > project > user. See the
+  in-progress section of [architecture.md](architecture.md).
 - Per-model tool routing, deferred/freeform tool loading and `edit_format` fallback selection —
   [§10.5](../PLAN.md#105-deferred-tools-across-providers), [§9.6](../PLAN.md#96-model-registry-modelstoml).
 - Provider-specific criticality tiers, deadline-aware retries and fallbacks — [§28.3](../PLAN.md#283-retry-and-fallbacks).

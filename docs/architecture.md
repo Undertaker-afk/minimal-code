@@ -99,7 +99,7 @@ manifest lists it.
 | Crate | State and contract |
 |---|---|
 | `mc-db` | Local commit `46e2238`, `cargo test -p mc-db` green, clippy/fmt clean. Workspace crate `crates/mc-db`, depends only on `rusqlite` (bundled, FTS5) + `thiserror` (dev: `tempfile`). Owns database open/identity, versioned per-owner migrations in one `BEGIN IMMEDIATE`, the `mc_migrations` ledger, `Database::transaction`, and the `history` schema module (`history_records`, `history_seq`, `next_seq`). Public API: `Database::{open, open_in_memory, transaction, connection, applied_migrations, close}`, `Migration`, `SchemaModule`, `DbError`, `mc_db::rusqlite`, `FORMAT_VERSION = 1`. Authoritative prose will be `crates/mc-db/src/lib.rs` after merge. No workspace crate depends on it yet. |
-| settings | Planned to own app paths and `config.toml`, passing `Paths::database_file()` into `Database::open`; `mc-db` has no platform/env logic. |
+| `mc-settings` | Owner-reported API pending final local commit. Owns `Paths` (`data_dir`, `config_dir`, `config_file`, `database_file`, `artifacts_dir`, `blobs_dir`, `projects_dir`, `project_dir`) shared by CLI/TUI/GPUI and passed to `Database::open`; typed `Settings`, `CredentialRef` (env/keychain references only — raw secrets cannot be deserialized), restricted `ProjectDefaults`, `SessionOverrides`/`EffectiveSettings` precedence, and `SettingsStore` with revision-checked atomic saves. `mc-db` has no platform/env logic. |
 | history | Planned to own idempotency, keyset queries and the latest-task projection on top of `mc_db::rusqlite` + the `history` module; it ships no SQL and never opens SQLite directly. |
 
 ## Planned — not in the workspace
