@@ -1,6 +1,6 @@
 //! Loading (path policy, protected/generated refusal, re-stat into the store), writing and rollback.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use mc_core::{ErrorKind, PathKey, Tag, VersionId};
 use mc_fs::{AccessPolicy, FsError, GeneratedReason, ResolvedPath, WorkspaceFs};
@@ -220,8 +220,4 @@ pub(crate) fn write(fs: &WorkspaceFs, key: &PathKey, bytes: &[u8], policy: Acces
             FsError::Io { source, .. } => source.to_string(),
             other => other.to_string(),
         })
-}
-
-pub(crate) fn remove(abs: &Path) -> Result<(), String> {
-    std::fs::remove_file(abs).map_err(|e| e.to_string())
 }

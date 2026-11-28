@@ -66,6 +66,26 @@ pub enum RemapFail {
 }
 
 impl LineMap {
+    /// Build an exact old-to-new map. `0` marks a removed or replaced old line.
+    pub fn from_line_mapping(mapping: &[u32]) -> Self {
+        let mut runs = Vec::new();
+        let mut index = 0usize;
+        while index < mapping.len() {
+            if mapping[index] == 0 {
+                index += 1;
+                continue;
+            }
+            let start = index;
+            let new_start = mapping[index];
+            index += 1;
+            while index < mapping.len() && mapping[index] == new_start.saturating_add((index - start) as u32) {
+                index += 1;
+            }
+            push_run(&mut runs, start as u32 + 1, new_start, (index - start) as u32);
+        }
+        Self { runs }
+    }
+
     pub fn identity(line_count: u32) -> Self {
         let mut runs = Vec::new();
         push_run(&mut runs, 1, 1, line_count);

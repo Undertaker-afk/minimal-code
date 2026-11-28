@@ -75,8 +75,7 @@ pub struct EditCtx<'a> {
     pub store: &'a mut Store,
     pub call: CallId,
     pub options: EditOptions,
-    /// Paths whose tags were issued this session, used to classify `other_file_tag` (the store does not expose
-    /// its path list). Paths named in the call are always consulted.
+    /// Legacy caller-supplied paths. The store now resolves tags across all session paths.
     pub known_paths: Vec<PathKey>,
 }
 
@@ -127,16 +126,22 @@ pub enum FailKind {
 
 impl FailKind {
     pub fn as_str(self) -> &'static str {
-        match self {
-            FailKind::Core(k) => k.as_str(),
-            FailKind::Exists => "exists",
-            FailKind::NoBlock => "no_block",
-            FailKind::Register => "register",
-            FailKind::Unsupported => "unsupported",
-            FailKind::Io => "io",
-            FailKind::TooLarge => "too_large",
-            FailKind::NoMatch => "no_match",
-            FailKind::Ambiguous => "ambiguous",
+        ErrorKind::from(self).as_str()
+    }
+}
+
+impl From<FailKind> for ErrorKind {
+    fn from(kind: FailKind) -> Self {
+        match kind {
+            FailKind::Core(k) => k,
+            FailKind::Exists => ErrorKind::Exists,
+            FailKind::NoBlock => ErrorKind::NoBlock,
+            FailKind::Register => ErrorKind::Register,
+            FailKind::Unsupported => ErrorKind::Unsupported,
+            FailKind::Io => ErrorKind::Io,
+            FailKind::TooLarge => ErrorKind::TooLarge,
+            FailKind::NoMatch => ErrorKind::NoMatch,
+            FailKind::Ambiguous => ErrorKind::Ambiguous,
         }
     }
 }

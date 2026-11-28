@@ -49,12 +49,12 @@ fn read_one(ctx: &mut ToolContext, target: &str) -> Piece {
         Err(text) => return Piece::error(text),
     };
     match &resolved.node {
-        Node::Dir { key, abs } => read_dir(key, abs, &resolved),
+        Node::Dir { key, abs } => read_dir(&ctx.fs, key, abs, &resolved),
         Node::File { key } => read_file(ctx, key, &resolved),
     }
 }
 
-fn read_dir(key: &PathKey, abs: &Path, target: &Target) -> Piece {
+fn read_dir(fs: &WorkspaceFs, key: &PathKey, abs: &Path, target: &Target) -> Piece {
     let label = if key.0.is_empty() { "." } else { key.0.as_str() };
     let mode = match &target.selector {
         Selector::Plain => ListMode::Tree,
@@ -69,7 +69,7 @@ fn read_dir(key: &PathKey, abs: &Path, target: &Target) -> Piece {
             ));
         }
     };
-    match list_directory(abs, label, mode) {
+    match list_directory(fs, abs, label, mode) {
         Ok(text) => Piece::ok(with_notice(target.notice.as_deref(), text), Vec::new()),
         Err(text) => Piece::error(with_notice(target.notice.as_deref(), text)),
     }
@@ -230,7 +230,7 @@ fn render_window(
         .iter()
         .map(|range| (range.start, range.end))
         .collect::<Vec<_>>();
-    let _ = ctx.store.mark_seen(key, id, &seen);
+    let _ = ctx.store.mark_displayed(key, id, &seen, &rendered.truncated);
     Piece::ok(rendered.text, vec![(key.clone(), tag, seen)])
 }
 

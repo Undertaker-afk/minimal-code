@@ -88,8 +88,6 @@ fn run(ctx: &mut EditCtx<'_>, patch: Patch, payload: u64, ledger: &mut Ledger) -
         };
         sec_slot.push(idx);
     }
-    let mut other_paths: Vec<PathKey> = slots.iter().map(|s| s.key.clone()).collect();
-    other_paths.extend(ctx.known_paths.iter().cloned());
 
     // Resolve sections into current coordinates.
     let mut work: Vec<SlotWork> = slots.iter().map(|_| SlotWork::default()).collect();
@@ -99,7 +97,6 @@ fn run(ctx: &mut EditCtx<'_>, patch: Patch, payload: u64, ledger: &mut Ledger) -
         let env = Env {
             store: &*ctx.store,
             opts: &ctx.options,
-            other_paths: &other_paths,
         };
         let mut failed_reported: HashSet<usize> = HashSet::new();
         let mut order = 0;
@@ -236,7 +233,7 @@ fn run(ctx: &mut EditCtx<'_>, patch: Patch, payload: u64, ledger: &mut Ledger) -
             ledger.recoveries.push(Recovery::Remapped);
         }
         let mut text = if s.rem {
-            ctx.store.note_edit(&slot.key);
+            ctx.store.remove_path(&slot.key);
             written.push(WrittenFile {
                 path: slot.key.clone(),
                 change: FileChange::Removed,
@@ -354,7 +351,6 @@ fn stage_slot(
                 let env = Env {
                     store: &*ctx.store,
                     opts: &ctx.options,
-                    other_paths: &[],
                 };
                 let mut out = SectionOut::default();
                 resolve::stale_error(&env, slot, cur, tag, &ranges, Some(&remap.map), &mut out);
@@ -473,7 +469,9 @@ fn restore_bytes(p: &Plan, slot: &FileSlot) -> (Normalized, Vec<u8>) {
 pub(crate) fn write_one(ctx: &EditCtx<'_>, slot: &FileSlot, s: &Staged, done: &mut Vec<Done>) -> Result<(), String> {
     let original = slot.cur().map(|c| c.original.clone());
     if s.rem {
-        files::remove(&slot.abs)?;
+        ctx.fs
+            .delete_file_with_policy(&slot.key.0, ctx.options.policy)
+            .map_err(|e| e.to_string())?;
         done.push(Done::Removed {
             abs: slot.abs.clone(),
             original: original.unwrap_or_default(),
@@ -484,12 +482,28 @@ pub(crate) fn write_one(ctx: &EditCtx<'_>, slot: &FileSlot, s: &Staged, done: &m
     let (_, bytes) = restore_bytes(p, slot);
     match &s.mv {
         Some(dest) => {
+            if original.as_deref() == Some(bytes.as_slice()) && dest.abs_path.parent().is_some_and(|p| p.is_dir()) {
+                ctx.fs
+                    .rename_file_with_policy(&slot.key.0, &dest.key.0, ctx.options.policy)
+                    .map_err(|e| e.to_string())?;
+                done.push(Done::Wrote {
+                    abs: dest.abs_path.clone(),
+                    original: None,
+                });
+                done.push(Done::Removed {
+                    abs: slot.abs.clone(),
+                    original: original.unwrap_or_default(),
+                });
+                return Ok(());
+            }
             files::write(ctx.fs, &dest.key, &bytes, ctx.options.policy)?;
             done.push(Done::Wrote {
                 abs: dest.abs_path.clone(),
                 original: None,
             });
-            files::remove(&slot.abs)?;
+            ctx.fs
+                .delete_file_with_policy(&slot.key.0, ctx.options.policy)
+                .map_err(|e| e.to_string())?;
             done.push(Done::Removed {
                 abs: slot.abs.clone(),
                 original: original.unwrap_or_default(),
@@ -518,11 +532,20 @@ pub(crate) fn record_and_render(
     let carried = carried_seen(ctx.store, slot, &w.remaps, p);
     let (norm, bytes) = restore_bytes(p, slot);
     let target = s.mv.as_ref().map(|d| d.key.clone()).unwrap_or_else(|| slot.key.clone());
-    let outcome = ctx.store.record_normalized(
+    if s.mv.is_some() {
+        ctx.store.rename_path(&slot.key, target.clone());
+    } else if w.create {
+        ctx.store.remove_path(&target);
+    }
+    let exact = slot
+        .cur()
+        .map(|cur| (cur.id, mc_store::LineMap::from_line_mapping(&p.map)));
+    let outcome = ctx.store.record_normalized_with_map(
         target.clone(),
         &norm,
         Origin::OwnEdit { call: ctx.call },
         bytes.len() as u64,
+        exact,
     );
     let ids = match outcome {
         RecordOutcome::Stored { id, tag } | RecordOutcome::Unchanged { id, tag } => Some((id, tag)),
@@ -556,6 +579,7 @@ pub(crate) fn record_and_render(
     for &(a, b) in &p.written {
         seen.extend(a..=b);
     }
+    let mut truncated = Vec::new();
     let text = if w.create {
         seen.extend(1..=n);
         format!("{}\n", format_header(&header, Some(&messages::created(n))))
@@ -568,10 +592,11 @@ pub(crate) fn record_and_render(
         for r in &preview.shown {
             seen.extend(r.start..=r.end);
         }
+        truncated = preview.truncated;
         preview.text
     };
     let ranges = resolve::runs(seen.into_iter().filter(|&l| l >= 1 && l <= n));
-    let _ = ctx.store.mark_seen(&target, id, &ranges);
+    let _ = ctx.store.mark_displayed(&target, id, &ranges, &truncated);
     ctx.store.note_edit(&target);
     text
 }

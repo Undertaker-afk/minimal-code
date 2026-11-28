@@ -529,7 +529,7 @@ fn search_records_store_tag_and_seen_lines() {
         out.seen,
         vec![(PathKey("src/a.rs".into()), version.snap.tag, vec![(1, 1)])]
     );
-    assert!(matches!(version.origin, Origin::Read { .. }));
+    assert!(matches!(version.origin, Origin::Search { .. }));
 }
 
 #[test]

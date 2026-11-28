@@ -46,13 +46,16 @@ fn finish(ctx: &mut ToolContext, result: SearchResult, recorded: &[(PathKey, Ver
             continue;
         };
         let mut set = SeenSet::new();
+        let mut truncated = Vec::new();
         for line in &file.lines {
-            if !line.truncated {
+            if line.truncated {
+                truncated.push(line.line);
+            } else {
                 set.insert_line(line.line);
             }
         }
         let ranges = set.ranges().to_vec();
-        if ctx.store.mark_seen(&file.path, *id, &ranges).is_ok() {
+        if ctx.store.mark_displayed(&file.path, *id, &ranges, &truncated).is_ok() {
             seen.push((file.path.clone(), tag, ranges));
         }
     }
@@ -69,7 +72,7 @@ struct StoreTags<'a> {
 impl TagProvider for StoreTags<'_> {
     fn tag_for(&mut self, path: &PathKey, text: &str) -> Tag {
         let (norm, byte_len) = snapshot_text(self.fs, path, text);
-        match record(self.store, path, &norm, byte_len, Origin::Read { turn: self.turn }) {
+        match record(self.store, path, &norm, byte_len, Origin::Search { turn: self.turn }) {
             Some((id, tag)) => {
                 self.recorded.push((path.clone(), id));
                 tag

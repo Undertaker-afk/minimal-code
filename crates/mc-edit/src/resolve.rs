@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use mc_core::{ErrorKind, PathKey, Tag, VersionId};
+use mc_core::{ErrorKind, Tag, VersionId};
 use mc_patch::{Loc, Op, Reg, Section, TagRef};
 use mc_store::{AnchorLoc, LineMap, Store};
 use mc_syntax::Lang;
@@ -93,8 +93,6 @@ pub(crate) struct SectionOut {
 pub(crate) struct Env<'a> {
     pub store: &'a Store,
     pub opts: &'a EditOptions,
-    /// Other paths to consult for `other_file_tag`.
-    pub other_paths: &'a [PathKey],
 }
 
 impl Env<'_> {
@@ -621,15 +619,17 @@ fn cap_window(w: Option<(u32, u32)>) -> Vec<(u32, u32)> {
 
 fn unknown_tag(env: &Env<'_>, slot: &FileSlot, cur: &Cur, tag: Tag, section: &Section, out: &mut SectionOut) {
     let path = slot.display.as_str();
-    for other in env.other_paths {
-        if *other != slot.key && env.store.version_by_tag(other, tag).is_some() {
-            out.errors.push(EditError::new(
-                ErrorKind::OtherFileTag,
-                Some(path),
-                messages::other_file_tag(tag, &other.0, path, cur.tag),
-            ));
-            return;
-        }
+    if let Some(entry) = env.store.provenance_by_tag(&slot.key, tag) {
+        stale_error(env, slot, cur, tag, &[(1, entry.line_count.max(1))], None, out);
+        return;
+    }
+    if let Some(other) = env.store.paths_for_tag(tag).first() {
+        out.errors.push(EditError::new(
+            ErrorKind::OtherFileTag,
+            Some(path),
+            messages::other_file_tag(tag, &other.0, path, cur.tag),
+        ));
+        return;
     }
     // Anchored context: the authored numbers read against the current file.
     let n_cur = cur.lines.len() as u32;

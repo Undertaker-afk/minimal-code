@@ -66,6 +66,14 @@ pub enum ErrorKind {
     Unread,
     WriteFailed,
     Loop,
+    Exists,
+    NoBlock,
+    Register,
+    Unsupported,
+    Io,
+    TooLarge,
+    NoMatch,
+    Ambiguous,
 }
 
 impl ErrorKind {
@@ -85,6 +93,14 @@ impl ErrorKind {
             ErrorKind::Unread => "unread",
             ErrorKind::WriteFailed => "write_failed",
             ErrorKind::Loop => "loop",
+            ErrorKind::Exists => "exists",
+            ErrorKind::NoBlock => "no_block",
+            ErrorKind::Register => "register",
+            ErrorKind::Unsupported => "unsupported",
+            ErrorKind::Io => "io",
+            ErrorKind::TooLarge => "too_large",
+            ErrorKind::NoMatch => "no_match",
+            ErrorKind::Ambiguous => "ambiguous",
         }
     }
 }

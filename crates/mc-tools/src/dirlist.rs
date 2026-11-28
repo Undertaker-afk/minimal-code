@@ -1,13 +1,12 @@
 //! Depth-2 directory trees and paged `:all` listings (PLAN.md §7.1.4).
 //!
 //! Gitignore and hidden files are skipped. Entries are recent-first, then by name.
-//! `mc-fs` has no directory walker, so this uses the `ignore` crate directly.
 
 use std::path::Path;
 use std::time::SystemTime;
 
-use ignore::WalkBuilder;
 use mc_fs::strip_verbatim_prefix;
+use mc_fs::{AccessPolicy, WorkspaceFs};
 
 use crate::messages::out_of_range_entries;
 use crate::{DIR_DEPTH, DIR_ENTRY_CAP, DIR_PAGE};
@@ -17,13 +16,16 @@ pub(crate) enum ListMode {
     All { start: u32, end: Option<u32> },
 }
 
-pub(crate) fn list_directory(dir: &Path, label: &str, mode: ListMode) -> Result<String, String> {
+pub(crate) fn list_directory(fs: &WorkspaceFs, dir: &Path, label: &str, mode: ListMode) -> Result<String, String> {
     let (max_depth, cap) = match mode {
         ListMode::Tree => (DIR_DEPTH, Some(DIR_ENTRY_CAP)),
         ListMode::All { .. } => (64, None),
     };
     let root_label = root_label(label);
-    let children = collect(dir, max_depth);
+    let entries = fs
+        .list_directory(label, AccessPolicy::WorkspaceOnly, max_depth)
+        .map_err(|e| e.to_string())?;
+    let children = collect(dir, entries);
     let mut lines = vec![root_label];
     render_children(&children, 1, max_depth, cap, &mut lines);
 
@@ -79,7 +81,7 @@ struct Node {
     children: Vec<Node>,
 }
 
-fn collect(dir: &Path, max_depth: usize) -> Vec<Node> {
+fn collect(dir: &Path, entries: ignore::Walk) -> Vec<Node> {
     let dir = strip_verbatim_prefix(dir);
     let mut root = Node {
         name: String::new(),
@@ -88,18 +90,7 @@ fn collect(dir: &Path, max_depth: usize) -> Vec<Node> {
         mtime: SystemTime::UNIX_EPOCH,
         children: Vec::new(),
     };
-    let mut builder = WalkBuilder::new(&dir);
-    builder
-        .hidden(true)
-        .git_ignore(true)
-        .git_global(false)
-        .git_exclude(false)
-        .ignore(true)
-        .require_git(false)
-        .parents(true)
-        .follow_links(false)
-        .max_depth(Some(max_depth));
-    for entry in builder.build() {
+    for entry in entries {
         let Ok(entry) = entry else {
             continue;
         };

@@ -171,6 +171,65 @@ impl WorkspaceFs {
         })
     }
 
+    /// Walk visible directory entries, respecting parent and nested ignore files.
+    pub fn list_directory(&self, raw: &str, policy: AccessPolicy, max_depth: usize) -> Result<ignore::Walk, FsError> {
+        let resolved = self.resolve_path(raw, policy)?;
+        let dir = resolved.abs_path;
+        if !fs::metadata(&dir)
+            .map_err(|source| FsError::Io {
+                path: dir.clone(),
+                source,
+            })?
+            .is_dir()
+        {
+            return Err(FsError::InvalidPath {
+                path: raw.to_owned(),
+                reason: "expected a directory".into(),
+            });
+        }
+        let mut builder = ignore::WalkBuilder::new(&dir);
+        builder
+            .hidden(true)
+            .git_ignore(true)
+            .git_global(false)
+            .git_exclude(false)
+            .ignore(true)
+            .require_git(false)
+            .parents(true)
+            .follow_links(false)
+            .max_depth(Some(max_depth));
+        Ok(builder.build())
+    }
+
+    pub fn delete_file_with_policy(&self, raw: &str, policy: AccessPolicy) -> Result<(), FsError> {
+        let path = self.resolve_existing_file(raw, policy)?;
+        self.check_writable(&path.key)?;
+        fs::remove_file(&path.abs_path).map_err(|source| FsError::Io {
+            path: path.abs_path,
+            source,
+        })
+    }
+
+    pub fn rename_file_with_policy(&self, from: &str, to: &str, policy: AccessPolicy) -> Result<(), FsError> {
+        let from = self.resolve_existing_file(from, policy)?;
+        let to = self.resolve_path(to, policy)?;
+        self.check_writable(&from.key)?;
+        self.check_writable(&to.key)?;
+        if to.abs_path.try_exists().map_err(|source| FsError::Io {
+            path: to.abs_path.clone(),
+            source,
+        })? {
+            return Err(FsError::Io {
+                path: to.abs_path,
+                source: io::ErrorKind::AlreadyExists.into(),
+            });
+        }
+        fs::rename(&from.abs_path, &to.abs_path).map_err(|source| FsError::Io {
+            path: to.abs_path,
+            source,
+        })
+    }
+
     /// Check whether an on-disk file changed externally compared to `expected` [`FileMeta`].
     pub fn check_external_change(&self, raw: &str, expected: &FileMeta) -> Result<ExternalChange, FsError> {
         let resolved = self.resolve_path(raw, AccessPolicy::WorkspaceOnly)?;

@@ -51,6 +51,7 @@ pub struct CallId(pub u64);
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Origin {
     Read { turn: u32 },
+    Search { turn: u32 },
     OwnEdit { call: CallId },
     External,
     Lsp { call: CallId },
@@ -99,6 +100,8 @@ pub struct Version {
     pub id: VersionId,
     pub snap: Arc<Snapshot>,
     pub seen: SeenSet,
+    /// Lines displayed through a column window in this context.
+    pub truncated: SeenSet,
     pub forgotten: bool,
     pub parent: Option<VersionId>,
     pub from_parent: Option<LineMap>,
@@ -120,6 +123,8 @@ pub struct Provenance {
     pub tag: Tag,
     pub salt: u64,
     pub seen: SeenSet,
+    /// Lines displayed through a column window in this context.
+    pub truncated: SeenSet,
     pub forgotten: bool,
     pub line_count: u32,
 }
@@ -264,6 +269,43 @@ impl Store {
         self.paths.get(path).and_then(|hist| hist.provenance.get(&hash64))
     }
 
+    pub fn provenance_by_tag(&self, path: &PathKey, tag: Tag) -> Option<&Provenance> {
+        self.paths.get(path)?.provenance.values().find(|entry| entry.tag == tag)
+    }
+
+    /// Tags are path-local. Return all matching paths in display order.
+    pub fn paths_for_tag(&self, tag: Tag) -> Vec<&PathKey> {
+        let mut paths: Vec<_> = self
+            .paths
+            .iter()
+            .filter_map(|(path, history)| {
+                (history.by_tag.contains_key(&tag) || self.provenance_by_tag(path, tag).is_some()).then_some(path)
+            })
+            .collect();
+        paths.sort_by(|a, b| a.0.cmp(&b.0));
+        paths
+    }
+
+    pub fn remove_path(&mut self, path: &PathKey) {
+        self.evict_path(path);
+        self.noop.remove(path);
+    }
+
+    pub fn rename_path(&mut self, source: &PathKey, target: PathKey) {
+        if *source == target {
+            return;
+        }
+        self.remove_path(&target);
+        self.noop.remove(source);
+        if let Some(mut history) = self.paths.remove(source) {
+            for version in &mut history.versions {
+                Arc::make_mut(&mut version.snap).path = target.clone();
+            }
+            self.paths.insert(target.clone(), history);
+            self.touch(&target);
+        }
+    }
+
     pub fn record_bytes(&mut self, path: PathKey, bytes: &[u8], origin: Origin) -> Result<RecordOutcome, DecodeError> {
         if bytes.len() as u64 > self.budget.tag_max {
             return Ok(RecordOutcome::Untagged);
@@ -280,6 +322,18 @@ impl Store {
         origin: Origin,
         byte_len: u64,
     ) -> RecordOutcome {
+        self.record_normalized_with_map(path, norm, origin, byte_len, None)
+    }
+
+    /// Use an operation-derived map only when its base is still the current version.
+    pub fn record_normalized_with_map(
+        &mut self,
+        path: PathKey,
+        norm: &Normalized,
+        origin: Origin,
+        byte_len: u64,
+        exact: Option<(VersionId, LineMap)>,
+    ) -> RecordOutcome {
         if byte_len > self.budget.tag_max {
             return RecordOutcome::Untagged;
         }
@@ -289,7 +343,10 @@ impl Store {
             self.enforce_limits();
             return RecordOutcome::Unchanged { id, tag };
         }
-        let (parent, from_parent) = self.parent_map(&path, norm);
+        let (parent, from_parent) = match exact {
+            Some((base, map)) if self.current(&path).is_some_and(|v| v.id == base) => (Some(base), Some(map)),
+            _ => self.parent_map(&path, norm),
+        };
         let retain = byte_len <= self.budget.retain_text_max;
         let snap = build_snapshot(path.clone(), norm, &minted, retain);
         let id = self.allocate_id();
@@ -299,6 +356,7 @@ impl Store {
                 id,
                 snap,
                 seen: SeenSet::new(),
+                truncated: SeenSet::new(),
                 forgotten: false,
                 parent,
                 from_parent,
@@ -313,11 +371,26 @@ impl Store {
     /// Record lines as seen. The first call after [`Self::forget`] replaces the set, so lines
     /// that left the context do not become editable again.
     pub fn mark_seen(&mut self, path: &PathKey, id: VersionId, ranges: &[(u32, u32)]) -> Result<(), StoreError> {
+        self.mark_displayed(path, id, ranges, &[])
+    }
+
+    /// A partial display never grants full-line visibility or revokes an earlier full read.
+    pub fn mark_displayed(
+        &mut self,
+        path: &PathKey,
+        id: VersionId,
+        ranges: &[(u32, u32)],
+        truncated: &[u32],
+    ) -> Result<(), StoreError> {
         self.touch(path);
         let version = self.version_mut(path, id)?;
         if version.forgotten {
             version.seen.clear();
+            version.truncated.clear();
             version.forgotten = false;
+        }
+        for &line in truncated {
+            version.truncated.insert_line(line);
         }
         for &(start, end) in ranges {
             version.seen.insert_range(start, end);
@@ -373,11 +446,13 @@ impl Store {
                 .paths
                 .get(path)
                 .ok_or(ResolveError::Store(StoreError::UnknownPath))?;
-            let from = hist
-                .by_tag
-                .get(&tag)
-                .copied()
-                .ok_or(ResolveError::Store(StoreError::UnknownTag))?;
+            let from = hist.by_tag.get(&tag).copied().ok_or_else(|| {
+                ResolveError::Store(if self.provenance_by_tag(path, tag).is_some() {
+                    StoreError::NotRetained
+                } else {
+                    StoreError::UnknownTag
+                })
+            })?;
             let to = hist
                 .versions
                 .back()
@@ -463,8 +538,11 @@ impl Store {
             }
         }
         mint_tag(canon, |tag| {
-            let id = *hist.by_tag.get(&tag)?;
-            hist.version(id).map(|version| version.snap.hash64)
+            hist.by_tag
+                .get(&tag)
+                .and_then(|id| hist.version(*id))
+                .map(|v| v.snap.hash64)
+                .or_else(|| self.provenance_by_tag(path, tag).map(|entry| entry.hash64))
         })
     }
 
@@ -606,6 +684,7 @@ impl Store {
                     tag: version.snap.tag,
                     salt: version.salt,
                     seen: version.seen.clone(),
+                    truncated: version.truncated.clone(),
                     forgotten: version.forgotten,
                     line_count: version.snap.line_count,
                 },
@@ -810,6 +889,43 @@ mod tests {
         let prov = store.provenance(&path("a.rs"), first_hash).unwrap();
         assert_eq!(prov.tag, first_tag);
         assert_eq!(prov.line_count, 1);
+        assert_eq!(store.paths_for_tag(first_tag), vec![&path("a.rs")]);
+        assert_eq!(
+            store.resolve_anchor(&path("a.rs"), first_tag, AnchorLoc::Gap { after: 0 }),
+            Err(ResolveError::Store(StoreError::NotRetained))
+        );
+    }
+
+    #[test]
+    fn exact_map_and_visibility_follow_a_rename() {
+        let mut store = Store::default();
+        let a = path("a");
+        let b = path("b");
+        rec(&mut store, "a", "same\nsame\n");
+        let base = store.current(&a).unwrap().id;
+        store.mark_displayed(&a, base, &[(2, 2)], &[1]).unwrap();
+        assert!(!store.current(&a).unwrap().line_visible(1));
+        let tag = store.current(&a).unwrap().snap.tag;
+        let norm = Normalized::from_text("same\n");
+        store.record_normalized_with_map(
+            a.clone(),
+            &norm,
+            Origin::External,
+            5,
+            Some((base, LineMap::from_line_mapping(&[0, 1]))),
+        );
+        store.rename_path(&a, b.clone());
+        let tip = store.current(&b).unwrap();
+        assert_eq!(tip.snap.path, b);
+        assert_eq!(
+            store.line_map_between(&b, base, tip.id).unwrap(),
+            LineMap::from_line_mapping(&[0, 1])
+        );
+        assert_eq!(store.paths_for_tag(tag), vec![&b]);
+        assert!(store.version(&b, base).unwrap().line_visible(2));
+        store.remove_path(&b);
+        assert!(store.paths_for_tag(tag).is_empty());
+        assert_eq!(store.bytes_used(), 0);
     }
 
     #[test]

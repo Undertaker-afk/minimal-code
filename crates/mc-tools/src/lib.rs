@@ -38,7 +38,7 @@ pub const DIR_PAGE: usize = 300;
 /// Code files at least this long ask [`OutlineSource`] before falling back to [`READ_WINDOW`].
 pub const OUTLINE_MIN_LINES: usize = 100;
 
-/// Shared handles for one session. `turn` is stored on read/search snapshots ([`mc_store::Origin::Read`]).
+/// Shared handles for one session. `turn` is stored on read and search snapshots.
 /// `call_id` is stored on writes ([`mc_store::Origin::OwnEdit`]). `outlines` is optional.
 pub struct ToolContext {
     pub fs: WorkspaceFs,
