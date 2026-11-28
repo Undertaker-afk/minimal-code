@@ -99,6 +99,8 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 - [X] Expose explicit run state, steer, a follow-up queue and resume through the session facade ([session](crates/mc-runtime/src/session.rs), [snapshot](crates/mc-runtime/src/snapshot.rs), [tests](crates/mc-runtime/tests/controls.rs)).
 - [X] Persist and restore chats and wire `HistoryStore` to SQLite ([chat store](crates/mc-runtime/src/chat_store.rs), [history store](crates/mc-runtime/src/history_store.rs)).
 - [X] Validate and submit bounded file and image attachments ([attachment types](crates/mc-attach/src/lib.rs), [session submission](crates/mc-runtime/src/session.rs)).
+- [X] Share slash command metadata and validated `@` workspace completion with every front-end ([composer](crates/mc-runtime/src/composer.rs), B7).
+- [ ] Migrate `mc-tui` (`composer.rs`, `input.rs`, `state.rs`) and `mc-cli` (`main.rs`) to `mc_runtime::composer` — their owner does this.
 - [ ] Expose questions, checklist updates and live task history through session events.
 
 - [X] Build the GPUI frontend crate with a sidebar, chat view and composer ([frontend](crates/mc-frontend/src/main.rs)).

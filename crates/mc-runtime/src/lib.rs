@@ -12,10 +12,13 @@
 //! * [`Session`]: a UI-safe facade for GPUI: open a workspace, nonblocking live events, one prompt in flight,
 //!   explicit run state, steer, follow-up queue, cancel, mode and model controls, clean shutdown.
 //! * [`snapshot`]: serializable session snapshots, the [`SessionSnapshotStore`] trait and resume.
+//! * [`composer`]: slash command metadata and validated `@` workspace file completion shared by the TUI, CLI and
+//!   GPUI composer (PLAN.md §12.7).
 
 pub mod approval;
 pub mod catalog;
 pub mod chat_store;
+pub mod composer;
 pub mod history_store;
 pub mod host;
 pub mod probe;
@@ -30,6 +33,10 @@ pub use catalog::{
     Catalog, CatalogError, CatalogFetcher, CatalogModel, EndpointForm, FetchPolicy, Known, ModelOrigin, ModelOverride,
     OpenAiApi, ProbeKey, ProtocolAdapter, ReqwestFetcher, adapter_for, build_provider, overrides_from_json,
     overrides_from_models_toml, request_url,
+};
+pub use composer::{
+    CommandSpec, MentionError, ParsedCommand, PathCandidate, ValidMention, commands, complete_path, filter_commands,
+    parse_command, parse_mentions, prompt_inputs,
 };
 pub use mc_attach::{
     AttachmentError, AttachmentLimits, Capability, FileRefError, ImageAttachment, MediaCaps, UserInput, ValidatedTurn,
