@@ -4195,6 +4195,17 @@ version = "0.0.1"
 [[package]]
 name = "mc-edit"
 version = "0.0.1"
+dependencies = [
+ "mc-core",
+ "mc-fs",
+ "mc-patch",
+ "mc-store",
+ "mc-syntax",
+ "mc-text",
+ "proptest",
+ "tempfile",
+ "tree-sitter",
+]
 
 [[package]]
 name = "mc-exec"
