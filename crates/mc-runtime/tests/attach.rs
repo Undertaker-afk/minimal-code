@@ -143,7 +143,7 @@ fn image_attachment_reaches_the_request_as_an_image_block() {
 #[test]
 fn image_file_reference_is_resolved_through_workspace_policy() {
     let mut h = harness(true, vec![done()]);
-    std::fs::write(h._dir.path().join("pixel.png"), png(7, 9)).unwrap();
+    std::fs::write(h._dir.path().join("pixel.png"), png()).unwrap();
     h.session
         .submit(vec![UserInput::Image {
             path: "pixel.png".into(),
