@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# Vendored third-party crates are patched in below, not workspace members.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.0.1"
@@ -13,3 +15,8 @@ unsafe_code = "warn"
 
 [profile.release]
 lto = "thin"
+
+# minimal-code backdrop blur: the Windows renderer with a real frosted-glass
+# blur behind the input field. What changed and how to update: vendor/README.md.
+[patch.crates-io]
+gpui-pre-windows = { path = "vendor/gpui-pre-windows" }

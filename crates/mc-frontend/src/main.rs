@@ -5,6 +5,7 @@ mod activity;
 mod approval;
 mod approval_view;
 mod attachments;
+mod backdrop;
 mod changes;
 mod changes_view;
 mod chat;

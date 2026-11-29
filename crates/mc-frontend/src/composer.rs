@@ -1,4 +1,4 @@
-//! The input field: a rounded, slightly see-through pane with a shadow.
+//! The input field: a rounded pane of frosted glass with a shadow.
 //! On the start page it sits in the middle; in a chat it floats over the
 //! messages, which scroll on behind it.
 
@@ -9,8 +9,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
-use crate::theme::{FROST_OPACITY, control, float_shadow, palette, radius, space, text};
-use crate::{App, attachments, dot_matrix};
+use crate::theme::{control, palette, radius, space, text};
+use crate::{App, attachments, backdrop};
 
 /// The widest the input field and the messages get.
 pub const COLUMN_WIDTH: f32 = 720.;
@@ -25,29 +25,12 @@ impl App {
         let on_start_page = target.is_none();
         let running = self.chats.active().is_some_and(|chat| chat.is_running());
 
-        // The pane is equally see-through on both pages.
         let colors = palette(cx);
-        let fill = colors.raised.opacity(FROST_OPACITY);
         let edge = if is_focused {
             colors.border_strong
         } else {
             colors.border
         };
-
-        let frame = on_start_page.then(|| self.dot_field.read(cx).frame.clone());
-        // Over the dots the pane shows them blurred, like frosted glass.
-        let backdrop = canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                if let Some(frame) = &frame {
-                    dot_matrix::paint_frost(window, bounds, frame.get(), colors.text);
-                }
-            },
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
 
         let attach = Button::new("attach")
             .outline()
@@ -113,20 +96,15 @@ impl App {
                 .child(send)
         };
 
-        div()
-            .relative()
+        // The same frosted glass on both pages.
+        backdrop::surface(radius::LG, cx)
             .flex()
             .flex_col()
             .w_full()
             .max_w(px(COLUMN_WIDTH))
             .p(px(space::S3))
             .gap(px(space::S2))
-            .bg(fill)
-            .border_1()
             .border_color(edge)
-            .rounded(px(radius::LG))
-            .shadow(float_shadow(cx))
-            .child(backdrop)
             .children(self.attachment_chips(cx))
             .child(controls)
     }

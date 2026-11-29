@@ -1,15 +1,22 @@
 //! The two pages next to the sidebar: the start page and an open chat.
 
-use gpui_kit::component::{IconName, button::Button, clipboard::Clipboard, scroll::Scrollbar, text::TextView};
+use gpui_kit::component::{
+    IconName,
+    button::{Button, ButtonVariants as _},
+    clipboard::Clipboard,
+    scroll::Scrollbar,
+    text::TextView,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::App;
 use crate::activity;
 use crate::attachments;
+use crate::backdrop;
 use crate::chat::{Author, Chat, Message};
 use crate::composer::{COLUMN_WIDTH, FLOAT_GAP};
-use crate::theme::{Palette, control, float_shadow, palette, radius, space, text};
+use crate::theme::{Palette, control, palette, radius, space, text};
 
 const HEADLINE: &str = "What do you want to build today?";
 /// Scrolled further up than this, the button to jump down appears.
@@ -56,14 +63,12 @@ impl App {
             .child(self.composer(window, cx))
             .child({
                 let folder = self.chats.new_project_folder.as_ref();
-                Button::new("choose-project-folder")
-                    .outline()
+                let button = Button::new("choose-project-folder")
+                    .custom(backdrop::glass_button(cx))
                     .icon(IconName::Folder)
                     .rounded(px(radius::FULL))
                     .px(px(space::S4))
-                    // Solid, so the moving dots do not cross the label.
-                    .bg(palette(cx).raised)
-                    .h(px(control::ROW))
+                    .h(px(control::ROW - 2. * backdrop::EDGE))
                     .label(
                         folder
                             .map(|path| attachments::file_name(path))
@@ -74,7 +79,9 @@ impl App {
                             .map(|path| path.to_string_lossy().into_owned())
                             .unwrap_or_else(|| "Choose project folder".into()),
                     )
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_project_folder(window, cx)))
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_project_folder(window, cx)));
+                // Frosted, so the moving dots do not cross the label.
+                backdrop::surface(radius::FULL, cx).child(button)
             })
     }
 
@@ -191,16 +198,14 @@ impl App {
                 .flex()
                 .justify_center()
                 .child(
-                    div()
+                    backdrop::surface(radius::FULL, cx)
                         .occlude()
-                        .rounded(px(radius::FULL))
-                        .shadow(float_shadow(cx))
+                        .border_color(colors.border_strong)
                         .child(
                             Button::new("jump-to-bottom")
-                                .size(px(control::ROUND))
+                                .custom(backdrop::glass_button(cx))
+                                .size(px(control::ROUND - 2. * backdrop::EDGE))
                                 .rounded(px(radius::FULL))
-                                .border_1()
-                                .border_color(colors.border_strong)
                                 .icon(IconName::ArrowDown)
                                 .tooltip("Jump to latest")
                                 .on_click(cx.listener(|this, _, _, cx| {
