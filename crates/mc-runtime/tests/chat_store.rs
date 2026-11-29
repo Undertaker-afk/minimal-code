@@ -460,6 +460,7 @@ fn sample_snapshot(session_id: &str, workspace: PathBuf) -> SessionSnapshot {
         pending_prompts: Vec::new(),
         changes: Vec::new(),
         goal: None,
+        tasks: Vec::new(),
     }
 }
 

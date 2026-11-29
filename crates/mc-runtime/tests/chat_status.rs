@@ -41,6 +41,7 @@ fn snapshot(id: &str, revision: u64, state: RunState, detail: Option<&str>) -> S
         changes: Vec::new(),
         pending_prompts: Vec::new(),
         goal: None,
+        tasks: Vec::new(),
     }
 }
 

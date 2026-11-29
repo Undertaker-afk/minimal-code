@@ -252,6 +252,10 @@ pub struct SessionSnapshot {
     /// stopped with [`StopReason::Restart`](crate::goal::GoalStopReason::Restart) and is never restarted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<crate::goal::GoalStatus>,
+    /// Subagent task history and implement-task results. Older snapshots omit it and resume with no tasks. A task
+    /// that was running at save time comes back `failed` with an interrupted reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<crate::tasks::TaskSnapshot>,
 }
 
 impl SessionSnapshot {
@@ -552,6 +556,7 @@ mod tests {
             pending_prompts: Vec::new(),
             changes: Vec::new(),
             goal: None,
+            tasks: Vec::new(),
         }
     }
 

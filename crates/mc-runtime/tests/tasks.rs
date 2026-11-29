@@ -240,10 +240,6 @@ fn refused_starts_change_nothing() {
         h.session.start_task(TaskStart::new(TaskRole::Explore, "   ")),
         Err(TaskError::EmptyBrief)
     );
-    assert_eq!(
-        h.session.start_task(TaskStart::new(TaskRole::Implement, "edit things")),
-        Err(TaskError::RoleUnavailable(TaskRole::Implement))
-    );
     let long = "x".repeat(mc_runtime::MAX_BRIEF_CHARS + 1);
     assert!(matches!(
         h.session.start_task(TaskStart::new(TaskRole::Explore, long)),
@@ -345,7 +341,7 @@ fn the_model_starts_and_waits_for_a_task() {
 fn the_task_tool_reports_bad_input_as_errors() {
     let parent_turn = Script::new()
         .call("c1", "task", r#"{"a":"start"}"#)
-        .call("c2", "task", r#"{"a":"start","brief":"x","role":"implement"}"#)
+        .call("c2", "task", r#"{"a":"start","brief":"x","role":"wizard"}"#)
         .call("c3", "task", r#"{"a":"cancel","id":"task-9"}"#)
         .call("c4", "task", r#"{"a":"dance"}"#)
         .stop(StopReason::ToolUse);

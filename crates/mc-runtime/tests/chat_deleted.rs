@@ -46,6 +46,7 @@ fn snapshot(id: &str, revision: u64) -> SessionSnapshot {
         changes: Vec::new(),
         pending_prompts: Vec::new(),
         goal: None,
+        tasks: Vec::new(),
     }
 }
 

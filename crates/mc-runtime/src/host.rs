@@ -21,6 +21,15 @@ use crate::{
     tools::{ToolGrants, Workspace},
 };
 
+/// What a subagent is built for. See [`AgentHost::build_child_agent`].
+#[derive(Default)]
+pub(crate) struct ChildSpec {
+    /// A `review` role: adds the review system note.
+    pub review: bool,
+    /// An `implement` role: the child's own checkout root and the log its edits are recorded in.
+    pub checkout: Option<(PathBuf, Arc<Mutex<ChangeLog>>)>,
+}
+
 /// Failure while persisting a project command grant (PLAN.md §19, §23.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProjectStoreError {
@@ -337,10 +346,12 @@ impl AgentHost {
         Ok(agent)
     }
 
-    /// Builds a read-only subagent: plan-mode tools (`read`, `search`, `plan`), no `run`, `ask`, `task`, `edit`
-    /// or `write`, and its own change log and checklist so it cannot touch the parent's. `review` adds a one-line
-    /// system note for that role.
-    pub(crate) fn build_child_agent(&self, review: bool) -> Result<Agent, String> {
+    /// Builds a subagent with its own change log and checklist, so it cannot touch the parent's.
+    ///
+    /// Read-only roles get plan-mode tools (`read`, `search`, `plan`) over the session root; `review` adds a
+    /// one-line system note. An `implement` child gets `read`, `search`, `edit`, `write` and `plan` rooted at its
+    /// own checkout and records its edits in `changes`; it has no `run`, `ask` or `task`.
+    pub(crate) fn build_child_agent(&self, spec: ChildSpec) -> Result<Agent, String> {
         let provider = (self.providers)(self.spec())?;
         let mut cfg = AgentConfig::from_registry(&self.registry, &self.model, self.instructions.clone())
             .map_err(|e| e.to_string())?;
@@ -348,26 +359,39 @@ impl AgentHost {
             max_usd: self.max_usd,
             ..Budget::default()
         };
+        let writable = spec.checkout.is_some();
         let grants = ToolGrants {
-            allow_write: false,
+            allow_write: writable,
             allow_network: false,
         };
-        let tools = Workspace::with_grants(
-            &self.root,
-            None,
-            Arc::new(Mutex::new(ChangeLog::new())),
-            Arc::new(ChecklistBoard::new()),
-            grants,
-            None,
-        )?
-        .into_registry();
+        let (root, changes) = match spec.checkout {
+            Some((root, changes)) => (root, changes),
+            None => (self.root.clone(), Arc::new(Mutex::new(ChangeLog::new()))),
+        };
+        let tools = Workspace::with_grants(&root, None, changes, Arc::new(ChecklistBoard::new()), grants, None)?
+            .into_registry();
         let mut agent = Agent::new(provider, tools, cfg, Arc::new(NullLedger)).map_err(|e| e.to_string())?;
-        agent.set_allow_write(false);
-        agent.set_plan_mode(true);
-        if review {
+        agent.set_allow_write(writable);
+        agent.set_plan_mode(!writable);
+        if spec.review {
             agent.push_system_note("Review the code and report findings; do not propose edits.");
         }
+        if writable {
+            agent.push_system_note(
+                "You work in an isolated copy of the project. Make the requested change there, then report what you changed in a few lines. The user decides whether it is applied.",
+            );
+        }
         Ok(agent)
+    }
+
+    /// Whether the host lets agents edit files.
+    pub(crate) fn writes_allowed(&self) -> bool {
+        self.allow_write
+    }
+
+    /// The session's uncommitted change log.
+    pub(crate) fn change_log(&self) -> &Arc<Mutex<ChangeLog>> {
+        &self.changes
     }
 
     /// First half of a model switch: resolves the spec and builds the provider. Blocking; safe to run on any
