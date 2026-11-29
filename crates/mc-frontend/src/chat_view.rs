@@ -21,6 +21,13 @@ const HEADLINE: &str = "What should we work on?";
 /// Scrolled further up than this, the button to jump down appears.
 const JUMP_AFTER: f32 = 80.;
 
+/// A web address. Anything else, such as a local file or an app's own scheme,
+/// could start a program when handed to the system.
+fn is_web_link(url: &str) -> bool {
+    url.split_once("://")
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+}
+
 fn is_scrolled_up(scroll: &ScrollHandle) -> bool {
     // The offset grows negative while scrolling down.
     scroll.max_offset().y + scroll.offset().y > px(JUMP_AFTER)
@@ -269,6 +276,12 @@ fn message_row(id: SharedString, message: &Message, colors: &crate::theme::Palet
         Author::Assistant => div().w_full().child(
             TextView::markdown(id, message.text.clone())
                 .selectable(true)
+                // Replies can carry text from anywhere: only web links open.
+                .on_link_click(|url, event, _, cx| {
+                    if is_web_link(url) && !event.is_right_click() {
+                        cx.open_url(url);
+                    }
+                })
                 .code_block_actions(|block, _, cx| {
                     let code = block.code();
                     div()
@@ -284,5 +297,27 @@ fn message_row(id: SharedString, message: &Message, colors: &crate::theme::Palet
                 }),
         ),
         _ => unreachable!("these entries have their own views"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_web_link;
+
+    #[test]
+    fn only_web_links_are_opened() {
+        assert!(is_web_link("https://example.com/a"));
+        assert!(is_web_link("HTTP://example.com"));
+        for url in [
+            "file:///C:/Windows/System32/calc.exe",
+            r"C:\Windows\System32\calc.exe",
+            r"\server\share\run.bat",
+            "javascript:alert(1)",
+            "ms-settings:privacy",
+            "httpx://example.com",
+            "calc.exe",
+        ] {
+            assert!(!is_web_link(url), "{url}");
+        }
     }
 }
