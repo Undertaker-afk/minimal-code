@@ -593,6 +593,33 @@ fn reducer_projects_the_fixture_and_the_other_session_events() {
 }
 
 #[test]
+fn checklist_changed_replaces_the_header_list() {
+    let mut view = ChatView::new("mock-a");
+    let mut item = mc_runtime::ChecklistItem::new(mc_runtime::ItemId(1), "parse");
+    item.status = mc_runtime::ChecklistStatus::InProgress;
+    apply(
+        &mut view,
+        &SessionEvent::ChecklistChanged {
+            revision: 4,
+            items: vec![item.clone()],
+        },
+    );
+    assert_eq!(view.checklist_revision, 4);
+    assert_eq!(view.checklist, vec![item]);
+
+    let replacement = mc_runtime::ChecklistItem::new(mc_runtime::ItemId(2), "later");
+    apply(
+        &mut view,
+        &SessionEvent::ChecklistChanged {
+            revision: 5,
+            items: vec![replacement.clone()],
+        },
+    );
+    assert_eq!(view.checklist_revision, 5);
+    assert_eq!(view.checklist, vec![replacement]);
+}
+
+#[test]
 fn bridge_futures_are_send() {
     fn assert_send<T: Send>() {}
     assert_send::<mc_runtime::BridgeFuture<Result<SessionHandle, String>>>();

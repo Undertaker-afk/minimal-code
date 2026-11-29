@@ -263,6 +263,23 @@ impl Agent {
         self.allow_write = allowed;
     }
 
+    /// Append a system note the next request will see. The caller must hold the agent (session idle).
+    pub fn push_system_note(&mut self, note: impl Into<String>) {
+        let note = note.into();
+        if !note.is_empty() {
+            self.transcript.push(Entry::System(note));
+        }
+    }
+
+    /// Move notes queued during a run onto the transcript. Safe at a turn boundary and at run end.
+    pub fn flush_system_notes(&mut self) {
+        for note in self.control.take_system_notes() {
+            if !note.is_empty() {
+                self.transcript.push(Entry::System(note));
+            }
+        }
+    }
+
     /// Remote control (cancel / steer / queue) for this agent's runs.
     pub fn handle(&self) -> AgentHandle {
         AgentHandle {
@@ -362,6 +379,7 @@ impl Agent {
         self.state.turns += 1;
         let turn = self.state.turns;
         self.transcript.set_turn(turn);
+        self.flush_system_notes();
         self.emit_warnings(tx);
 
         let started = Instant::now();
@@ -540,7 +558,7 @@ impl Agent {
         let mut system = self.prefix.system.clone();
         if self.plan_mode {
             system.push(ContentBlock::Text(
-                "Plan mode: inspect and propose a plan. Workspace changes and shell commands are disabled.".into(),
+                "Plan mode: inspect and propose a plan. Workspace changes and shell commands are disabled. The plan tool can record checklist steps.".into(),
             ));
         }
         let mut cache_breakpoints = Vec::new();
@@ -875,9 +893,9 @@ impl Agent {
     /// `edit` and `write` are then refused when workspace writes were not granted. `read`,
     /// `search` and `run` are not write tools; `run` is omitted from the registry instead.
     fn dispatch_denial(&self, name: &str) -> Option<String> {
-        if self.plan_mode && !matches!(name, "read" | "search") {
+        if self.plan_mode && !allowed_in_plan(name) {
             return Some(
-                "Plan mode permits only read and search. Ask the user to switch to Build to make changes.".into(),
+                "Plan mode permits only read, search and plan. Ask the user to switch to Build to make changes.".into(),
             );
         }
         if !self.allow_write && matches!(name, "edit" | "write") {
@@ -989,6 +1007,11 @@ impl Agent {
 
 const INTERRUPTED: &str = "interrupted by user";
 const INTERRUPTED_NOT_RUN: &str = "interrupted by user; not run";
+
+/// Plan mode keeps read-only tools and the checklist. Mutations stay denied at dispatch.
+fn allowed_in_plan(name: &str) -> bool {
+    matches!(name, "read" | "search" | "plan")
+}
 
 fn emit(tx: &EventSink, event: AgentEvent) {
     let _ = tx.send(event);

@@ -106,6 +106,7 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 - [X] Share slash command metadata and validated `@` workspace completion with every front-end ([composer](crates/mc-runtime/src/composer.rs), B7).
 - [ ] Migrate `mc-tui` (`composer.rs`, `input.rs`, `state.rs`) and `mc-cli` (`main.rs`) to `mc_runtime::composer` — their owner does this.
 - [ ] Expose questions, checklist updates and live task history through session events.
+- [X] Expose the `plan` tool and revision-checked checklist updates (`ChecklistChanged`, `checklist()`, `edit_checklist`) and restore them from the snapshot ([checklist](crates/mc-checklist), [session](crates/mc-runtime/src/session.rs)).
 - [X] Expose per-tool token counts, cache-hit ratios with best-effort miss causes and expensive-result hints ([agent events](crates/mc-agent/src/event.rs), [session](crates/mc-runtime/src/session.rs), [token ledger](crates/mc-tokens/src/ledger.rs)).
 - [X] Queue file and image attachments on follow-ups and enforce `allow_write` / `allow_network` without changing tool definitions ([session](crates/mc-runtime/src/session.rs), [snapshot](crates/mc-runtime/src/snapshot.rs), [settings](crates/mc-runtime/src/settings.rs), B13).
 
@@ -287,7 +288,7 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 
 - [X] Implement the standalone revision-checked checklist and in-memory event replay.
 - [ ] Add integration coverage for the boundary and recovery rules specified in this section.
-- [ ] Run the acceptance fixture. Verify: Restore a list with reorders and blocked items after reconnect.
+- [X] Run the acceptance fixture. Verify: Restore a list with reorders and blocked items after reconnect.
 - [ ] Record the observed result, revision and supported entry point as completion evidence.
 
 ### [27.1 File inventory](PLAN.md#271-file-inventory)

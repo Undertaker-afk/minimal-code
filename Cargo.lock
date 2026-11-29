@@ -4552,6 +4552,7 @@ dependencies = [
  "mc-agent",
  "mc-attach",
  "mc-changes",
+ "mc-checklist",
  "mc-core",
  "mc-db",
  "mc-edit",

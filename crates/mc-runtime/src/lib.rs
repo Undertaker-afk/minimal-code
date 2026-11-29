@@ -1,7 +1,7 @@
 //! Shared host runtime for minimal code front-ends (PLAN.md §12, §22).
 //!
-//! * [`workspace_registry`] / [`WorkspaceTool`]: the production tools (`read`, `search`, `edit`, `write`, and the
-//!   explicitly approved `run`).
+//! * [`workspace_registry`] / [`WorkspaceTool`]: the production tools (`read`, `search`, `edit`, `write`, `plan`,
+//!   and the explicitly approved `run`).
 //! * [`provider`] / [`ProviderFactory`]: endpoint and credential resolution.
 //! * [`AgentHost`] / [`HostConfig`]: registry + instructions + provider + tools -> a configured [`mc_agent::Agent`],
 //!   plus model switching. The CLI and the TUI use this directly.
@@ -20,6 +20,7 @@
 pub mod approval;
 pub mod catalog;
 pub mod chat_store;
+mod checklist;
 pub mod composer;
 pub mod desktop;
 pub mod fixtures;
@@ -42,6 +43,9 @@ pub use catalog::{
     Catalog, CatalogError, CatalogFetcher, CatalogModel, EndpointForm, FetchPolicy, Known, ModelOrigin, ModelOverride,
     OpenAiApi, ProbeKey, ProtocolAdapter, ReqwestFetcher, adapter_for, build_provider, overrides_from_json,
     overrides_from_models_toml, request_url,
+};
+pub use checklist::{
+    ChecklistEdit, ChecklistError, ChecklistItemSnapshot, ChecklistItemStatus, ChecklistSnapshot, ChecklistView,
 };
 pub use composer::{
     CommandSpec, MentionError, ParsedCommand, PathCandidate, ValidMention, commands, complete_path, filter_commands,
@@ -68,6 +72,7 @@ pub use host::{AgentHost, HostConfig, ModelSwitch, ProjectCommandStore, ProjectS
 pub use mc_changes::{
     CaptureError, ChangeKind, ChangeLimits, ChangeLog, FileSnapshot, PatchTruncationReason, UncommittedChange,
 };
+pub use mc_checklist::{ChecklistItem, ItemId, Status as ChecklistStatus};
 pub use mc_settings::{
     CredentialError, CredentialRef, CredentialSource, CredentialStore, EffectiveSettings, Paths, SecretString,
     SessionOverrides, Settings, SettingsError,
