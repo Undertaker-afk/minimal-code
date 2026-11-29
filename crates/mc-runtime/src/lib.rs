@@ -44,8 +44,8 @@ pub use approval::{
 };
 pub use catalog::{
     Catalog, CatalogError, CatalogFetcher, CatalogModel, EndpointForm, FetchPolicy, Known, ModelOrigin, ModelOverride,
-    OpenAiApi, ProbeKey, ProtocolAdapter, ReqwestFetcher, adapter_for, build_provider, overrides_from_json,
-    overrides_from_models_toml, request_url,
+    OpenAiApi, ProbeKey, ProtocolAdapter, RegistryError, ReqwestFetcher, adapter_for, build_provider,
+    overrides_from_json, overrides_from_models_toml, registry_from_catalog, request_url,
 };
 pub use checklist::{
     ChecklistEdit, ChecklistError, ChecklistItemSnapshot, ChecklistItemStatus, ChecklistSnapshot, ChecklistView,
@@ -60,11 +60,13 @@ pub use mc_attach::{
 };
 pub use question::{Question, QuestionError, QuestionId, QuestionOutcome};
 mod capture;
+mod change_record;
 
+pub use change_record::{ChangeKindRecord, ChangeRecord, ChangeRecordError, FileSnapshotRecord, TruncationRecord};
 pub use chat_store::{
     ArchiveFilter, CHAT_DEFAULT_PAGE, CHAT_PAGE_MAX, CHATS_MODULE, CHATS_SCHEMA_OWNER, ChatCursor, ChatListQuery,
-    ChatPage, ChatRecord, ChatSearchHit, ChatSearchQuery, ChatStoreError, NewChat, ReopenedChat, SqliteChatStore,
-    TranscriptPage, TranscriptRow, TranscriptRowPage, WorkspaceFilter, open_minimal_db,
+    ChatPage, ChatRecord, ChatSearchHit, ChatSearchQuery, ChatStatus, ChatStoreError, NewChat, ReopenedChat,
+    SqliteChatStore, TranscriptPage, TranscriptRow, TranscriptRowPage, WorkspaceFilter, open_minimal_db,
 };
 pub use history_store::SqliteHistoryStore;
 
@@ -73,6 +75,17 @@ pub use desktop::{
     TaskRow, ToolPreview, ToolRow, ToolRowState, UserKind, apply, apply_all,
 };
 pub use host::{AgentHost, HostConfig, ModelSwitch, ProjectCommandStore, ProjectStoreError, load_registry};
+// Everything a front-end needs to match on events and render transcripts, so it depends on mc-runtime alone.
+pub use mc_agent::{
+    AgentEvent, AssistantBlock, BudgetKind, CallRecord, CallResult, CommandResult, CommandState,
+    EXPENSIVE_RESULT_TOKENS, Entry, FinishReason, InjectKind, PREVIEW_BYTE_CAP, PatchEvent, ResultOrigin, RunSummary,
+    TagRef, TokenCount, ToolTokens, WRITE_DENIED,
+};
+pub use mc_core::{PathKey, Tag, VersionId};
+pub use mc_llm::{ContentBlock, OpaqueBlock, StopReason};
+pub use mc_patch::{Loc, Op, OpHeader, ParseError, ParseErrorKind, Span, Spanned, Warning, WarningKind};
+pub use mc_tokens::{ModelPrice, ModelRegistry, ModelSpec, TokenizerKind, Usage};
+
 pub use mc_changes::{
     CaptureError, ChangeKind, ChangeLimits, ChangeLog, FileSnapshot, PatchTruncationReason, UncommittedChange,
 };
@@ -93,7 +106,7 @@ pub use session::{
 pub use settings::{CREDENTIAL_SERVICE, CredentialStatus, RuntimeSettings, RuntimeSettingsError};
 pub use snapshot::{
     MemorySnapshotStore, PendingPrompt, QueueId, QueuedInput, QueuedPrompt, ResumeError, RunRecord, RunState,
-    SNAPSHOT_VERSION, SessionId, SessionSnapshot, SessionSnapshotStore, SnapshotError, TranscriptRecord,
+    SNAPSHOT_VERSION, SessionId, SessionSnapshot, SessionSnapshotStore, SnapshotError, TitleWrite, TranscriptRecord,
     new_session_id,
 };
 pub use tasks::{

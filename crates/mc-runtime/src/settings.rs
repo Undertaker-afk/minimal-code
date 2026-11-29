@@ -49,6 +49,9 @@ pub enum RuntimeSettingsError {
     /// The named provider is not defined in the user settings.
     #[error("provider `{0}` is not defined in settings")]
     UnknownProvider(String),
+    /// The model catalog cannot supply the selected model or a provider's models.
+    #[error(transparent)]
+    Registry(#[from] crate::catalog::RegistryError),
 }
 
 /// What the desktop shows for one credential reference, without ever carrying the secret.
@@ -359,6 +362,20 @@ impl HostConfig {
             credentials.clone(),
         );
         Ok(config)
+    }
+}
+
+impl HostConfig {
+    /// Settings, then catalog, then host: [`registry_from_catalog`](crate::registry_from_catalog) followed by
+    /// [`from_settings`](Self::from_settings). Apply local overrides to `catalog` first.
+    pub fn from_catalog(
+        root: impl Into<PathBuf>,
+        catalog: &crate::catalog::Catalog,
+        effective: &EffectiveSettings,
+        credentials: &CredentialStore,
+    ) -> Result<Self, RuntimeSettingsError> {
+        let registry = crate::catalog::registry_from_catalog(catalog, effective)?;
+        Self::from_settings(root, registry, effective, credentials)
     }
 }
 

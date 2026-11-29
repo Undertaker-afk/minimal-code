@@ -1076,6 +1076,166 @@ impl KnownOption<f64> for Known<f64> {
     }
 }
 
+/// Why a [`Catalog`] could not become a [`ModelRegistry`](mc_tokens::ModelRegistry).
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+pub enum RegistryError {
+    /// The selected or listed provider has no row in the catalog (apply an override to add a custom one).
+    #[error("provider `{0}` is not in the model catalog")]
+    UnknownProvider(String),
+    /// The provider exists but has no such model.
+    #[error("model `{model}` is not offered by provider `{provider}` in the model catalog")]
+    UnknownModel { provider: String, model: String },
+    /// No provider was selected and the model id is not in the catalog at all.
+    #[error("model `{0}` is not in the model catalog")]
+    ModelNotFound(String),
+    /// No provider was selected and several catalog providers offer the model; select one.
+    #[error("model `{model}` is offered by several providers ({providers:?}); select a provider")]
+    AmbiguousModel { model: String, providers: Vec<String> },
+    /// Two selected rows share a registry id (the model id) but come from different providers.
+    #[error("model id `{model}` would map to both `{first}` and `{second}`")]
+    DuplicateModel {
+        model: String,
+        first: String,
+        second: String,
+    },
+    /// A catalog value cannot be represented in a registry entry.
+    #[error("model {provider}/{model}: {field} is invalid: {reason}")]
+    InvalidValue {
+        provider: String,
+        model: String,
+        field: &'static str,
+        reason: String,
+    },
+}
+
+/// Builds the model registry the host runs on from the merged catalog and the effective settings.
+///
+/// The result holds the selected model (`effective.model`, from `effective.provider` when set, otherwise the one
+/// catalog provider that offers it) and every model named in a user provider's `models` list, keyed by model id.
+/// Local overrides are part of the catalog: call [`Catalog::apply_override`] first (this is also how a custom
+/// provider's model enters it). `effective.models.max_tokens` caps the selected model's output.
+///
+/// Unknown fields stay unknown: a model gets a price only when input, output, cache read and cache write are all
+/// known, and the tokenizer defaults to `o200k_base` only when the catalog has none.
+pub fn registry_from_catalog(
+    catalog: &Catalog,
+    effective: &mc_settings::EffectiveSettings,
+) -> Result<mc_tokens::ModelRegistry, RegistryError> {
+    let selected = match &effective.provider {
+        Some(provider) => lookup(catalog, provider, &effective.model)?,
+        None => {
+            let mut rows = catalog.models().filter(|row| row.model_id == effective.model);
+            let first = rows
+                .next()
+                .ok_or_else(|| RegistryError::ModelNotFound(effective.model.clone()))?;
+            let rest: Vec<String> = rows.map(|row| row.provider_id.clone()).collect();
+            if !rest.is_empty() {
+                let mut providers = vec![first.provider_id.clone()];
+                providers.extend(rest);
+                return Err(RegistryError::AmbiguousModel {
+                    model: effective.model.clone(),
+                    providers,
+                });
+            }
+            first
+        }
+    };
+    let mut registry = mc_tokens::ModelRegistry::default();
+    let mut selected_spec = model_spec(selected)?;
+    if let Some(max_tokens) = effective.models.max_tokens {
+        selected_spec.max_output = Some(u32::try_from(max_tokens).map_err(|_| RegistryError::InvalidValue {
+            provider: selected.provider_id.clone(),
+            model: selected.model_id.clone(),
+            field: "max_tokens",
+            reason: "does not fit in 32 bits".into(),
+        })?);
+    }
+    registry.models.insert(selected.model_id.clone(), selected_spec);
+    for (provider_id, definition) in &effective.providers {
+        for model_id in &definition.models {
+            let row = lookup(catalog, provider_id, model_id)?;
+            if let Some(existing) = registry.models.get(&row.model_id) {
+                if existing.provider != row.provider_id {
+                    return Err(RegistryError::DuplicateModel {
+                        model: row.model_id.clone(),
+                        first: existing.provider.clone(),
+                        second: row.provider_id.clone(),
+                    });
+                }
+                continue;
+            }
+            registry.models.insert(row.model_id.clone(), model_spec(row)?);
+        }
+    }
+    Ok(registry)
+}
+
+fn lookup<'a>(catalog: &'a Catalog, provider: &str, model: &str) -> Result<&'a CatalogModel, RegistryError> {
+    match catalog.get(provider, model) {
+        Some(row) => Ok(row),
+        None if catalog.models().any(|row| row.provider_id == provider) => Err(RegistryError::UnknownModel {
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+        }),
+        None => Err(RegistryError::UnknownProvider(provider.to_owned())),
+    }
+}
+
+fn model_spec(row: &CatalogModel) -> Result<mc_tokens::ModelSpec, RegistryError> {
+    let invalid = |field: &'static str, reason: String| RegistryError::InvalidValue {
+        provider: row.provider_id.clone(),
+        model: row.model_id.clone(),
+        field,
+        reason,
+    };
+    let narrow = |field: &'static str, value: &Known<u64>| match value {
+        Known::Unknown => Ok(None),
+        Known::Known(value) => u32::try_from(*value)
+            .map(Some)
+            .map_err(|_| invalid(field, "does not fit in 32 bits".into())),
+    };
+    let tokenizer = match row.parsed_tokenizer() {
+        Known::Unknown => TokenizerKind::Tiktoken(mc_tokens::TiktokenEncoding::O200kBase),
+        Known::Known(Ok(kind)) => kind,
+        Known::Known(Err(error)) => return Err(invalid("tokenizer", error.to_string())),
+    };
+    let price = match (
+        &row.input_price,
+        &row.output_price,
+        &row.cache_read_price,
+        &row.cache_write_price,
+    ) {
+        (Known::Known(input), Known::Known(output), Known::Known(cache_read), Known::Known(cache_write)) => {
+            Some(mc_tokens::ModelPrice {
+                input: *input,
+                output: *output,
+                cache_write: *cache_write,
+                cache_read: *cache_read,
+            })
+        }
+        _ => None,
+    };
+    let spec = mc_tokens::ModelSpec {
+        provider: row.provider_id.clone(),
+        context: narrow("context", &row.context)?,
+        max_output: narrow("max_output", &row.max_output)?,
+        price,
+        tokenizer: tokenizer.as_str().to_owned(),
+        edit_format: match &row.edit_format {
+            Known::Known(name) => Some(name.clone()),
+            Known::Unknown => None,
+        },
+        prompt_variant: None,
+        freeform_tools: None,
+        eager_input_streaming: None,
+        effort: None,
+        read_window: None,
+        summary_min_lines: None,
+        quirks: Vec::new(),
+    };
+    Ok(spec)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

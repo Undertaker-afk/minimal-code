@@ -576,7 +576,7 @@ fn item_to_snap(item: &ChecklistItem) -> ChecklistItemSnapshot {
     }
 }
 
-fn item_from_snap(item: &ChecklistItemSnapshot) -> Result<ChecklistItem, ChecklistError> {
+pub(crate) fn item_from_snap(item: &ChecklistItemSnapshot) -> Result<ChecklistItem, ChecklistError> {
     let status = match item.status {
         ChecklistItemStatus::Pending => Status::Pending,
         ChecklistItemStatus::InProgress => Status::InProgress,

@@ -6,7 +6,7 @@ needs. Spec references: PLAN.md §12, §21 and §22.1.2.
 
 > **Update 2026-11-29 (wave 7):** pending questions and approvals now survive a restart (section 8, "Prompts across a restart").
 >
-> **Update 2026-11-29 (backend wave 6):** B1–B11 and B13 from section 6 are implemented on `main`. B12 (subagents and live task history) is implemented in a first read-only slice (see its row). Wave 7: the checklist is also persisted in the SQLite chat store (schema v3). B11 now includes store tag resolution (`SessionEvent::PatchResolved`). Each row in section 6 has an *Implemented:* note. In the matrix in section 4, every "BE" gap except subagents, `/btw`, goal mode, review, worktrees and per-hunk accept is now closed. The frontend can start milestone 1 (section 5, items 1–6). It should start from `mc_runtime::DesktopRuntime`, `SessionHandle`, the reference reducer `ChatView` + `apply`, and `mc_runtime::fixtures::build_turn()` for provider-free reducer tests.
+> **Update 2026-11-29 (backend wave 6):** B1–B11 and B13 from section 6 are implemented on `main`. B12 (subagents and live task history) is implemented in a first read-only slice (see its row). Wave 7: the checklist is also persisted in the SQLite chat store (schema v3). B11 now includes store tag resolution (`SessionEvent::PatchResolved`). Each row in section 6 has an *Implemented:* note. In the matrix in section 4, every "BE" gap except subagents, `/btw`, goal mode, review, worktrees and per-hunk accept is now closed. The frontend can start milestone 1 (section 5, items 1–6). It should start from `mc_runtime::DesktopRuntime`, `SessionHandle`, the reference reducer `ChatView` + `apply`, and `mc_runtime::fixtures::build_turn()` for provider-free reducer tests. A second pass (items 1–8 under "Answers for the frontend" in section 8) added a cloneable `Session`, `ChatView::from_snapshot`, `registry_from_catalog`, one-stop re-exports, status per chat, delete tombstones, persisted titles and uncommitted changes that survive resume.
 
 ## 1. Verdict
 
@@ -99,7 +99,7 @@ one to one.
 | Plan/Build mode switch | ❌ | ✅ | FE: toggle in the title bar or composer |
 | Model picker | 🟡 free-text field | ✅ `models()`, `set_model`, catalog | FE: dropdown from `Catalog` + `models()` |
 | Several providers, typed kind, probe button | ❌ one URL/key/model | ✅ | FE: provider list (kind, endpoint, key status); "Test connection" → `ProbeReport` |
-| Settings saved to disk, keys in the OS keychain | ❌ memory only | ✅ (keyring feature off by default) | FE: call `RuntimeSettings`; **BE**: decide whether the desktop build enables `os-keyring` |
+| Settings saved to disk, keys in the OS keychain | ❌ memory only | ✅ (`os-keyring` is a default feature of `mc-runtime`) | FE: call `RuntimeSettings`. Linux needs a Secret Service at run time; without one `CredentialStatus::StoreUnavailable` is returned. Use an in-memory `CredentialStore` in tests |
 | Base URL that already ends in `/v1` | – | 🟡 `ApiRoot` appends `/v1/...` again | **BE**: normalize a trailing `/v1` or warn in the probe |
 | Token and cost meter (title bar $ / cache %, per turn, per tool) §12.5, §21.9 | ❌ | 🟡 per-turn `Usage` + usd; no per-tool tokens, no cache-miss cause | FE: session meter now; **BE**: tokens per `ToolResult`, cache-hit % and miss cause later |
 | Budget warnings, guard interventions | ❌ | ✅ `BudgetWarning`, `Guard` | FE |
@@ -160,7 +160,7 @@ one to one.
 | | *Implemented:* `AgentEvent::ToolResult { tokens: Option<ToolTokens { call, result }> }` (`Known`/`Unknown`, `is_expensive()`); `SessionInfo.cache: CacheStats` (turn/session ratios + `CacheMissCause`) | | |
 | B11 | Streaming edit preview | Run the `mc-patch` streaming parser on `ToolArgsDelta` of `edit` and emit `AgentEvent::Patch(PatchEvent)`. *Implemented:* `AgentEvent::PatchPreview { id, event: PatchEvent }` while `edit` arguments stream; the desktop row keeps the latest event plus the section path and tag. The session then resolves hex tags against the snapshot store and sends `SessionEvent::PatchResolved { run, call_id, resolution }` after each section header and op line: `PatchResolution { target: SectionTarget { path, key, tag, version, line_count, state: Current/Stale{current}/Unknown/Unresolved{reason}/NoText }, lines: Option<LineTarget::{Range{start,end,text,truncated}, Gap{after}, OutOfRange, Unavailable}> }`. Lookup runs once per `(path, tag)` per call; line text comes from the cached snapshot (200-line cap, 256 ops per call). The reducer stores it on `ToolPreview.target` / `ToolPreview.ops`. The model never sees it; `unseen` stays with execution. | §12.3 |
 | B12 | Live task history | Subagent runner on `mc-task-mailbox` + `TaskEvent`s from `mc-task-history` *Implemented:* `Session::start_task(TaskStart)` / `cancel_task` / `tasks()` / `task_history(id)`, `SessionEvent::Task{task_id, TaskEvent::Record(row) \| Report}`, model `task` tool (start/wait/status/cancel), `ChatView.tasks: Vec<TaskRow>`. Read-only `explore`/`review` only; history in memory; no steer, worktrees or goal mode. | §21.3, subagent rows |
-| B13 | Deferred session items | Attachments in queued prompts; per-turn snapshots; keep uncommitted changes across resume; enforce `allow_write`/`allow_network`; decide on `os-keyring` for the desktop build. *Implemented:* `Session::queue_inputs` validates like `submit` and stores paths (bounded raw `ImageBytes`, not base64); `allow_write` denies `edit`/`write` at dispatch with tool definitions unchanged (`HostConfig::new` still allows writes); no network tool exists, so `allow_network` registers nothing. | Robust restart |
+| B13 | Deferred session items | Attachments in queued prompts; per-turn snapshots; keep uncommitted changes across resume (kept, see below); enforce `allow_write`/`allow_network`; decide on `os-keyring` for the desktop build. *Implemented:* `Session::queue_inputs` validates like `submit` and stores paths (bounded raw `ImageBytes`, not base64); `allow_write` denies `edit`/`write` at dispatch with tool definitions unchanged (`HostConfig::new` still allows writes); no network tool exists, so `allow_network` registers nothing. **Uncommitted changes are kept across resume:** `SessionSnapshot.changes` (serde default, so old snapshots still load) and the SQLite store's `changes_json` column hold the change log, `Session::resume*` restores it and emits `ChangesUpdated`, and `undo_call` / `undo_path` work on pre-resume changes (a file edited outside the app since still reports a conflict). Every undo and `rollback_uncommitted*` queues a new snapshot, so the stored log matches. | Robust restart |
 
 ## 7. Suggested sequence
 
@@ -173,11 +173,25 @@ one to one.
 
 ## 8. Contract notes for the frontend maintainer
 
-- **Threading:** `Session` is a handle around an `Arc`. Its control methods (`prompt`, `submit`, `steer`, `cancel`,
-  `queue*`, `respond_approval`, `answer_question`, `set_mode`) are synchronous and return immediately. `undo_call` and `undo_path`
-  are synchronous too, but they perform workspace file IO on the caller thread and hold the session lock until
-  they return; call them off the UI thread. `open`, `resume*`, `set_model`, `flush_snapshots` and `shutdown`
-  are async and need the tokio runtime; do not block the UI on them.
+- **Threading:** `Session` is `Clone`: clones share one session, only dropping the last clone closes it, and
+  `shutdown()` works from any clone. Exactly which calls do what:
+  - *Return immediately (memory only; they may wait a moment on the session lock, and a background task writes the
+    snapshot):* `prompt`, `continue_run`, `steer`, `cancel`, `try_cancel`, `queue`, `queued`, `move_queued`,
+    `remove_queued`, `clear_queue`, `hold_queue`, `release_queue`, `set_mode`, `answer_question`,
+    `respond_approval` (except `Remember::Project`), `session_allowlist`, `remove_session_allowance`,
+    `checklist`, `edit_checklist`, `info`, `models`, `id`, `root`, `uncommitted_changes`, `rollback_uncommitted*`,
+    and on the event stream `try_recv`, `drain`, `poll_recv`. `snapshot()` is also memory only but copies the whole
+    transcript, so do not call it per frame.
+  - *Blocking file IO, call off the UI thread:* `submit` and `submit_with_limits` and `queue_inputs*` (read and
+    validate attachments), `respond_approval` with `Remember::Project` and `forget_project_command` (write the user
+    `config.toml`), `undo_call` and `undo_path` (write workspace files and hold the session lock until done),
+    `open_blocking` (opens the whole workspace), every `RuntimeSettings` and credential-store call (keyring may show
+    an OS dialog), every `SqliteChatStore` call (SQLite), `probe_*` (network), and the `Catalog` loaders.
+  - *Async (need the Tokio runtime; the UI never blocks on them):* `Session::open`, `open_with`, `resume`,
+    `resume_from_store`, `set_model`, `flush_snapshots`, `shutdown`, and `SessionEvents::recv`. From a non-Tokio
+    executor use `SessionHandle::open` / `resume_from_store` / `shutdown_on`, which return a `BridgeFuture` any
+    executor can poll, and `SessionHandle::into_parts` to move the event stream to its own task.
+  - Snapshot and title writes never run on the caller's thread: the session sends them to one background task.
 - **IDs:** a chat's identity is `ChatRecord.chat_id` (String). Keep `ChatId(usize)` only as a view key, or replace
   it. A tool row is keyed by the tool call id. Approvals are keyed by `ApprovalId` and questions by `QuestionId`;
   both attach to the row through `call_id`.
@@ -197,3 +211,42 @@ one to one.
   `pending_prompts` yet.
 - **Secrets:** never put an API key into `Settings` or the UI state. Use `set_provider_api_key` and show only
   `CredentialStatus`.
+
+### Answers for the frontend
+
+1. **Sharing a session.** `Session` is `Clone` (an `Arc`); the session closes when the last clone is dropped, and
+   `shutdown().await` from any clone closes it for all. `SessionHandle::into_parts() -> (Session, SessionEvents)`
+   and `SessionHandle::from_parts` split and rejoin a handle: keep the `Session` clone for blocking calls and give
+   the `SessionEvents` to one pump task.
+2. **Model registry.** `registry_from_catalog(&Catalog, &EffectiveSettings) -> Result<ModelRegistry, RegistryError>`
+   and `HostConfig::from_catalog(root, &catalog, &effective, &credentials)` turn the catalog plus settings into a
+   registry and a host config in one call. Apply local overrides (`Catalog::apply_override`) first; a custom
+   provider's model enters the catalog that way. Errors are typed: `UnknownProvider`, `UnknownModel`,
+   `ModelNotFound`, `AmbiguousModel`, `DuplicateModel`, `InvalidValue`. A price is only set when all four prices are
+   known.
+3. **One dependency.** `mc_runtime` re-exports `AgentEvent`, `FinishReason`, `Usage`, `ToolTokens`, `TokenCount`,
+   `PatchEvent` (with `Span`, `Op`, `OpHeader`, `Warning`), `TagRef`, `CommandResult`, `CommandState`,
+   `InjectKind`, `BudgetKind`, `ResultOrigin`, `RunSummary`, `Entry`, `AssistantBlock`, `CallRecord`,
+   `CallResult`, `ContentBlock`, `StopReason`, `PathKey`, `Tag`, `VersionId`, `ModelRegistry` and friends in one
+   block in `lib.rs`.
+4. **Stored chats without resuming.** `ChatView::from_snapshot(&SessionSnapshot)` (from `reopen` or
+   `load_snapshot`) and `ChatView::from_records(model, &runs, &records)` rebuild user, assistant, tool, outcome and
+   notice rows. Tool rows have arguments, output, state and the error flag; elapsed time, exit code, tokens and
+   edit previews were never stored and stay empty. A trailing run that never finished shows as failed with
+   `INTERRUPTED_BY_RESTART`. Nothing is live (no approvals, questions or active run); `title` is `None`.
+5. **Uncommitted changes survive resume.** See B13. Undo and conflict detection work after resume, and `Resumed` is
+   followed by `ChangesUpdated` when there are changes.
+6. **Sidebar status.** `ChatRecord.status: ChatStatus` (`Idle`, `Running`, `AwaitingApproval`, `AwaitingInput`,
+   `Failed`, `Interrupted`) comes from the last run of the last saved snapshot. A chat with no live session that
+   still reads `Running` or `Awaiting*` lost its process: show `status.at_rest()` (`Interrupted`). A live chat's
+   state is `ChatView::run_state`, which can be ahead of the stored value, because not every approval or question
+   triggers a save.
+7. **Deleting a chat.** Recommended order: `shutdown`, then `SqliteChatStore::delete`. Delete is also safe the other
+   way round: it records the id as deleted, a later `save_snapshot` for it is dropped without an error (no
+   `SnapshotFailed`), and `create` refuses the id with `ChatStoreError::Deleted`. Deleting an id twice, or before
+   its first save, is fine.
+8. **Titles.** The session stores the generated title through `SessionSnapshotStore::set_title` (default no-op;
+   the SQLite chat store implements it) before it emits `SessionEvent::ChatTitled`. A title the user set with
+   `SqliteChatStore::rename` is never overwritten: the store keeps it and the session sends no `ChatTitled`. The app
+   only updates its UI from `ChatTitled`; it must not call `rename` for it, because `rename` marks a title as the
+   user's own.

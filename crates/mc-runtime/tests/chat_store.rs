@@ -345,19 +345,17 @@ fn chats_schema_versioning_and_incremental_owner_migration() {
     assert!(ledger.iter().any(|m| m.owner == CHATS_SCHEMA_OWNER && m.version == 3));
     drop(db);
 
-    // Simulate a newer chats schema v4 written by a newer binary -> older binary must refuse.
-    const CHATS_V3: &[Migration] = &[
-        CHATS_MODULE.migrations[0],
-        CHATS_MODULE.migrations[1],
-        CHATS_MODULE.migrations[2],
-        Migration {
-            version: 4,
-            name: "add_pinned",
-            sql: "ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
-        },
-    ];
-    let v3_mod = SchemaModule::new(CHATS_SCHEMA_OWNER, CHATS_V3);
-    drop(Database::open(&path, &[v3_mod]).unwrap());
+    // Simulate a newer chats schema written by a newer binary -> older binary must refuse.
+    let latest = CHATS_MODULE.latest_version();
+    let mut future_migrations = CHATS_MODULE.migrations.to_vec();
+    future_migrations.push(Migration {
+        version: latest + 1,
+        name: "add_pinned",
+        sql: "ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
+    });
+    let future_migrations: &'static [Migration] = Box::leak(future_migrations.into_boxed_slice());
+    let future_mod = SchemaModule::new(CHATS_SCHEMA_OWNER, future_migrations);
+    drop(Database::open(&path, &[future_mod]).unwrap());
 
     let err = SqliteChatStore::open(&path).unwrap_err();
     assert!(
@@ -365,9 +363,9 @@ fn chats_schema_versioning_and_incremental_owner_migration() {
             err,
             ChatStoreError::Db(DbError::SchemaTooNew {
                 ref owner,
-                found: 4,
-                supported: 3
-            }) if owner == CHATS_SCHEMA_OWNER
+                found,
+                supported
+            }) if owner == CHATS_SCHEMA_OWNER && found == latest + 1 && supported == latest
         ),
         "{err:?}"
     );
@@ -460,6 +458,7 @@ fn sample_snapshot(session_id: &str, workspace: PathBuf) -> SessionSnapshot {
         last_finish: None,
         checklist: mc_runtime::ChecklistSnapshot::default(),
         pending_prompts: Vec::new(),
+        changes: Vec::new(),
     }
 }
 

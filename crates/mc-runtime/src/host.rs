@@ -200,6 +200,15 @@ impl AgentHost {
         &self.checklist
     }
 
+    /// Replaces the projection (resume). Does not touch workspace files.
+    pub(crate) fn install_changes(&self, changes: Vec<UncommittedChange>) {
+        let mut log = capture::lock(&self.changes);
+        *log = ChangeLog::new();
+        for change in changes {
+            log.record(change);
+        }
+    }
+
     /// Successful `edit` and `write` effects, in apply order.
     pub fn uncommitted_changes(&self) -> Vec<UncommittedChange> {
         capture::lock(&self.changes).project()

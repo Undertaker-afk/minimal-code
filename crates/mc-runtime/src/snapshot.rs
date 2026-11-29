@@ -26,6 +26,7 @@ use mc_agent::{Entry, FinishReason};
 use mc_tokens::Usage;
 use serde::{Deserialize, Serialize};
 
+use crate::change_record::ChangeRecord;
 use crate::checklist::ChecklistSnapshot;
 use crate::question::Question;
 use crate::session::{Mode, RunId};
@@ -243,6 +244,10 @@ pub struct SessionSnapshot {
     /// Questions and approvals open at save time. Older snapshots omit it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_prompts: Vec<PendingPrompt>,
+    /// Uncommitted `edit`/`write` changes (the `undo_call`/`undo_path` targets) in apply order, so they survive
+    /// resume. Older snapshots omit it and resume with an empty log.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<ChangeRecord>,
 }
 
 impl SessionSnapshot {
@@ -326,6 +331,27 @@ impl std::error::Error for SnapshotError {}
 pub trait SessionSnapshotStore: Send + Sync {
     fn save_snapshot(&self, snapshot: &SessionSnapshot) -> Result<(), SnapshotError>;
     fn load_snapshot(&self, session_id: &str) -> Result<Option<SessionSnapshot>, SnapshotError>;
+
+    /// Stores the automatic chat title the session generated after its first finished turn.
+    ///
+    /// Optional: the default does nothing and returns [`TitleWrite::NotStored`]. A store that keeps chat titles
+    /// (the SQLite chat store) writes it unless the user already named the chat. May block; the session calls it
+    /// from its blocking pool, never from the caller's thread.
+    fn set_title(&self, session_id: &str, title: &str) -> Result<TitleWrite, SnapshotError> {
+        let _ = (session_id, title);
+        Ok(TitleWrite::NotStored)
+    }
+}
+
+/// What [`SessionSnapshotStore::set_title`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleWrite {
+    /// The title is now the chat's stored title.
+    Applied,
+    /// The user renamed the chat, so the automatic title was dropped. The user's title stays.
+    KeptUserTitle,
+    /// The store has no title for this session (no chat row, or a store that does not keep titles).
+    NotStored,
 }
 
 /// Why [`Session::resume`](crate::Session::resume) refused a snapshot.
@@ -520,6 +546,7 @@ mod tests {
             last_finish: Some(FinishReason::Done),
             checklist: ChecklistSnapshot::default(),
             pending_prompts: Vec::new(),
+            changes: Vec::new(),
         }
     }
 

@@ -46,6 +46,8 @@ use std::{
 use mc_agent::{Agent, AgentEvent, AgentHandle, AssistantBlock, Entry, FinishReason, RestoredTotals, Transcript};
 use mc_attach::{AttachmentError, AttachmentLimits, MediaCaps, UserInput, validate_turn};
 use mc_changes::UncommittedChange;
+
+use crate::change_record::ChangeRecord;
 use mc_checklist::ChecklistItem;
 use mc_llm::ContentBlock;
 use mc_tokens::{Usage, cache_hit_ratio};
@@ -68,7 +70,7 @@ use crate::{
     question::{Question, QuestionError, QuestionId, QuestionOutcome, Questions, format_answers},
     snapshot::{
         PendingPrompt, QueueId, QueuedInput, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION,
-        SessionId, SessionSnapshot, SessionSnapshotStore, TranscriptRecord, new_session_id,
+        SessionId, SessionSnapshot, SessionSnapshotStore, TitleWrite, TranscriptRecord, new_session_id,
     },
     title::{TitleGenerator, title_from_prompt},
 };
@@ -747,6 +749,8 @@ struct Shared {
     events: UnboundedSender<SessionEvent>,
     /// Optional `title` role; `None` still emits a local fallback title event.
     title_generator: Option<Arc<dyn TitleGenerator>>,
+    /// Where an automatic title is stored (the same store snapshots go to), if the session has one.
+    title_store: Option<Arc<dyn SessionSnapshotStore>>,
     approvals: Arc<Approvals>,
     questions: Arc<Questions>,
     tracker: Arc<RunTracker>,
@@ -950,6 +954,7 @@ impl Shared {
             last_finish: s.last_finish.clone(),
             checklist: self.host.checklist().to_snapshot(),
             pending_prompts: self.pending_prompts(),
+            changes: self.host.uncommitted_changes().iter().map(ChangeRecord::from).collect(),
         }
     }
 
@@ -1066,9 +1071,19 @@ struct Channel {
 /// A live agent session on one workspace: one prompt in flight, steer, queue, cancel, mode and model controls,
 /// snapshots and resume.
 ///
-/// Dropping the session cancels any run and closes it; prefer [`Session::shutdown`] to also wait for the run to
+/// Dropping the last clone cancels any run and closes the session; prefer [`Session::shutdown`] to also wait for the run to
 /// unwind and for pending snapshots to be written.
+///
+/// `Session` is a cheap handle: clones share one session, and only dropping the last clone closes it.
+/// [`Session::shutdown`] works from any clone and closes it for all of them.
+#[derive(Clone)]
 pub struct Session {
+    shared: Arc<Shared>,
+    _guard: Arc<CloseGuard>,
+}
+
+/// Owned by every clone of a [`Session`] through one `Arc`; its drop (the last clone going away) closes the session.
+struct CloseGuard {
     shared: Arc<Shared>,
 }
 
@@ -1125,6 +1140,12 @@ impl Session {
         store: Option<Arc<dyn SessionSnapshotStore>>,
     ) -> Result<(Self, SessionEvents), ResumeError> {
         snapshot.validate()?;
+        let changes = snapshot
+            .changes
+            .iter()
+            .map(ChangeRecord::decode)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| ResumeError::InvalidSnapshot(error.to_string()))?;
         if !same_workspace(&snapshot.workspace, &config.root) {
             return Err(ResumeError::WorkspaceMismatch {
                 snapshot: snapshot.workspace,
@@ -1162,6 +1183,7 @@ impl Session {
             )
             .map_err(|e| ResumeError::InvalidSnapshot(e.to_string()))?;
         agent.set_plan_mode(snapshot.mode.is_plan());
+        host.install_changes(changes);
         host.checklist()
             .install(&snapshot.checklist)
             .map_err(|error| ResumeError::InvalidSnapshot(error.to_string()))?;
@@ -1237,6 +1259,14 @@ impl Session {
             last_run,
             turns,
         });
+        let restored = session.shared.host.uncommitted_changes();
+        if let Some(last) = restored.last() {
+            session.shared.send(SessionEvent::ChangesUpdated {
+                run: last_run,
+                call_id: last.call_id.clone(),
+                changes: restored,
+            });
+        }
         {
             let s = session.shared.lock();
             if !s.queue.is_empty() {
@@ -1315,6 +1345,7 @@ impl Session {
     ) -> (Self, SessionEvents) {
         agent.set_plan_mode(init.mode.is_plan());
         let vision = agent.supports_vision();
+        let title_store = init.store.clone();
         let saver = init.store.map(|store| spawn_saver(&rt, store, channel.events.clone()));
         let title_generator = init.title_generator.or_else(|| host.title_generator());
         let state = State {
@@ -1350,6 +1381,7 @@ impl Session {
             rt,
             events: channel.events,
             title_generator,
+            title_store,
             approvals: channel.approvals,
             questions: channel.questions,
             tracker: channel.tracker,
@@ -1376,7 +1408,10 @@ impl Session {
             let mut s = shared.lock();
             shared.save_locked(&mut s);
         }
-        (Self { shared }, SessionEvents { rx: channel.rx })
+        let guard = Arc::new(CloseGuard {
+            shared: Arc::clone(&shared),
+        });
+        (Self { shared, _guard: guard }, SessionEvents { rx: channel.rx })
     }
 
     /// Starts a read-only subagent task (`explore` or `review`) and returns its id. Its history rows arrive as
@@ -1431,14 +1466,30 @@ impl Session {
     ///
     /// This is not undo. [`undo_call`](Self::undo_call) restores the files and only then drops the record.
     pub fn rollback_uncommitted(&self, call_id: &str) -> Vec<UncommittedChange> {
-        self.shared.host.rollback_uncommitted(call_id)
+        let removed = self.shared.host.rollback_uncommitted(call_id);
+        if !removed.is_empty() {
+            self.save_changes();
+        }
+        removed
+    }
+
+    /// Queues a snapshot after the change log moved outside a run, so the stored log matches.
+    fn save_changes(&self) {
+        let mut s = self.shared.lock();
+        if !s.closed {
+            self.shared.save_locked(&mut s);
+        }
     }
 
     /// Drops one path from a call in the projection. Does not read or write workspace files.
     ///
     /// This is not undo. [`undo_path`](Self::undo_path) restores that file and only then drops its record.
     pub fn rollback_uncommitted_path(&self, call_id: &str, relative_path: &str) -> Option<UncommittedChange> {
-        self.shared.host.rollback_uncommitted_path(call_id, relative_path)
+        let removed = self.shared.host.rollback_uncommitted_path(call_id, relative_path);
+        if removed.is_some() {
+            self.save_changes();
+        }
+        removed
     }
 
     /// Restores every file of `call_id` to its pre-edit bytes, then drops that call's records.
@@ -1467,7 +1518,7 @@ impl Session {
     fn undo(&self, call_id: &str, path: Option<&str>) -> Result<UndoReport, UndoFailure> {
         // Held across the restore. Dropping it at the last statement keeps a prompt from starting
         // while files are in motion (a guard's lifetime would otherwise end at its last read).
-        let guard = self.shared.lock();
+        let mut guard = self.shared.lock();
         if guard.closed {
             return Err(UndoFailure::Closed);
         }
@@ -1481,6 +1532,7 @@ impl Session {
             call_id: call_id.to_owned(),
             changes: self.shared.host.uncommitted_changes(),
         });
+        self.shared.save_locked(&mut guard);
         drop(guard);
         Ok(report)
     }
@@ -2090,7 +2142,7 @@ impl Session {
     }
 }
 
-impl Drop for Session {
+impl Drop for CloseGuard {
     fn drop(&mut self) {
         let (run, was_closed) = {
             let mut s = self.shared.lock();
@@ -2366,6 +2418,16 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
                     .unwrap_or_else(|| title_from_prompt(&prompt)),
                 None => title_from_prompt(&prompt),
             };
+            // Persist first, so a host that re-reads the chat list on this event sees the title. A title the
+            // user set with `rename` wins: the store keeps it and the event is dropped. A failing store
+            // never blocks the event; the title is best-effort and the UI still shows it.
+            if let Some(store) = shared.title_store.clone() {
+                let (id, text) = (chat_id.clone(), title.clone());
+                let outcome = tokio::task::spawn_blocking(move || store.set_title(&id, &text)).await;
+                if matches!(outcome, Ok(Ok(TitleWrite::KeptUserTitle))) {
+                    return;
+                }
+            }
             shared.send(SessionEvent::ChatTitled { chat_id, title });
         });
     }
