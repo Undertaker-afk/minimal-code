@@ -140,6 +140,8 @@ pub struct Chat {
     pub expanded_tool_groups: HashSet<String>,
     /// Long own messages, by position, that show all their lines.
     pub expanded_messages: HashSet<usize>,
+    /// Shown in the "Pinned" group instead of its project's.
+    pub pinned: bool,
     /// When the chat was created or got its newest message.
     pub updated: SystemTime,
 }
@@ -158,6 +160,7 @@ impl Chat {
             active_run: None,
             expanded_tool_groups: HashSet::new(),
             expanded_messages: HashSet::new(),
+            pinned: false,
             updated: SystemTime::now(),
         }
     }
@@ -254,10 +257,34 @@ impl Chat {
     }
 }
 
+/// How many chats a project lists before "Show more".
+pub const PROJECT_CHAT_LIMIT: usize = 6;
+
 pub struct ProjectGroup<'a> {
     pub folder: Option<&'a Path>,
+    /// Without the pinned ones.
     pub chats: Vec<&'a Chat>,
     pub collapsed: bool,
+    /// "Show more" was chosen.
+    pub show_all: bool,
+}
+
+impl<'a> ProjectGroup<'a> {
+    /// The chats to list. A short list gives its last place to the open chat
+    /// if that one comes later.
+    pub fn shown(&self, active: Option<ChatId>) -> Vec<&'a Chat> {
+        if self.show_all || self.chats.len() <= PROJECT_CHAT_LIMIT {
+            return self.chats.clone();
+        }
+        let mut shown = self.chats[..PROJECT_CHAT_LIMIT].to_vec();
+        if let Some(&open) = self.chats[PROJECT_CHAT_LIMIT..]
+            .iter()
+            .find(|chat| Some(chat.id) == active)
+        {
+            shown[PROJECT_CHAT_LIMIT - 1] = open;
+        }
+        shown
+    }
 }
 
 #[derive(Default)]
@@ -265,6 +292,8 @@ pub struct Chats {
     list: Vec<Chat>,
     next_id: usize,
     collapsed_projects: HashSet<Option<PathBuf>>,
+    /// Projects that list all their chats.
+    full_projects: HashSet<Option<PathBuf>>,
     /// Folders added with "New project", with their place in the creation order.
     /// They keep their group without chats.
     projects: Vec<(PathBuf, usize)>,
@@ -316,16 +345,44 @@ impl Chats {
                 .iter()
                 .position(|group| group.folder == folder)
                 .unwrap_or_else(|| {
+                    let key = folder.map(Path::to_path_buf);
                     groups.push(ProjectGroup {
                         folder,
                         chats: Vec::new(),
-                        collapsed: self.collapsed_projects.contains(&folder.map(Path::to_path_buf)),
+                        collapsed: self.collapsed_projects.contains(&key),
+                        show_all: self.full_projects.contains(&key),
                     });
                     groups.len() - 1
                 });
-            groups[index].chats.extend(chat);
+            // A pinned chat still counts for its group's place.
+            groups[index].chats.extend(chat.filter(|chat| !chat.pinned));
         }
+        // Without a folder there is nothing to keep an empty group for.
+        groups.retain(|group| group.folder.is_some() || !group.chats.is_empty());
         groups
+    }
+
+    /// The pinned chats, newest first like those of a project.
+    pub fn pinned(&self) -> impl Iterator<Item = &Chat> {
+        self.list.iter().rev().filter(|chat| chat.pinned)
+    }
+
+    /// Pins or unpins. An unpinned chat's project opens, to show where it went.
+    pub fn toggle_pin(&mut self, id: ChatId) {
+        let Some(chat) = self.list.iter_mut().find(|chat| chat.id == id) else {
+            return;
+        };
+        chat.pinned = !chat.pinned;
+        if !chat.pinned {
+            self.collapsed_projects.remove(&chat.project_folder);
+        }
+    }
+
+    /// "Show more" and "Show less".
+    pub fn toggle_full_project(&mut self, folder: Option<PathBuf>) {
+        if !self.full_projects.remove(&folder) {
+            self.full_projects.insert(folder);
+        }
     }
 
     /// Adds the folder's group, or expands the one it already has.
@@ -440,8 +497,11 @@ impl Chats {
 
     pub fn select(&mut self, id: ChatId) {
         if let Some(chat) = self.get(id) {
-            let folder = chat.project_folder.clone();
-            self.collapsed_projects.remove(&folder);
+            // A pinned chat shows without its project.
+            if !chat.pinned {
+                let folder = chat.project_folder.clone();
+                self.collapsed_projects.remove(&folder);
+            }
             self.active = Some(id);
         }
     }
@@ -469,6 +529,7 @@ impl Chats {
             .any(|(project, _)| Some(project) == folder.as_ref());
         if !added && !self.list.iter().any(|chat| chat.project_folder == folder) {
             self.collapsed_projects.remove(&folder);
+            self.full_projects.remove(&folder);
         }
         if self.active == Some(id) {
             self.start_new();
@@ -861,6 +922,61 @@ mod tests {
         assert_eq!(chat.status(), Some(ChatStatus::Running));
         chat.stop();
         assert_eq!(chat.status(), None);
+    }
+
+    #[test]
+    fn pinned_chats_leave_their_group_and_return_without_duplicates() {
+        let mut chats = Chats {
+            new_project_folder: Some("projects/a".into()),
+            ..Chats::default()
+        };
+        chats.send("in a", Vec::new());
+        chats.start_new();
+        chats.new_project_folder = None;
+        chats.send("unfiled", Vec::new());
+        let listed = |chats: &Chats| -> (Vec<ChatId>, Vec<Vec<ChatId>>) {
+            (
+                chats.pinned().map(Chat::id).collect(),
+                chats
+                    .project_groups()
+                    .iter()
+                    .map(|group| group.chats.iter().map(|chat| chat.id()).collect())
+                    .collect(),
+            )
+        };
+
+        chats.toggle_pin(ChatId(0));
+        chats.toggle_pin(ChatId(1));
+        // The folder's header stays; the empty "No project" group goes.
+        assert_eq!(listed(&chats), (vec![ChatId(1), ChatId(0)], vec![vec![]]));
+        chats.toggle_project(Some("projects/a".into()));
+        chats.select(ChatId(0));
+        assert!(chats.project_groups()[0].collapsed);
+        assert!(chats.rename(ChatId(0), "renamed"));
+        assert_eq!(chats.pinned().last().unwrap().title, "renamed");
+
+        chats.toggle_pin(ChatId(0));
+        assert!(!chats.project_groups()[0].collapsed);
+        assert_eq!(listed(&chats), (vec![ChatId(1)], vec![vec![ChatId(0)]]));
+        assert!(chats.delete(ChatId(0)));
+        chats.delete(ChatId(1));
+        assert_eq!(listed(&chats), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_long_project_lists_six_chats_and_always_the_open_one() {
+        let mut chats = Chats::with((0..9).map(|_| Chat::titled("chat", Vec::new())).collect());
+        let shown = |chats: &Chats| -> Vec<usize> {
+            let group = &chats.project_groups()[0];
+            group.shown(chats.active_id()).iter().map(|chat| chat.id().0).collect()
+        };
+        assert_eq!(shown(&chats), [8, 7, 6, 5, 4, 3]);
+        chats.select(ChatId(1));
+        assert_eq!(shown(&chats), [8, 7, 6, 5, 4, 1]);
+        chats.toggle_full_project(None);
+        assert_eq!(shown(&chats), [8, 7, 6, 5, 4, 3, 2, 1, 0]);
+        chats.toggle_full_project(None);
+        assert_eq!(shown(&chats).len(), super::PROJECT_CHAT_LIMIT);
     }
 
     #[test]

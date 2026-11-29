@@ -172,6 +172,10 @@ pub const CHANGES_CHAT_MIN_WIDTH: f32 = 320.;
 pub const CHANGES_PANEL_MIN_WIDTH: f32 = 340.;
 /// The fill behind changed words, over the tinted line.
 pub const DIFF_WORD_OPACITY: f32 = 0.22;
+/// A longer file name in a file chip is cut.
+pub const FILE_CHIP_NAME_WIDTH: f32 = 200.;
+/// The review panel's file chips scroll beyond two rows, padding included.
+pub const FILE_ROW_MAX_HEIGHT: f32 = 2. * control::ROW + space::S1 + 2. * space::S2;
 
 /// The shadow of floating panes: one wide and soft, one close and darker.
 pub fn float_shadow(cx: &App) -> Vec<BoxShadow> {

@@ -61,8 +61,12 @@ Unter jeder Antwort und jeder eigenen Nachricht kopiert ein Knopf den Text
 per Tab erreichbar. Lange eigene Nachrichten zeigen sechs Zeilen mit
 „Show more“ / „Show less“ (nur im Speicher).
 
-Im Mock-Chat „Parser crash“ zeigt die Changes-Karte die Gesamtzahlen und
-„Review changes“. Das öffnet rechts ein Panel; reicht die Seite nicht für Chat
+Im Mock-Chat „Parser crash“ zeigt die Changes-Karte die Gesamtzahlen, je
+Datei einen Chip (Name, +/−, Pfad im Tooltip; ab 7 Dateien 6 Chips und
+„N more“) und „Review changes“. Ein Datei-Chip öffnet das Panel bei dieser
+Datei und klappt sie auf. Ab zwei Dateien stehen dieselben Chips unter dem
+Panel-Kopf (höchstens zwei Reihen hoch, dann scrollbar). „Review changes“
+öffnet rechts ein Panel; reicht die Seite nicht für Chat
 und Panel (z. B. beim kleinsten Fenster 760×480), füllt es die ganze Seite.
 Neben dem Chat lässt sich seine Breite am linken Rand ziehen (mindestens 340,
 der Chat behält 320). Die Seitenleiste reicht von 200 bis 640.
@@ -100,6 +104,14 @@ und im Screenreader-Namen: Waiting for approval, Running oder Failed (letzter
 Lauf endete mit Fehler). Rangfolge in dieser Reihenfolge. Der
 „…“-Knopf erscheint nur bei Hover, Fokus in der Zeile oder beim offenen Chat.
 Der Titel-Tooltip erscheint nur, wenn der Titel gekürzt ist.
+
+Ein Projekt zeigt höchstens 6 Chats, danach „Show more“ / „Show less“. Der
+offene Chat ist immer dabei (er nimmt sonst den sechsten Platz ein).
+
+„Pin“ / „Unpin“ im Zeilenmenü und per Rechtsklick: Angepinnte Chats stehen nur
+in der Gruppe „Pinned“ ganz oben, ohne Grenze. Das Projekt behält Platz und
+Kopf; eine leere Gruppe „No project“ verschwindet. Lösen klappt das Projekt
+auf. Nur im Speicher.
 
 Im Zeilenmenü und per Rechtsklick lassen sich Chats umbenennen oder löschen.
 Beim Umbenennen speichert Enter. Esc bricht ab und leere Namen werden abgewiesen.
