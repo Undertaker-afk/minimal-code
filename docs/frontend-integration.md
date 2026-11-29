@@ -4,6 +4,8 @@ Status on 2026-11-28 at `067d69f`. This compares the GPUI app (`crates/mc-fronte
 maintainer) with the backend surface in `mc-runtime`. It lists what each side already has and what each side still
 needs. Spec references: PLAN.md §12, §21 and §22.1.2.
 
+> **Update 2026-11-29 (backend wave 6):** B1–B11 and B13 from section 6 are implemented on `main`. Only B12 (subagents and live task history) is still open. Each row in section 6 has an *Implemented:* note. In the matrix in section 4, every "BE" gap except subagents, `/btw`, goal mode, review, worktrees and per-hunk accept is now closed. The frontend can start milestone 1 (section 5, items 1–6). It should start from `mc_runtime::DesktopRuntime`, `SessionHandle`, the reference reducer `ChatView` + `apply`, and `mc_runtime::fixtures::build_turn()` for provider-free reducer tests.
+
 ## 1. Verdict
 
 - **The frontend is not connected to the backend at all.** `mc-frontend/Cargo.toml` depends only on `gpui-kit`.
