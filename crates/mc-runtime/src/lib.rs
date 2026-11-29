@@ -71,6 +71,17 @@ pub use desktop::{
     ToolPreview, ToolRow, ToolRowState, UserKind, apply, apply_all,
 };
 pub use host::{AgentHost, HostConfig, ModelSwitch, ProjectCommandStore, ProjectStoreError, load_registry};
+// Everything a front-end needs to match on events and render transcripts, so it depends on mc-runtime alone.
+pub use mc_agent::{
+    AgentEvent, AssistantBlock, BudgetKind, CallRecord, CallResult, CommandResult, CommandState,
+    EXPENSIVE_RESULT_TOKENS, Entry, FinishReason, InjectKind, PREVIEW_BYTE_CAP, PatchEvent, ResultOrigin, RunSummary,
+    TagRef, TokenCount, ToolTokens, WRITE_DENIED,
+};
+pub use mc_core::{PathKey, Tag, VersionId};
+pub use mc_llm::{ContentBlock, OpaqueBlock, StopReason};
+pub use mc_patch::{Loc, Op, OpHeader, ParseError, ParseErrorKind, Span, Spanned, Warning, WarningKind};
+pub use mc_tokens::{ModelPrice, ModelRegistry, ModelSpec, TokenizerKind, Usage};
+
 pub use mc_changes::{
     CaptureError, ChangeKind, ChangeLimits, ChangeLog, FileSnapshot, PatchTruncationReason, UncommittedChange,
 };
