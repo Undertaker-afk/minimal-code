@@ -27,7 +27,7 @@ Most coding agents spend their tokens on mechanics, not on thinking. They re-quo
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/frontend-dark.png">
-  <img alt="Desktop chat with a collapsed tool summary and one live editing step" src="assets/frontend-light.png">
+  <img alt="Desktop chat with the review panel for file changes beside it" src="assets/frontend-light.png">
 </picture>
 
 The screenshots show the sample chat available with `--mock`.
