@@ -177,6 +177,15 @@ UPDATE chats SET status = CASE json_extract(runs_json, '$[#-1].state')
     ELSE 'idle' END;
 ";
 
+/// Tombstones for deleted chats (frontend request 7): a snapshot saved after `delete` must not bring the chat back.
+/// Kept apart from the checklist, change-log and status migrations; the orchestrator renumbers on merge.
+const DELETED_CHATS_MIGRATION: &str = "
+CREATE TABLE chats_deleted (
+    chat_id       TEXT    PRIMARY KEY,
+    deleted_at_ms INTEGER NOT NULL CHECK (deleted_at_ms >= 0)
+) WITHOUT ROWID;
+";
+
 const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -197,6 +206,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 4,
         name: "chats_status",
         sql: STATUS_MIGRATION,
+    },
+    Migration {
+        version: 5,
+        name: "chats_deleted_tombstones",
+        sql: DELETED_CHATS_MIGRATION,
     },
 ];
 
@@ -229,6 +243,10 @@ pub enum ChatStoreError {
 
     #[error("chat `{0}` already exists")]
     AlreadyExists(String),
+
+    /// The id was deleted earlier; a deleted id is never reused.
+    #[error("chat `{0}` was deleted")]
+    Deleted(String),
 
     #[error("corrupt or incompatible persisted data: {0}")]
     Corrupt(String),
@@ -510,7 +528,8 @@ impl SqliteChatStore {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Creates a new chat metadata row. Fails with [`ChatStoreError::AlreadyExists`] if `chat_id` is taken.
+    /// Creates a new chat metadata row. Fails with [`ChatStoreError::AlreadyExists`] if `chat_id` is taken and with
+    /// [`ChatStoreError::Deleted`] if it was deleted earlier.
     pub fn create(&self, new_chat: NewChat) -> Result<ChatRecord, ChatStoreError> {
         let chat_id = validate_id(&new_chat.chat_id)?;
         let workspace = validate_workspace(new_chat.workspace.as_deref())?;
@@ -530,6 +549,9 @@ impl SqliteChatStore {
             )?;
             if exists {
                 return Err(ChatStoreError::AlreadyExists(chat_id));
+            }
+            if is_deleted(tx, &chat_id)? {
+                return Err(ChatStoreError::Deleted(chat_id));
             }
             tx.execute(
                 "INSERT INTO chats (
@@ -713,11 +735,21 @@ impl SqliteChatStore {
 
     /// Deletes a chat and cascades to all of its `chats_transcript` rows in one transaction.
     /// Returns `true` if the chat existed, `false` otherwise.
+    ///
+    /// The id is remembered as deleted even when no row existed (a session's first snapshot may not have been
+    /// written yet). From then on [`save_snapshot`](SessionSnapshotStore::save_snapshot) for that id is ignored,
+    /// so a late save from a session that is still shutting down can not bring the chat back, and
+    /// [`create`](Self::create) refuses the id. Deleting twice is fine. Recommended order is still: shut the
+    /// session down, then delete.
     pub fn delete(&self, chat_id: &str) -> Result<bool, ChatStoreError> {
         let chat_id = validate_id(chat_id)?;
         let mut db = self.lock();
         db.transaction(|tx| -> Result<bool, ChatStoreError> {
             let deleted = tx.execute("DELETE FROM chats WHERE chat_id = ?1", [&chat_id])?;
+            tx.execute(
+                "INSERT OR IGNORE INTO chats_deleted (chat_id, deleted_at_ms) VALUES (?1, ?2)",
+                rusqlite::params![chat_id, now_ms() as i64],
+            )?;
             Ok(deleted > 0)
         })
     }
@@ -988,6 +1020,10 @@ impl SessionSnapshotStore for SqliteChatStore {
             {
                 return Ok(());
             }
+            // A late save for a deleted chat is dropped, not an error: the session that sent it is shutting down.
+            if existing.is_none() && is_deleted(tx, &chat_id)? {
+                return Ok(());
+            }
 
             let now = now_ms();
             if let Some((_, prev_updated)) = existing {
@@ -1133,6 +1169,14 @@ impl SessionSnapshotStore for SqliteChatStore {
             .map(|opt| opt.map(|r| r.snapshot))
             .map_err(SnapshotError::from)
     }
+}
+
+fn is_deleted(conn: &rusqlite::Connection, chat_id: &str) -> Result<bool, ChatStoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM chats_deleted WHERE chat_id = ?1)",
+        [chat_id],
+        |r| r.get(0),
+    )?)
 }
 
 fn load_reopened_from_conn(conn: &rusqlite::Connection, chat_id: &str) -> Result<Option<ReopenedChat>, ChatStoreError> {
