@@ -38,7 +38,7 @@ use std::{
     collections::VecDeque,
     fmt,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
     task::{Context, Poll},
     time::{Duration, Instant},
 };
@@ -58,16 +58,16 @@ use tokio::{
     task::JoinHandle,
 };
 
-use mc_tools::RunApproval;
+use mc_tools::{RunApproval, RunResolution};
 
 use crate::{
     approval::{ApprovalError, ApprovalId, ApprovalOutcome, ApprovalReply, ApprovalRequest, Approvals},
     checklist::{ChecklistEdit, ChecklistError, ChecklistView, EditOutcome},
     host::{AgentHost, HostConfig},
-    question::{Question, QuestionError, QuestionId, QuestionOutcome, Questions},
+    question::{Question, QuestionError, QuestionId, QuestionOutcome, Questions, format_answers},
     snapshot::{
-        QueueId, QueuedInput, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION, SessionId,
-        SessionSnapshot, SessionSnapshotStore, TranscriptRecord, new_session_id,
+        PendingPrompt, QueueId, QueuedInput, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION,
+        SessionId, SessionSnapshot, SessionSnapshotStore, TranscriptRecord, new_session_id,
     },
     title::{TitleGenerator, title_from_prompt},
 };
@@ -462,6 +462,8 @@ impl SessionEvents {
 pub(crate) struct RunTracker {
     events: UnboundedSender<SessionEvent>,
     active: Mutex<Option<ActiveRun>>,
+    /// Called (without blocking) when the set of pending prompts changes, so a snapshot can record it.
+    on_prompts: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 struct ActiveRun {
@@ -476,6 +478,7 @@ impl RunTracker {
         Self {
             events,
             active: Mutex::new(None),
+            on_prompts: OnceLock::new(),
         }
     }
 
@@ -541,10 +544,13 @@ impl RunTracker {
         if active.run != run || active.state == RunState::Cancelling || active.state.is_terminal() {
             return;
         }
-        if approvals {
-            active.approvals = pending;
+        let changed = if approvals {
+            std::mem::replace(&mut active.approvals, pending) != pending
         } else {
-            active.questions = pending;
+            std::mem::replace(&mut active.questions, pending) != pending
+        };
+        if changed && let Some(hook) = self.on_prompts.get() {
+            hook();
         }
         let next = if active.approvals > 0 {
             RunState::AwaitingApproval
@@ -689,6 +695,8 @@ struct State {
     next_run: RunId,
     /// A cancel was requested for this run; it holds the queue when the run ends.
     cancel_requested: Option<RunId>,
+    /// The run whose restored prompt was just answered; its prompt is not requeued when the new run starts.
+    continuing: Option<RunId>,
     mode: Mode,
     model: String,
     turns: u32,
@@ -814,6 +822,7 @@ impl Shared {
             detail: None,
             finish: None,
         });
+        self.dismiss_restored(s);
         self.approvals.begin_run(run);
         self.questions.begin_run(run);
         if let Some(id) = queued {
@@ -824,6 +833,33 @@ impl Shared {
         s.task = Some(self.rt.spawn(run_task(Arc::clone(self), agent, input, run)));
         self.save_locked(s);
         Ok(run)
+    }
+
+    /// A new run makes every still-open restored prompt stale. Its original prompt goes back to the front of the
+    /// queue, unless the new run is the continuation of that very run.
+    fn dismiss_restored(&self, s: &mut State) {
+        let continuing = s.continuing.take();
+        let mut runs = self.approvals.cancel_restored();
+        runs.extend(self.questions.cancel_restored());
+        runs.sort_unstable();
+        runs.dedup();
+        let mut requeued = false;
+        for run in runs.into_iter().filter(|run| Some(*run) != continuing) {
+            let Some(prompt) = s.runs.iter().find(|r| r.run == run).map(|r| r.prompt.clone()) else {
+                continue;
+            };
+            s.next_queue_id += 1;
+            let id = s.next_queue_id;
+            s.queue.push_front(QueuedPrompt {
+                id,
+                text: prompt,
+                inputs: Vec::new(),
+            });
+            requeued = true;
+        }
+        if requeued {
+            self.queue_changed(s);
+        }
     }
 
     /// Starts the first queued prompt if the session is idle and the queue is not held.
@@ -864,6 +900,12 @@ impl Shared {
         }
     }
 
+    fn pending_prompts(&self) -> Vec<PendingPrompt> {
+        let mut prompts = self.approvals.pending_prompts();
+        prompts.extend(self.questions.pending_prompts());
+        prompts
+    }
+
     fn snapshot_locked(&self, s: &State) -> SessionSnapshot {
         let mut runs = s.runs.clone();
         if let Some((run, state)) = self.tracker.current()
@@ -889,6 +931,7 @@ impl Shared {
             next_queue_id: s.next_queue_id,
             last_finish: s.last_finish.clone(),
             checklist: self.host.checklist().to_snapshot(),
+            pending_prompts: self.pending_prompts(),
         }
     }
 
@@ -1119,21 +1162,36 @@ impl Session {
             queue,
             mut next_queue_id,
             last_finish,
+            pending_prompts,
             ..
         } = snapshot;
         let last_finish = last_finish.or_else(|| runs.iter().rev().find_map(|run| run.finish.clone()));
         let mut queue: VecDeque<QueuedPrompt> = queue.into();
+        // Prompts only count when they belong to the run the process stopped in (still open, or already marked
+        // interrupted by an earlier resume that was not answered).
+        let prompts: Vec<PendingPrompt> = match runs.last() {
+            Some(last)
+                if !last.state.is_terminal()
+                    || (last.state == RunState::Failed && last.detail.as_deref() == Some(INTERRUPTED_BY_RESTART)) =>
+            {
+                pending_prompts.into_iter().filter(|p| p.run() == last.run).collect()
+            }
+            _ => Vec::new(),
+        };
         if let Some(last) = runs.last_mut()
             && !last.state.is_terminal()
         {
             last.state = RunState::Failed;
             last.detail = Some(INTERRUPTED_BY_RESTART.into());
-            next_queue_id += 1;
-            queue.push_front(QueuedPrompt {
-                id: next_queue_id,
-                text: last.prompt.clone(),
-                inputs: Vec::new(),
-            });
+            // With a prompt to answer, the answer continues the run; the prompt is requeued only if it goes stale.
+            if prompts.is_empty() {
+                next_queue_id += 1;
+                queue.push_front(QueuedPrompt {
+                    id: next_queue_id,
+                    text: last.prompt.clone(),
+                    inputs: Vec::new(),
+                });
+            }
         }
         let init = Init {
             id: session_id.clone(),
@@ -1165,6 +1223,23 @@ impl Session {
             let s = session.shared.lock();
             if !s.queue.is_empty() {
                 session.shared.queue_changed(&s);
+            }
+        }
+        for prompt in prompts {
+            match prompt {
+                PendingPrompt::Question {
+                    run,
+                    id,
+                    call_id,
+                    questions,
+                } => session.shared.questions.restore(run, id, call_id, questions),
+                PendingPrompt::Approval {
+                    run,
+                    id,
+                    call_id,
+                    command,
+                    cwd,
+                } => session.shared.approvals.restore(run, id, call_id, command, cwd),
             }
         }
         Ok((session, events))
@@ -1236,6 +1311,7 @@ impl Session {
             task: None,
             next_run: init.next_run,
             cancel_requested: None,
+            continuing: None,
             mode: init.mode,
             closed: false,
             queue: init.queue,
@@ -1261,6 +1337,19 @@ impl Session {
             tracker: channel.tracker,
             state: Mutex::new(state),
         });
+        let weak: Weak<Shared> = Arc::downgrade(&shared);
+        let rt = shared.rt.clone();
+        let _ = shared.tracker.on_prompts.set(Box::new(move || {
+            let weak = weak.clone();
+            rt.spawn(async move {
+                if let Some(shared) = weak.upgrade() {
+                    let mut s = shared.lock();
+                    if !s.closed {
+                        shared.save_locked(&mut s);
+                    }
+                }
+            });
+        }));
         {
             let mut s = shared.lock();
             shared.save_locked(&mut s);
@@ -1565,7 +1654,51 @@ impl Session {
         approval: ApprovalId,
         reply: impl Into<ApprovalReply>,
     ) -> Result<(), ApprovalError> {
-        self.shared.approvals.respond(run, approval, reply.into())
+        let reply = reply.into();
+        let mut s = self.shared.lock();
+        let Some(done) = self.shared.approvals.respond_restored(run, approval, reply.clone())? else {
+            drop(s);
+            return self.shared.approvals.respond(run, approval, reply);
+        };
+        let prompt = restored_prompt_text(&s, done.run);
+        let verdict = match &done.resolution {
+            RunResolution::Allow { command, .. } if *command == done.requested => {
+                format!("The user approved it. Run `{command}` with the run tool now; it needs no further approval.")
+            }
+            RunResolution::Allow { command, .. } => format!(
+                "The user approved it but edited it. Run `{command}` instead with the run tool now; it needs no further approval."
+            ),
+            RunResolution::Deny => {
+                "The user denied it. Do not run it; take another approach or explain what is blocked.".into()
+            }
+        };
+        let text = format!(
+            "{prompt}\n\n[The session restarted while this command waited for the user's approval: `{}`. {verdict}]",
+            done.requested
+        );
+        self.continue_after_restore(&mut s, done.run, prompt, text)
+            .map_err(|_| ApprovalError::Stale)
+    }
+
+    /// Starts the run that continues `run` after its restored prompt was answered.
+    fn continue_after_restore(
+        &self,
+        s: &mut State,
+        run: RunId,
+        label: String,
+        text: String,
+    ) -> Result<(), SessionError> {
+        s.continuing = Some(run);
+        let started = self.shared.start_locked(
+            s,
+            RunInput::Blocks {
+                blocks: vec![ContentBlock::Text(text)],
+                label,
+            },
+            None,
+        );
+        s.continuing = None;
+        started.map(|_| ())
     }
 
     /// Answers question `id` from [`SessionEvent::QuestionAsked`].
@@ -1579,7 +1712,25 @@ impl Session {
     /// or an option that was not offered leaves the request pending. An id that was never issued is
     /// [`QuestionError::Unknown`].
     pub fn answer_question(&self, id: QuestionId, answers: Vec<String>) -> Result<(), QuestionError> {
-        self.shared.questions.answer(id, answers)
+        let mut s = self.shared.lock();
+        let Some(done) = self.shared.questions.answer_restored(id, &answers)? else {
+            drop(s);
+            return self.shared.questions.answer(id, answers);
+        };
+        let prompt = restored_prompt_text(&s, done.run);
+        let asked = done
+            .questions
+            .iter()
+            .enumerate()
+            .map(|(i, q)| format!("{}. {}", i + 1, q.text))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let text = format!(
+            "{prompt}\n\n[The session restarted while you waited for the user. You asked: {asked} The user answered: {}. Continue with these answers; do not ask again.]",
+            format_answers(&done.answers)
+        );
+        self.continue_after_restore(&mut s, done.run, prompt, text)
+            .map_err(|_| QuestionError::Stale)
     }
 
     /// Exact commands remembered with [`Remember::Session`](crate::Remember::Session) or
@@ -1912,6 +2063,15 @@ impl Drop for Session {
 
 /// Paths name the same workspace when they canonicalize to the same directory (or are equal as given when either
 /// no longer exists).
+/// The prompt of run `run`, the one a restored question or approval belongs to.
+fn restored_prompt_text(s: &State, run: RunId) -> String {
+    s.runs
+        .iter()
+        .find(|r| r.run == run)
+        .map(|r| r.prompt.clone())
+        .unwrap_or_default()
+}
+
 fn same_workspace(a: &Path, b: &Path) -> bool {
     let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
     a == b || canonical(a) == canonical(b)

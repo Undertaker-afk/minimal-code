@@ -16,10 +16,12 @@ use std::{
 
 use async_trait::async_trait;
 use mc_agent::{Tool, ToolCtx, ToolResult};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 use crate::session::{RunId, RunTracker, SessionEvent};
+use crate::snapshot::PendingPrompt;
 
 /// At most this many questions in one `ask` call (PLAN.md §21.2).
 const MAX_QUESTIONS: usize = 4;
@@ -39,7 +41,7 @@ impl fmt::Display for QuestionId {
 }
 
 /// One question. An empty [`options`](Self::options) list means the answer is free text.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Question {
     pub text: String,
     pub options: Vec<String>,
@@ -275,12 +277,36 @@ enum Settled {
 
 struct Pending {
     run: RunId,
+    call_id: String,
     questions: Vec<Question>,
     reply: oneshot::Sender<Vec<String>>,
 }
 
+/// A question restored from a snapshot. It has no waiting tool; the session continues in a new run.
+struct Restored {
+    run: RunId,
+    call_id: String,
+    questions: Vec<Question>,
+    state: RestoredState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RestoredState {
+    Open,
+    Answered,
+    Cancelled,
+}
+
+/// An answer to a restored question, ready to be told to the model.
+pub(crate) struct RestoredAnswer {
+    pub(crate) run: RunId,
+    pub(crate) questions: Vec<Question>,
+    pub(crate) answers: Vec<String>,
+}
+
 #[derive(Default)]
 struct Inner {
+    restored: HashMap<QuestionId, Restored>,
     next: u64,
     /// The run whose tools may ask. `None` while idle.
     run: Option<RunId>,
@@ -367,6 +393,122 @@ impl Questions {
         }
     }
 
+    /// Re-shows a question that was open when the snapshot was taken and announces it again.
+    pub(crate) fn restore(&self, run: RunId, id: u64, call_id: String, questions: Vec<Question>) {
+        let mut inner = self.lock();
+        inner.next = inner.next.max(id);
+        let id = QuestionId(id);
+        self.emit(SessionEvent::QuestionAsked {
+            run,
+            id,
+            call_id: call_id.clone(),
+            questions: questions.clone(),
+        });
+        inner.restored.insert(
+            id,
+            Restored {
+                run,
+                call_id,
+                questions,
+                state: RestoredState::Open,
+            },
+        );
+    }
+
+    /// Open questions, live and restored, for the snapshot.
+    pub(crate) fn pending_prompts(&self) -> Vec<PendingPrompt> {
+        let inner = self.lock();
+        let mut found: Vec<(u64, PendingPrompt)> = inner
+            .pending
+            .iter()
+            .map(|(id, p)| {
+                (
+                    id.0,
+                    PendingPrompt::Question {
+                        run: p.run,
+                        id: id.0,
+                        call_id: p.call_id.clone(),
+                        questions: p.questions.clone(),
+                    },
+                )
+            })
+            .chain(
+                inner
+                    .restored
+                    .iter()
+                    .filter(|(_, r)| r.state == RestoredState::Open)
+                    .map(|(id, r)| {
+                        (
+                            id.0,
+                            PendingPrompt::Question {
+                                run: r.run,
+                                id: id.0,
+                                call_id: r.call_id.clone(),
+                                questions: r.questions.clone(),
+                            },
+                        )
+                    }),
+            )
+            .collect();
+        found.sort_by_key(|(id, _)| *id);
+        found.into_iter().map(|(_, prompt)| prompt).collect()
+    }
+
+    /// Answers a restored question. `Ok(None)` when `id` is not a restored one (use [`answer`](Self::answer)).
+    pub(crate) fn answer_restored(
+        &self,
+        id: QuestionId,
+        answers: &[String],
+    ) -> Result<Option<RestoredAnswer>, QuestionError> {
+        let mut inner = self.lock();
+        let Some(restored) = inner.restored.get_mut(&id) else {
+            return Ok(None);
+        };
+        match restored.state {
+            RestoredState::Answered => return Err(QuestionError::AlreadyAnswered),
+            RestoredState::Cancelled => return Err(QuestionError::Stale),
+            RestoredState::Open => {}
+        }
+        let trimmed = validate(&restored.questions, answers)?;
+        restored.state = RestoredState::Answered;
+        let (run, questions) = (restored.run, restored.questions.clone());
+        self.emit(SessionEvent::QuestionResolved {
+            run,
+            id,
+            outcome: QuestionOutcome::Answered,
+        });
+        Ok(Some(RestoredAnswer {
+            run,
+            questions,
+            answers: trimmed,
+        }))
+    }
+
+    /// Cancels every still-open restored question; returns the runs they belonged to.
+    pub(crate) fn cancel_restored(&self) -> Vec<RunId> {
+        let mut inner = self.lock();
+        let mut ids: Vec<QuestionId> = inner
+            .restored
+            .iter()
+            .filter(|(_, r)| r.state == RestoredState::Open)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        let mut runs = Vec::new();
+        for id in ids {
+            if let Some(r) = inner.restored.get_mut(&id) {
+                r.state = RestoredState::Cancelled;
+                runs.push(r.run);
+                self.emit(SessionEvent::QuestionResolved {
+                    run: r.run,
+                    id,
+                    outcome: QuestionOutcome::Cancelled,
+                });
+            }
+        }
+        runs
+    }
+
     /// Applies the user's answers. The first valid reply wins.
     ///
     /// A wrong count, a blank answer, or an option that was not offered leaves the request pending.
@@ -422,7 +564,15 @@ impl Questions {
         if self.events.send(event).is_err() {
             return None;
         }
-        inner.pending.insert(id, Pending { run, questions, reply });
+        inner.pending.insert(
+            id,
+            Pending {
+                run,
+                call_id: call_id.to_owned(),
+                questions,
+                reply,
+            },
+        );
         self.pending_changed(&inner, run);
         Some((id, answer))
     }

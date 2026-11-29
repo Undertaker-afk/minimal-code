@@ -4,6 +4,8 @@ Status on 2026-11-28 at `067d69f`. This compares the GPUI app (`crates/mc-fronte
 maintainer) with the backend surface in `mc-runtime`. It lists what each side already has and what each side still
 needs. Spec references: PLAN.md §12, §21 and §22.1.2.
 
+> **Update 2026-11-29 (wave 7):** pending questions and approvals now survive a restart (section 8, "Prompts across a restart").
+>
 > **Update 2026-11-29 (backend wave 6):** B1–B11 and B13 from section 6 are implemented on `main`. Only B12 (subagents and live task history) is still open. Each row in section 6 has an *Implemented:* note. In the matrix in section 4, every "BE" gap except subagents, `/btw`, goal mode, review, worktrees and per-hunk accept is now closed. The frontend can start milestone 1 (section 5, items 1–6). It should start from `mc_runtime::DesktopRuntime`, `SessionHandle`, the reference reducer `ChatView` + `apply`, and `mc_runtime::fixtures::build_turn()` for provider-free reducer tests.
 
 ## 1. Verdict
@@ -183,5 +185,15 @@ one to one.
   follow-up announces itself with `QueuedPromptStarted` before its `RunStarted`.
 - **Display limits** stay in the UI (`run::bounded`, `changes::bounded_patch`). The backend already bounds diffs.
   Keep both.
+- **Prompts across a restart:** a question or command approval that is open when a snapshot is saved is stored in
+  `SessionSnapshot::pending_prompts` (serde default; old snapshots load unchanged). On `Session::resume` the run is
+  still recorded as `Failed` (`INTERRUPTED_BY_RESTART`), but its prompt is not requeued; instead `QuestionAsked` /
+  `ApprovalRequested` fire again with the original run and ids, so the reducer shows the card as usual. The tool
+  future is gone, so there is no true continuation: `answer_question` / `respond_approval` start a **new run** whose
+  user message is the original prompt plus a note with the question and answer (or the approval verdict; an allowed
+  command is granted once, or as remembered, so the model's rerun does not ask again). Starting any other run first
+  cancels the card (`*Resolved` with `Cancelled`; a late answer is `Stale`) and puts the original prompt back at the
+  front of the held queue. An unanswered prompt survives further restarts. The SQLite chat store does not persist
+  `pending_prompts` yet.
 - **Secrets:** never put an API key into `Settings` or the UI state. Use `set_provider_api_key` and show only
   `CredentialStatus`.

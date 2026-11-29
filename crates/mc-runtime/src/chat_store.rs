@@ -1085,6 +1085,7 @@ fn load_reopened_from_conn(conn: &rusqlite::Connection, chat_id: &str) -> Result
         next_queue_id,
         last_finish,
         checklist: crate::checklist::ChecklistSnapshot::default(),
+        pending_prompts: Vec::new(),
     };
 
     Ok(Some(ReopenedChat { chat, snapshot }))
