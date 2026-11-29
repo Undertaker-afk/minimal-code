@@ -1,4 +1,5 @@
-//! The production workspace tool set: `read`, `search`, `edit`, `write`, `plan` and the opt-in `run` tool.
+//! The production workspace tool set: `read`, `search`, `edit`, `write`, `plan`, the session-only
+//! `ask`, and the opt-in `run` tool.
 //!
 //! `edit` and `write` stay registered whether or not [`ToolGrants::allow_write`] is set. The
 //! prompt-cache fingerprint is the serialized definitions, so dropping them would miss the cache
@@ -28,6 +29,7 @@ use serde_json::{Value, json};
 
 use crate::capture;
 use crate::checklist::{ChecklistBoard, PLAN_DESCRIPTION, plan_schema};
+use crate::question::{AskResponder, AskTool};
 
 /// Network-capable tools. Empty: the registry has `read`, `search`, `edit`, `write` and optional `run`.
 ///
@@ -132,19 +134,22 @@ impl Workspace {
         changes: Arc<Mutex<ChangeLog>>,
         checklist: Arc<ChecklistBoard>,
     ) -> Result<Self, String> {
-        Self::with_grants(root, approval, changes, checklist, ToolGrants::local())
+        Self::with_grants(root, approval, changes, checklist, ToolGrants::local(), None)
     }
 
     /// Like [`with_approval_log`](Self::with_approval_log) with explicit write and network grants.
     ///
     /// `edit` and `write` are always registered. Network tools are registered only when
     /// `grants.allow_network` is set; [`NETWORK_TOOLS`] is empty, so that branch adds nothing.
+    /// `ask` is registered only when `ask` is `Some`. Headless callers pass `None` and the tool
+    /// is absent, so a prompt cannot wait for a person.
     pub(crate) fn with_grants(
         root: &Path,
         approval: Option<Arc<dyn RunApproval>>,
         changes: Arc<Mutex<ChangeLog>>,
         checklist: Arc<ChecklistBoard>,
         grants: ToolGrants,
+        ask: Option<Arc<dyn AskResponder>>,
     ) -> Result<Self, String> {
         let fs = WorkspaceFs::new(root).map_err(|error| error.to_string())?;
         let mut tools_ctx = ToolContext::new(fs, Store::default());
@@ -178,6 +183,11 @@ impl Workspace {
         tools
             .register(Arc::new(PlanTool { board: checklist }))
             .map_err(|error| error.to_string())?;
+        if let Some(ask) = ask {
+            tools
+                .register(Arc::new(AskTool::new(ask)))
+                .map_err(|error| error.to_string())?;
+        }
         Ok(Self {
             registry: tools,
             changes,
@@ -361,6 +371,7 @@ mod tests {
                 Arc::new(Mutex::new(ChangeLog::new())),
                 Arc::new(ChecklistBoard::new()),
                 grants,
+                None,
             )
             .unwrap()
             .into_registry()
@@ -387,5 +398,9 @@ mod tests {
             "a network tool must be registered only inside the allow_network branch"
         );
         assert!(NETWORK_TOOLS.iter().all(|name| !names.contains(name)));
+        assert!(
+            !names.contains(&"ask"),
+            "ask is registered only when a responder is supplied"
+        );
     }
 }

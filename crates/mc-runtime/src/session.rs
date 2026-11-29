@@ -16,7 +16,10 @@
 //!   without an active run is idle. Calls that would make an illegal transition return a typed [`SessionError`].
 //! * **Steer** ([`Session::steer`]): guidance for the running turn, delivered at the next safe boundary (right after
 //!   the current tool results, or as a follow-up message if the model was about to stop). Steering works while a
-//!   tool awaits approval; it is refused once a cancel was requested.
+//!   tool awaits approval or a question; it is refused once a cancel was requested.
+//! * **Questions** ([`Session::answer_question`]): the `ask` tool blocks until the user answers, the run is
+//!   cancelled or the session shuts down. A pending question shows as [`RunState::AwaitingInput`]. Headless
+//!   agents do not register `ask`.
 //! * **Queue** ([`Session::queue`]): follow-up prompts that start, in order, when the current run finishes. They can
 //!   be listed, reordered and removed. Cancelling a run, or a run that fails, *holds* the queue: nothing starts until
 //!   [`Session::release_queue`]. A resumed session starts held, too. [`Session::queue_inputs`] queues the same
@@ -61,6 +64,7 @@ use crate::{
     approval::{ApprovalError, ApprovalId, ApprovalOutcome, ApprovalReply, ApprovalRequest, Approvals},
     checklist::{ChecklistEdit, ChecklistError, ChecklistView, EditOutcome},
     host::{AgentHost, HostConfig},
+    question::{Question, QuestionError, QuestionId, QuestionOutcome, Questions},
     snapshot::{
         QueueId, QueuedInput, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION, SessionId,
         SessionSnapshot, SessionSnapshotStore, TranscriptRecord, new_session_id,
@@ -87,7 +91,7 @@ pub enum Mode {
     /// Full toolset.
     #[default]
     Build,
-    /// Only `read`, `search` and `plan`. Edits, writes and shell commands are refused at dispatch.
+    /// Only `read`, `search`, `plan` and `ask`. Edits, writes and shell commands are refused at dispatch.
     Plan,
 }
 
@@ -242,6 +246,21 @@ pub enum SessionEvent {
         run: RunId,
         id: ApprovalId,
         outcome: ApprovalOutcome,
+    },
+    /// The model asked the user through `ask`. The tool stays blocked until [`Session::answer_question`]
+    /// answers it, the run is cancelled or the session closes (PLAN.md §21.2).
+    QuestionAsked {
+        run: RunId,
+        id: QuestionId,
+        call_id: String,
+        questions: Vec<Question>,
+    },
+    /// Request `id` of `run` is settled: answered, or cancelled because the run ended or the session shut down.
+    /// Clear its prompt. A later answer for it is rejected.
+    QuestionResolved {
+        run: RunId,
+        id: QuestionId,
+        outcome: QuestionOutcome,
     },
     /// The follow-up queue changed: the full list, in start order, and whether it is held.
     QueueChanged {
@@ -435,33 +454,52 @@ impl SessionEvents {
     }
 }
 
-/// The state of the active run, shared with the approval registry so a pending approval shows up as
-/// [`RunState::AwaitingApproval`]. Lock order: session state → approvals → tracker; the tracker never calls out
-/// except to send events, which it does under its lock so state events cannot be reordered.
+/// The state of the active run, shared with the approval and question registries. A pending approval
+/// shows as [`RunState::AwaitingApproval`]. A pending question, with no approval waiting, shows as
+/// [`RunState::AwaitingInput`]. Lock order: session state → approvals or questions → tracker. The
+/// tracker never calls out except to send events, which it does under its lock so state events cannot
+/// be reordered.
 pub(crate) struct RunTracker {
     events: UnboundedSender<SessionEvent>,
-    active: Mutex<Option<(RunId, RunState)>>,
+    active: Mutex<Option<ActiveRun>>,
+}
+
+struct ActiveRun {
+    run: RunId,
+    state: RunState,
+    approvals: usize,
+    questions: usize,
 }
 
 impl RunTracker {
-    fn new(events: UnboundedSender<SessionEvent>) -> Self {
+    pub(crate) fn new(events: UnboundedSender<SessionEvent>) -> Self {
         Self {
             events,
             active: Mutex::new(None),
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Option<(RunId, RunState)>> {
+    fn lock(&self) -> MutexGuard<'_, Option<ActiveRun>> {
         self.active.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn set(&self, active: &mut Option<(RunId, RunState)>, run: RunId, state: RunState) {
-        *active = Some((run, state));
+    fn set(&self, active: &mut Option<ActiveRun>, run: RunId, state: RunState) {
+        let (approvals, questions) = active
+            .as_ref()
+            .filter(|current| current.run == run)
+            .map(|current| (current.approvals, current.questions))
+            .unwrap_or((0, 0));
+        *active = Some(ActiveRun {
+            run,
+            state,
+            approvals,
+            questions,
+        });
         let _ = self.events.send(SessionEvent::RunState { run, state });
     }
 
     fn current(&self) -> Option<(RunId, RunState)> {
-        *self.lock()
+        self.lock().as_ref().map(|active| (active.run, active.state))
     }
 
     fn start(&self, run: RunId) {
@@ -472,7 +510,7 @@ impl RunTracker {
     /// Moves the active run `run` to `to` if that is legal.
     fn transition(&self, run: RunId, to: RunState) -> Result<(), SessionError> {
         let mut active = self.lock();
-        match *active {
+        match active.as_ref().map(|current| (current.run, current.state)) {
             Some((current, from)) if current == run => {
                 if !from.can_become(to) {
                     return Err(SessionError::InvalidTransition { from, to });
@@ -486,19 +524,45 @@ impl RunTracker {
 
     /// The approval registry reports how many requests of `run` are pending.
     pub(crate) fn approvals_pending(&self, run: RunId, pending: usize) {
-        let mut active = self.lock();
-        let next = match *active {
-            Some((current, RunState::Running)) if current == run && pending > 0 => RunState::AwaitingApproval,
-            Some((current, RunState::AwaitingApproval)) if current == run && pending == 0 => RunState::Running,
-            _ => return,
+        self.note_wait(run, true, pending);
+    }
+
+    /// The question registry reports how many requests of `run` are pending.
+    pub(crate) fn questions_pending(&self, run: RunId, pending: usize) {
+        self.note_wait(run, false, pending);
+    }
+
+    /// Approvals take the waiting state when both a command and a question are pending.
+    fn note_wait(&self, run: RunId, approvals: bool, pending: usize) {
+        let mut guard = self.lock();
+        let Some(active) = guard.as_mut() else {
+            return;
         };
-        self.set(&mut active, run, next);
+        if active.run != run || active.state == RunState::Cancelling || active.state.is_terminal() {
+            return;
+        }
+        if approvals {
+            active.approvals = pending;
+        } else {
+            active.questions = pending;
+        }
+        let next = if active.approvals > 0 {
+            RunState::AwaitingApproval
+        } else if active.questions > 0 {
+            RunState::AwaitingInput
+        } else {
+            RunState::Running
+        };
+        if active.state != next && active.state.can_become(next) {
+            active.state = next;
+            let _ = self.events.send(SessionEvent::RunState { run, state: next });
+        }
     }
 
     /// Ends run `run` in the terminal state `to`; the session is idle afterwards.
     fn finish(&self, run: RunId, to: RunState) {
         let mut active = self.lock();
-        if matches!(*active, Some((current, _)) if current == run) {
+        if active.as_ref().is_some_and(|current| current.run == run) {
             let _ = self.events.send(SessionEvent::RunState { run, state: to });
             *active = None;
         }
@@ -658,6 +722,7 @@ struct Shared {
     /// Optional `title` role; `None` still emits a local fallback title event.
     title_generator: Option<Arc<dyn TitleGenerator>>,
     approvals: Arc<Approvals>,
+    questions: Arc<Questions>,
     tracker: Arc<RunTracker>,
     state: Mutex<State>,
 }
@@ -750,6 +815,7 @@ impl Shared {
             finish: None,
         });
         self.approvals.begin_run(run);
+        self.questions.begin_run(run);
         if let Some(id) = queued {
             self.send(SessionEvent::QueuedPromptStarted { id, run });
         }
@@ -928,9 +994,12 @@ struct Channel {
     events: UnboundedSender<SessionEvent>,
     rx: UnboundedReceiver<SessionEvent>,
     approvals: Arc<Approvals>,
+    questions: Arc<Questions>,
     tracker: Arc<RunTracker>,
     /// The `run` policy to build the agent with (`None` keeps the allowlist-only behaviour).
     policy: Option<Arc<dyn RunApproval>>,
+    /// The `ask` responder. Always present for a session; headless agents pass `None` instead.
+    ask: Option<Arc<dyn crate::question::AskResponder>>,
 }
 
 /// A live agent session on one workspace: one prompt in flight, steer, queue, cancel, mode and model controls,
@@ -959,10 +1028,11 @@ impl Session {
         let init = Init::fresh(options)?;
         let channel = Self::channel(&config);
         let policy = channel.policy.clone();
+        let ask = channel.ask.clone();
         let (host, agent) = rt
             .spawn_blocking(move || {
                 let host = AgentHost::new(config)?;
-                let agent = host.build_agent_with(policy)?;
+                let agent = host.build_agent_with_ask(policy, ask)?;
                 Ok::<_, String>((host, agent))
             })
             .await
@@ -975,7 +1045,7 @@ impl Session {
         let init = Init::fresh(SessionOptions::default())?;
         let channel = Self::channel(&config);
         let host = AgentHost::new(config)?;
-        let agent = host.build_agent_with(channel.policy.clone())?;
+        let agent = host.build_agent_with_ask(channel.policy.clone(), channel.ask.clone())?;
         Ok(Self::from_parts(host, agent, rt, channel, init))
     }
 
@@ -1010,10 +1080,11 @@ impl Session {
 
         let channel = Self::channel(&config);
         let policy = channel.policy.clone();
+        let ask = channel.ask.clone();
         let (host, mut agent) = rt
             .spawn_blocking(move || {
                 let host = AgentHost::new(config)?;
-                let agent = host.build_agent_with(policy)?;
+                let agent = host.build_agent_with_ask(policy, ask)?;
                 Ok::<_, String>((host, agent))
             })
             .await
@@ -1126,15 +1197,19 @@ impl Session {
             Arc::clone(&tracker),
             config.project_grants.clone(),
         ));
+        let questions = Arc::new(Questions::new(events.clone(), Arc::clone(&tracker)));
         let policy = config
             .approve_commands
             .then(|| Arc::clone(&approvals) as Arc<dyn RunApproval>);
+        let ask = Some(Arc::clone(&questions) as Arc<dyn crate::question::AskResponder>);
         Channel {
             events,
             rx,
             approvals,
+            questions,
             tracker,
             policy,
+            ask,
         }
     }
 
@@ -1182,6 +1257,7 @@ impl Session {
             events: channel.events,
             title_generator,
             approvals: channel.approvals,
+            questions: channel.questions,
             tracker: channel.tracker,
             state: Mutex::new(state),
         });
@@ -1412,7 +1488,7 @@ impl Session {
 
     /// Steers the active run: `text` reaches the model at the next safe boundary, right after the current tool
     /// results (or as a follow-up message if the model was about to stop), without a wasted turn. Works while a
-    /// tool awaits approval. The delivery shows up as [`AgentEvent::UserMessage`] with
+    /// tool awaits approval or a question. The delivery shows up as [`AgentEvent::UserMessage`] with
     /// [`InjectKind::Steer`](mc_agent::InjectKind::Steer); a steer the run never delivered comes back in the
     /// run's [`RunSummary::undelivered`](mc_agent::RunSummary::undelivered) or as
     /// [`SessionEvent::SteerUndelivered`].
@@ -1472,6 +1548,7 @@ impl Session {
         };
         self.shared.cancel_run(run);
         self.shared.approvals.cancel_run(run);
+        self.shared.questions.cancel_run(run);
         Ok(run)
     }
 
@@ -1489,6 +1566,20 @@ impl Session {
         reply: impl Into<ApprovalReply>,
     ) -> Result<(), ApprovalError> {
         self.shared.approvals.respond(run, approval, reply.into())
+    }
+
+    /// Answers question `id` from [`SessionEvent::QuestionAsked`].
+    ///
+    /// `answers` has one string per question, in order. A question with options must be answered with one of
+    /// those strings. A question without options takes any non-empty text. The tool then returns one compact
+    /// line, for example `1: yes · 2: keep wrapper`.
+    ///
+    /// The first valid answer wins. A repeat is [`QuestionError::AlreadyAnswered`]. An answer that is late or
+    /// follows a cancel or shutdown is [`QuestionError::Stale`]. The wrong number of answers, an empty answer,
+    /// or an option that was not offered leaves the request pending. An id that was never issued is
+    /// [`QuestionError::Unknown`].
+    pub fn answer_question(&self, id: QuestionId, answers: Vec<String>) -> Result<(), QuestionError> {
+        self.shared.questions.answer(id, answers)
     }
 
     /// Exact commands remembered with [`Remember::Session`](crate::Remember::Session) or
@@ -1784,6 +1875,7 @@ impl Session {
             (s.running, s.task.take())
         };
         self.shared.approvals.close();
+        self.shared.questions.close();
         if let Some(run) = run {
             self.shared.cancel_run(run);
         }
@@ -1808,6 +1900,7 @@ impl Drop for Session {
             (s.running, was_closed)
         };
         self.shared.approvals.close();
+        self.shared.questions.close();
         if let Some(run) = run {
             self.shared.cancel_run(run);
         }
@@ -1882,6 +1975,7 @@ impl Drop for RunGuard {
             self.shared.save_locked(&mut s);
         }
         self.shared.approvals.close();
+        self.shared.questions.close();
         self.shared.send(SessionEvent::Agent {
             run: self.run,
             event: AgentEvent::Error { message: DETAIL.into() },
@@ -1972,6 +2066,7 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
     };
     let ((), finished) = tokio::join!(execute, forward);
     shared.approvals.end_run(run);
+    shared.questions.end_run(run);
     let finish_reason = match &finished {
         Some(AgentEvent::Finished(summary)) => Some(summary.reason.clone()),
         _ => None,

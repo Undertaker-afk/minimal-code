@@ -29,6 +29,7 @@ use mc_tokens::Usage;
 use tokio::runtime::{Builder, Handle};
 
 use crate::approval::{ApprovalId, ApprovalOutcome, ApprovalRequest};
+use crate::question::{Question, QuestionId, QuestionOutcome};
 use crate::session::{Mode, RunId, Session, SessionEvent, SessionEvents, SessionOptions};
 use crate::snapshot::{QueueId, QueuedPrompt, ResumeError, RunState, SessionId, SessionSnapshotStore};
 use crate::{HostConfig, UncommittedChange};
@@ -324,6 +325,16 @@ pub struct ApprovalPrompt {
     pub outcome: Option<ApprovalOutcome>,
 }
 
+/// A question prompt keyed by [`QuestionId`] and attached to a tool row through `call_id`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuestionPrompt {
+    pub id: QuestionId,
+    pub run: RunId,
+    pub call_id: String,
+    pub questions: Vec<Question>,
+    pub outcome: Option<QuestionOutcome>,
+}
+
 /// [`SessionEvent::Resumed`] projected into the view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResumeNotice {
@@ -361,6 +372,8 @@ pub struct ChatView {
     pub active_run: Option<RunId>,
     pub run_state: Option<RunState>,
     pub approvals: Vec<ApprovalPrompt>,
+    /// Question prompts, keyed by [`QuestionId`]. A steer does not clear a pending question.
+    pub questions: Vec<QuestionPrompt>,
     pub undelivered: Vec<String>,
     pub thinking: bool,
     pub reasoning: String,
@@ -392,6 +405,7 @@ impl ChatView {
             active_run: None,
             run_state: None,
             approvals: Vec::new(),
+            questions: Vec::new(),
             undelivered: Vec::new(),
             thinking: false,
             reasoning: String::new(),
@@ -442,6 +456,14 @@ impl ChatView {
     pub fn approvals_for_call<'a>(&'a self, call_id: &'a str) -> impl Iterator<Item = &'a ApprovalPrompt> + 'a {
         self.approvals.iter().filter(move |prompt| prompt.call_id == call_id)
     }
+
+    pub fn question(&self, id: QuestionId) -> Option<&QuestionPrompt> {
+        self.questions.iter().find(|prompt| prompt.id == id)
+    }
+
+    pub fn questions_for_call<'a>(&'a self, call_id: &'a str) -> impl Iterator<Item = &'a QuestionPrompt> + 'a {
+        self.questions.iter().filter(move |prompt| prompt.call_id == call_id)
+    }
 }
 
 /// Folds `event` into `view`. Unknown future variants should gain an arm here rather than a wildcard.
@@ -460,6 +482,13 @@ pub fn apply(view: &mut ChatView, event: &SessionEvent) {
         SessionEvent::Agent { run, event } => apply_agent(view, *run, event),
         SessionEvent::ApprovalRequested(request) => upsert_approval(view, request),
         SessionEvent::ApprovalResolved { run, id, outcome } => resolve_approval(view, *run, *id, *outcome),
+        SessionEvent::QuestionAsked {
+            run,
+            id,
+            call_id,
+            questions,
+        } => upsert_question(view, *run, *id, call_id, questions),
+        SessionEvent::QuestionResolved { run, id, outcome } => resolve_question(view, *run, *id, *outcome),
         SessionEvent::QueueChanged { items, held } => {
             view.queue = items.clone();
             view.queue_held = *held;
@@ -695,6 +724,37 @@ fn upsert_approval(view: &mut ChatView, request: &ApprovalRequest) {
         return;
     }
     view.approvals.push(prompt);
+}
+
+fn upsert_question(view: &mut ChatView, run: RunId, id: QuestionId, call_id: &str, questions: &[Question]) {
+    let prompt = QuestionPrompt {
+        id,
+        run,
+        call_id: call_id.to_owned(),
+        questions: questions.to_vec(),
+        outcome: None,
+    };
+    if let Some(existing) = view.questions.iter_mut().find(|item| item.id == id) {
+        let outcome = existing.outcome;
+        *existing = prompt;
+        existing.outcome = outcome;
+        return;
+    }
+    view.questions.push(prompt);
+}
+
+fn resolve_question(view: &mut ChatView, run: RunId, id: QuestionId, outcome: QuestionOutcome) {
+    if let Some(prompt) = view.questions.iter_mut().find(|item| item.id == id) {
+        prompt.outcome = Some(outcome);
+        return;
+    }
+    view.questions.push(QuestionPrompt {
+        id,
+        run,
+        call_id: String::new(),
+        questions: Vec::new(),
+        outcome: Some(outcome),
+    });
 }
 
 fn resolve_approval(view: &mut ChatView, run: RunId, id: ApprovalId, outcome: ApprovalOutcome) {
