@@ -63,8 +63,8 @@ mod change_record;
 pub use change_record::{ChangeKindRecord, ChangeRecord, ChangeRecordError, FileSnapshotRecord, TruncationRecord};
 pub use chat_store::{
     ArchiveFilter, CHAT_DEFAULT_PAGE, CHAT_PAGE_MAX, CHATS_MODULE, CHATS_SCHEMA_OWNER, ChatCursor, ChatListQuery,
-    ChatPage, ChatRecord, ChatSearchHit, ChatSearchQuery, ChatStoreError, NewChat, ReopenedChat, SqliteChatStore,
-    TranscriptPage, TranscriptRow, TranscriptRowPage, WorkspaceFilter, open_minimal_db,
+    ChatPage, ChatRecord, ChatSearchHit, ChatSearchQuery, ChatStatus, ChatStoreError, NewChat, ReopenedChat,
+    SqliteChatStore, TranscriptPage, TranscriptRow, TranscriptRowPage, WorkspaceFilter, open_minimal_db,
 };
 pub use history_store::SqliteHistoryStore;
 

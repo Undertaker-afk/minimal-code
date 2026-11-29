@@ -15,10 +15,10 @@ use mc_tokens::Usage;
 use thiserror::Error;
 
 use crate::{
-    session::{Mode, RunId},
+    session::{INTERRUPTED_BY_RESTART, Mode, RunId},
     snapshot::{
-        QueueId, QueuedPrompt, RunRecord, SNAPSHOT_VERSION, SessionSnapshot, SessionSnapshotStore, SnapshotError,
-        TranscriptRecord,
+        QueueId, QueuedPrompt, RunRecord, RunState, SNAPSHOT_VERSION, SessionSnapshot, SessionSnapshotStore,
+        SnapshotError, TranscriptRecord,
     },
 };
 
@@ -157,6 +157,26 @@ const CHANGES_JSON_MIGRATION: &str = "
 ALTER TABLE chats ADD COLUMN changes_json TEXT NOT NULL DEFAULT '[]';
 ";
 
+/// Per-chat status for the sidebar (frontend request 6), derived from the last run of the saved snapshot. The
+/// backfill mirrors [`ChatStatus::from_runs`] for chats saved before this column. Kept apart from the checklist
+/// and change-log migrations; the orchestrator renumbers on merge.
+const STATUS_MIGRATION: &str = "
+ALTER TABLE chats ADD COLUMN status TEXT NOT NULL DEFAULT 'idle'
+    CHECK (status IN ('idle', 'running', 'awaiting_approval', 'awaiting_input', 'failed', 'interrupted'));
+
+UPDATE chats SET status = CASE json_extract(runs_json, '$[#-1].state')
+    WHEN 'running' THEN 'running'
+    WHEN 'cancelling' THEN 'running'
+    WHEN 'awaiting_approval' THEN 'awaiting_approval'
+    WHEN 'awaiting_input' THEN 'awaiting_input'
+    WHEN 'cancelled' THEN 'interrupted'
+    WHEN 'failed' THEN CASE
+        WHEN json_extract(runs_json, '$[#-1].detail') = 'interrupted: the session closed before the run finished'
+            THEN 'interrupted'
+        ELSE 'failed' END
+    ELSE 'idle' END;
+";
+
 const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -172,6 +192,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 3,
         name: "chats_changes_json",
         sql: CHANGES_JSON_MIGRATION,
+    },
+    Migration {
+        version: 4,
+        name: "chats_status",
+        sql: STATUS_MIGRATION,
     },
 ];
 
@@ -209,6 +234,78 @@ pub enum ChatStoreError {
     Corrupt(String),
 }
 
+/// What a sidebar row shows for a chat without opening it. Derived from the last run in the saved snapshot.
+///
+/// The value is as of the last snapshot save. A live session's current state is `ChatView::run_state`; a save
+/// is not triggered by every approval or question, so a chat can read `Running` here while it waits for the user.
+/// A chat with no live session that still reads `Running` or `Awaiting*` lost its process mid-run:
+/// [`at_rest`](Self::at_rest) turns that into [`Interrupted`](Self::Interrupted).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChatStatus {
+    /// No run, or the last run finished normally.
+    Idle,
+    /// A run was in flight (or cancelling).
+    Running,
+    /// The run was blocked on a `run` command approval.
+    AwaitingApproval,
+    /// The run was blocked on an `ask` question.
+    AwaitingInput,
+    /// The last run failed (budget, refusal, provider error, guard).
+    Failed,
+    /// The user cancelled the last run, or the process stopped before it finished.
+    Interrupted,
+}
+
+impl ChatStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Running => "running",
+            Self::AwaitingApproval => "awaiting_approval",
+            Self::AwaitingInput => "awaiting_input",
+            Self::Failed => "failed",
+            Self::Interrupted => "interrupted",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "idle" => Self::Idle,
+            "running" => Self::Running,
+            "awaiting_approval" => Self::AwaitingApproval,
+            "awaiting_input" => Self::AwaitingInput,
+            "failed" => Self::Failed,
+            "interrupted" => Self::Interrupted,
+            _ => return None,
+        })
+    }
+
+    /// Status of a snapshot with these runs: decided by the last run only.
+    pub fn from_runs(runs: &[RunRecord]) -> Self {
+        let Some(last) = runs.last() else {
+            return Self::Idle;
+        };
+        match last.state {
+            RunState::Running | RunState::Cancelling => Self::Running,
+            RunState::AwaitingApproval => Self::AwaitingApproval,
+            RunState::AwaitingInput => Self::AwaitingInput,
+            RunState::Finished => Self::Idle,
+            RunState::Cancelled => Self::Interrupted,
+            RunState::Failed if last.detail.as_deref() == Some(INTERRUPTED_BY_RESTART) => Self::Interrupted,
+            RunState::Failed => Self::Failed,
+        }
+    }
+
+    /// The status to show for a chat that has no live session: a run that was still going when the process
+    /// stopped can not be going now.
+    pub fn at_rest(self) -> Self {
+        match self {
+            Self::Running | Self::AwaitingApproval | Self::AwaitingInput => Self::Interrupted,
+            other => other,
+        }
+    }
+}
+
 /// Metadata for one persisted chat.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatRecord {
@@ -224,6 +321,8 @@ pub struct ChatRecord {
     pub last_run: RunId,
     pub usage: Usage,
     pub usd: f64,
+    /// See [`ChatStatus`]. Chats saved before the status migration are backfilled from their last run.
+    pub status: ChatStatus,
 }
 
 /// Parameters for creating a new chat row.
@@ -376,7 +475,7 @@ pub struct ReopenedChat {
 
 const CHAT_COLUMNS: &str = "chat_id, workspace, title, model, mode, archived, \
     created_at_ms, updated_at_ms, turns, last_run, \
-    usage_input, usage_cache_write, usage_cache_read, usage_output, usage_reasoning, usd";
+    usage_input, usage_cache_write, usage_cache_read, usage_output, usage_reasoning, usd, status";
 
 /// SQLite persistence for chat metadata and append-only transcripts.
 #[derive(Clone, Debug)]
@@ -870,6 +969,7 @@ impl SessionSnapshotStore for SqliteChatStore {
         let runs_json = serde_json::to_string(&snapshot.runs).map_err(|e| SnapshotError::Io(e.to_string()))?;
         let queue_json = serde_json::to_string(&snapshot.queue).map_err(|e| SnapshotError::Io(e.to_string()))?;
         let changes_json = serde_json::to_string(&snapshot.changes).map_err(|e| SnapshotError::Io(e.to_string()))?;
+        let status = ChatStatus::from_runs(&snapshot.runs).as_str();
 
         // Serialize new transcript entries outside the lock? Inside tx we know stored_count,
         // or pre-serialize only once we check revision. Transaction holds lock briefly.
@@ -911,7 +1011,8 @@ impl SessionSnapshotStore for SqliteChatStore {
                         next_queue_id = ?16,
                         runs_json = ?17,
                         queue_json = ?18,
-                        changes_json = ?19
+                        changes_json = ?19,
+                        status = ?20
                      WHERE chat_id = ?1",
                     rusqlite::params![
                         chat_id,
@@ -933,6 +1034,7 @@ impl SessionSnapshotStore for SqliteChatStore {
                         runs_json,
                         queue_json,
                         changes_json,
+                        status,
                     ],
                 )?;
             } else {
@@ -942,12 +1044,12 @@ impl SessionSnapshotStore for SqliteChatStore {
                         chat_id, workspace, title, model, mode, archived,
                         created_at_ms, updated_at_ms, revision, turns, last_run,
                         usage_input, usage_cache_write, usage_cache_read, usage_output, usage_reasoning, usd,
-                        queue_held, next_queue_id, runs_json, queue_json, changes_json
+                        queue_held, next_queue_id, runs_json, queue_json, changes_json, status
                      ) VALUES (
                         ?1, ?2, ?3, ?4, ?5, 0,
                         ?6, ?6, ?7, ?8, ?9,
                         ?10, ?11, ?12, ?13, ?14, ?15,
-                        ?16, ?17, ?18, ?19, ?20
+                        ?16, ?17, ?18, ?19, ?20, ?21
                      )",
                     rusqlite::params![
                         chat_id,
@@ -970,6 +1072,7 @@ impl SessionSnapshotStore for SqliteChatStore {
                         runs_json,
                         queue_json,
                         changes_json,
+                        status,
                     ],
                 )?;
             }
@@ -1040,12 +1143,12 @@ fn load_reopened_from_conn(conn: &rusqlite::Connection, chat_id: &str) -> Result
     let row = conn
         .query_row(&sql, [chat_id], |r| {
             let chat = row_to_chat(r)?;
-            let revision_raw: i64 = r.get(16)?;
-            let queue_held_raw: i64 = r.get(17)?;
-            let next_queue_raw: i64 = r.get(18)?;
-            let runs_json: String = r.get(19)?;
-            let queue_json: String = r.get(20)?;
-            let changes_json: String = r.get(21)?;
+            let revision_raw: i64 = r.get(17)?;
+            let queue_held_raw: i64 = r.get(18)?;
+            let next_queue_raw: i64 = r.get(19)?;
+            let runs_json: String = r.get(20)?;
+            let queue_json: String = r.get(21)?;
+            let changes_json: String = r.get(22)?;
             Ok((
                 chat,
                 revision_raw,
@@ -1165,6 +1268,7 @@ fn row_to_chat(row: &Row<'_>) -> rusqlite::Result<ChatRecord> {
     let usage_cache_read: i64 = row.get(12)?;
     let usage_output: i64 = row.get(13)?;
     let usage_reasoning: i64 = row.get(14)?;
+    let status_raw: String = row.get(16)?;
 
     let conv = |col: usize, msg: &str| {
         rusqlite::Error::FromSqlConversionFailure(
@@ -1179,6 +1283,8 @@ fn row_to_chat(row: &Row<'_>) -> rusqlite::Result<ChatRecord> {
         "plan" => Mode::Plan,
         _ => return Err(conv(4, &format!("unknown mode {mode_raw}"))),
     };
+
+    let status = ChatStatus::parse(&status_raw).ok_or_else(|| conv(16, &format!("unknown status {status_raw}")))?;
 
     Ok(ChatRecord {
         chat_id: row.get(0)?,
@@ -1199,6 +1305,7 @@ fn row_to_chat(row: &Row<'_>) -> rusqlite::Result<ChatRecord> {
             reasoning: u32::try_from(usage_reasoning).map_err(|_| conv(14, "invalid usage_reasoning"))?,
         },
         usd: row.get(15)?,
+        status,
     })
 }
 
@@ -1588,5 +1695,98 @@ mod tests {
         let reopened = SqliteChatStore::open(&path).unwrap();
         user(&reopened, "old", "a brand new phrase");
         assert_eq!(search(&reopened, "brand").len(), 1);
+    }
+
+    fn run(state: RunState, detail: Option<&str>) -> RunRecord {
+        RunRecord {
+            run: 1,
+            prompt: "p".into(),
+            state,
+            detail: detail.map(str::to_owned),
+            finish: None,
+        }
+    }
+
+    #[test]
+    fn status_follows_the_last_run() {
+        assert_eq!(ChatStatus::from_runs(&[]), ChatStatus::Idle);
+        let cases = [
+            (run(RunState::Finished, None), ChatStatus::Idle),
+            (run(RunState::Running, None), ChatStatus::Running),
+            (run(RunState::Cancelling, None), ChatStatus::Running),
+            (run(RunState::AwaitingApproval, None), ChatStatus::AwaitingApproval),
+            (run(RunState::AwaitingInput, None), ChatStatus::AwaitingInput),
+            (run(RunState::Cancelled, None), ChatStatus::Interrupted),
+            (run(RunState::Failed, Some("budget")), ChatStatus::Failed),
+            (run(RunState::Failed, None), ChatStatus::Failed),
+            (
+                run(RunState::Failed, Some(INTERRUPTED_BY_RESTART)),
+                ChatStatus::Interrupted,
+            ),
+        ];
+        for (record, expected) in cases {
+            assert_eq!(
+                ChatStatus::from_runs(&[run(RunState::Failed, None), record.clone()]),
+                expected,
+                "{record:?}"
+            );
+            assert_eq!(ChatStatus::parse(expected.as_str()), Some(expected));
+        }
+        assert_eq!(ChatStatus::parse("bogus"), None);
+        assert_eq!(ChatStatus::Running.at_rest(), ChatStatus::Interrupted);
+        assert_eq!(ChatStatus::AwaitingApproval.at_rest(), ChatStatus::Interrupted);
+        assert_eq!(ChatStatus::AwaitingInput.at_rest(), ChatStatus::Interrupted);
+        assert_eq!(ChatStatus::Failed.at_rest(), ChatStatus::Failed);
+        assert_eq!(ChatStatus::Idle.at_rest(), ChatStatus::Idle);
+    }
+
+    #[test]
+    fn status_migration_backfills_from_the_last_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pre-status.db");
+        let state = |name: &str, detail: Option<&str>| {
+            let detail = detail.map_or("null".to_owned(), |text| format!("\"{text}\""));
+            format!(
+                "[{{\"run\":1,\"prompt\":\"p\",\"state\":\"finished\",\"detail\":null}},                  {{\"run\":2,\"prompt\":\"p\",\"state\":\"{name}\",\"detail\":{detail}}}]"
+            )
+        };
+        let rows = [
+            ("c-idle", "[]".to_owned()),
+            ("c-done", state("finished", None)),
+            ("c-run", state("running", None)),
+            ("c-approval", state("awaiting_approval", None)),
+            ("c-input", state("awaiting_input", None)),
+            ("c-failed", state("failed", Some("budget"))),
+            ("c-restart", state("failed", Some(INTERRUPTED_BY_RESTART))),
+            ("c-cancelled", state("cancelled", None)),
+        ];
+        {
+            let mut db = Database::open(&path, &[SchemaModule::new(CHATS_SCHEMA_OWNER, &MIGRATIONS[..3])]).unwrap();
+            db.transaction(|tx| -> Result<(), ChatStoreError> {
+                for (id, runs) in &rows {
+                    tx.execute(
+                        "INSERT INTO chats (chat_id, title, model, mode, created_at_ms, updated_at_ms, runs_json)
+                         VALUES (?1, 't', 'm', 'build', 1, 1, ?2)",
+                        rusqlite::params![id, runs],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+        let store = SqliteChatStore::open(&path).unwrap();
+        let expected = [
+            ("c-idle", ChatStatus::Idle),
+            ("c-done", ChatStatus::Idle),
+            ("c-run", ChatStatus::Running),
+            ("c-approval", ChatStatus::AwaitingApproval),
+            ("c-input", ChatStatus::AwaitingInput),
+            ("c-failed", ChatStatus::Failed),
+            ("c-restart", ChatStatus::Interrupted),
+            ("c-cancelled", ChatStatus::Interrupted),
+        ];
+        for (id, status) in expected {
+            assert_eq!(store.get(id).unwrap().unwrap().status, status, "{id}");
+        }
     }
 }
