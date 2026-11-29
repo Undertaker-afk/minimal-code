@@ -42,8 +42,8 @@ pub use approval::{
 };
 pub use catalog::{
     Catalog, CatalogError, CatalogFetcher, CatalogModel, EndpointForm, FetchPolicy, Known, ModelOrigin, ModelOverride,
-    OpenAiApi, ProbeKey, ProtocolAdapter, ReqwestFetcher, adapter_for, build_provider, overrides_from_json,
-    overrides_from_models_toml, request_url,
+    OpenAiApi, ProbeKey, ProtocolAdapter, RegistryError, ReqwestFetcher, adapter_for, build_provider,
+    overrides_from_json, overrides_from_models_toml, registry_from_catalog, request_url,
 };
 pub use checklist::{
     ChecklistEdit, ChecklistError, ChecklistItemSnapshot, ChecklistItemStatus, ChecklistSnapshot, ChecklistView,
