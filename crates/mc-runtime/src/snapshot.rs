@@ -26,6 +26,7 @@ use mc_agent::{Entry, FinishReason};
 use mc_tokens::Usage;
 use serde::{Deserialize, Serialize};
 
+use crate::change_record::ChangeRecord;
 use crate::checklist::ChecklistSnapshot;
 use crate::session::{Mode, RunId};
 
@@ -208,6 +209,10 @@ pub struct SessionSnapshot {
     /// Session task list. Older snapshots omit it and resume with an empty checklist.
     #[serde(default, skip_serializing_if = "ChecklistSnapshot::is_empty")]
     pub checklist: ChecklistSnapshot,
+    /// Uncommitted `edit`/`write` changes (the `undo_call`/`undo_path` targets) in apply order, so they survive
+    /// resume. Older snapshots omit it and resume with an empty log.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<ChangeRecord>,
 }
 
 impl SessionSnapshot {
@@ -484,6 +489,7 @@ mod tests {
             next_queue_id: 2,
             last_finish: Some(FinishReason::Done),
             checklist: ChecklistSnapshot::default(),
+            changes: Vec::new(),
         }
     }
 

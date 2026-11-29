@@ -58,7 +58,9 @@ pub use mc_attach::{
 };
 pub use question::{Question, QuestionError, QuestionId, QuestionOutcome};
 mod capture;
+mod change_record;
 
+pub use change_record::{ChangeKindRecord, ChangeRecord, ChangeRecordError, FileSnapshotRecord, TruncationRecord};
 pub use chat_store::{
     ArchiveFilter, CHAT_DEFAULT_PAGE, CHAT_PAGE_MAX, CHATS_MODULE, CHATS_SCHEMA_OWNER, ChatCursor, ChatListQuery,
     ChatPage, ChatRecord, ChatSearchHit, ChatSearchQuery, ChatStoreError, NewChat, ReopenedChat, SqliteChatStore,

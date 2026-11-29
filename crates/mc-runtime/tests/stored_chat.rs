@@ -102,6 +102,7 @@ fn snapshot(runs: Vec<RunRecord>, transcript: Vec<TranscriptRecord>) -> SessionS
         next_queue_id: 1,
         last_finish: None,
         checklist: Default::default(),
+        changes: Vec::new(),
     }
 }
 

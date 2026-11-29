@@ -46,6 +46,8 @@ use std::{
 use mc_agent::{Agent, AgentEvent, AgentHandle, AssistantBlock, Entry, FinishReason, RestoredTotals, Transcript};
 use mc_attach::{AttachmentError, AttachmentLimits, MediaCaps, UserInput, validate_turn};
 use mc_changes::UncommittedChange;
+
+use crate::change_record::ChangeRecord;
 use mc_checklist::ChecklistItem;
 use mc_llm::ContentBlock;
 use mc_tokens::{Usage, cache_hit_ratio};
@@ -889,6 +891,7 @@ impl Shared {
             next_queue_id: s.next_queue_id,
             last_finish: s.last_finish.clone(),
             checklist: self.host.checklist().to_snapshot(),
+            changes: self.host.uncommitted_changes().iter().map(ChangeRecord::from).collect(),
         }
     }
 
@@ -1074,6 +1077,12 @@ impl Session {
         store: Option<Arc<dyn SessionSnapshotStore>>,
     ) -> Result<(Self, SessionEvents), ResumeError> {
         snapshot.validate()?;
+        let changes = snapshot
+            .changes
+            .iter()
+            .map(ChangeRecord::decode)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| ResumeError::InvalidSnapshot(error.to_string()))?;
         if !same_workspace(&snapshot.workspace, &config.root) {
             return Err(ResumeError::WorkspaceMismatch {
                 snapshot: snapshot.workspace,
@@ -1111,6 +1120,7 @@ impl Session {
             )
             .map_err(|e| ResumeError::InvalidSnapshot(e.to_string()))?;
         agent.set_plan_mode(snapshot.mode.is_plan());
+        host.install_changes(changes);
         host.checklist()
             .install(&snapshot.checklist)
             .map_err(|error| ResumeError::InvalidSnapshot(error.to_string()))?;
@@ -1171,6 +1181,14 @@ impl Session {
             last_run,
             turns,
         });
+        let restored = session.shared.host.uncommitted_changes();
+        if let Some(last) = restored.last() {
+            session.shared.send(SessionEvent::ChangesUpdated {
+                run: last_run,
+                call_id: last.call_id.clone(),
+                changes: restored,
+            });
+        }
         {
             let s = session.shared.lock();
             if !s.queue.is_empty() {
@@ -1304,14 +1322,30 @@ impl Session {
     ///
     /// This is not undo. [`undo_call`](Self::undo_call) restores the files and only then drops the record.
     pub fn rollback_uncommitted(&self, call_id: &str) -> Vec<UncommittedChange> {
-        self.shared.host.rollback_uncommitted(call_id)
+        let removed = self.shared.host.rollback_uncommitted(call_id);
+        if !removed.is_empty() {
+            self.save_changes();
+        }
+        removed
+    }
+
+    /// Queues a snapshot after the change log moved outside a run, so the stored log matches.
+    fn save_changes(&self) {
+        let mut s = self.shared.lock();
+        if !s.closed {
+            self.shared.save_locked(&mut s);
+        }
     }
 
     /// Drops one path from a call in the projection. Does not read or write workspace files.
     ///
     /// This is not undo. [`undo_path`](Self::undo_path) restores that file and only then drops its record.
     pub fn rollback_uncommitted_path(&self, call_id: &str, relative_path: &str) -> Option<UncommittedChange> {
-        self.shared.host.rollback_uncommitted_path(call_id, relative_path)
+        let removed = self.shared.host.rollback_uncommitted_path(call_id, relative_path);
+        if removed.is_some() {
+            self.save_changes();
+        }
+        removed
     }
 
     /// Restores every file of `call_id` to its pre-edit bytes, then drops that call's records.
@@ -1340,7 +1374,7 @@ impl Session {
     fn undo(&self, call_id: &str, path: Option<&str>) -> Result<UndoReport, UndoFailure> {
         // Held across the restore. Dropping it at the last statement keeps a prompt from starting
         // while files are in motion (a guard's lifetime would otherwise end at its last read).
-        let guard = self.shared.lock();
+        let mut guard = self.shared.lock();
         if guard.closed {
             return Err(UndoFailure::Closed);
         }
@@ -1354,6 +1388,7 @@ impl Session {
             call_id: call_id.to_owned(),
             changes: self.shared.host.uncommitted_changes(),
         });
+        self.shared.save_locked(&mut guard);
         drop(guard);
         Ok(report)
     }
