@@ -26,6 +26,7 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 | `attachments.rs` | Dateien anhängen (nur die Pfade, noch kein Versand) |
 | `chat.rs` | Chats und Nachrichten mit stabilen Chat-IDs und Entwürfen (nur im Speicher) |
 | `chat_management.rs` | Dialoge zum Umbenennen und Löschen |
+| `shortcuts.rs` | Einziger Ort für Tastenkürzel und ihre Beschriftung: Cmd auf macOS, sonst Ctrl |
 | `run.rs` | Lokale Werkzeugaufrufe und Abschlussgründe nach den Backend-Begriffen; begrenzte Ausgabe, keine Backend-Abhängigkeit |
 | `run_view.rs` | Zusammengefasste Werkzeugschritte mit einer aktuellen Aktivitätszeile, scrollbaren Details, Exit-Code und Laufabschluss; Fortsetzen noch deaktiviert |
 | `approval.rs` | Lokale Befehlsfreigabe pro Anfrage; einmalige Entscheidung, Stopp bleibt nicht freigegeben |
@@ -73,6 +74,19 @@ ein oder aus. Öffnen und Erstellen klappen die betroffene Gruppe auf. Das Plus
 am Projektkopf öffnet die Startseite mit diesem Ordner. Die Mock-Chats sind
 auf zwei Projekte und „No project“ verteilt.
 
+„New project“ (Ordner-Plus neben „New chat“) öffnet den Ordnerdialog des
+Systems. Das Projekt erscheint sofort ganz oben, auch ohne Chats, und die
+Startseite öffnet sich mit diesem Ordner. Ein vorhandener Ordner wird nicht
+doppelt angelegt und behält seinen Platz. Abbrechen ändert nichts. Alles nur
+im Speicher.
+
+Jede Chat-Zeile zeigt das Alter der letzten Nachricht („now“, „5m“, „2h“,
+„3d“) und vor dem Titel den Status mit eigener Form und eigenem Namen:
+Pause = Waiting for approval, Ladekreis = Running, Warndreieck = Failed
+(letzter Lauf endete mit Fehler). Rangfolge in dieser Reihenfolge. Der
+„…“-Knopf erscheint nur bei Hover, Fokus in der Zeile oder beim offenen Chat.
+Der Titel-Tooltip erscheint nur, wenn der Titel gekürzt ist.
+
 Im Zeilenmenü und per Rechtsklick lassen sich Chats umbenennen oder löschen.
 Beim Umbenennen speichert Enter. Esc bricht ab und leere Namen werden abgewiesen.
 Löschen erfordert einen Klick zur Bestätigung. Enter löscht nie. Beim Löschen
@@ -108,6 +122,8 @@ Backend-Verbindung.
 - Keine Demotexte. Fehlende Werte als „–“.
 
 ## Tastenkürzel
+
+Auf macOS gilt Cmd statt Ctrl.
 
 Ctrl+N neuer Chat · Ctrl+K suchen/Befehle · Ctrl+, Einstellungen · Ctrl+B Seitenleiste · Enter senden ·
 Shift+Enter neue Zeile · Esc schließt das Menü, die Einstellungen oder die Änderungsansicht

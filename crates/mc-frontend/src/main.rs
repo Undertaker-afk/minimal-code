@@ -17,6 +17,7 @@ mod mock;
 mod run;
 mod run_view;
 mod settings;
+mod shortcuts;
 mod sidebar;
 mod sidebar_size;
 mod theme;
@@ -97,6 +98,16 @@ impl App {
             next_frame: None,
         };
         app.focus_prompt(window, cx);
+        // Keeps the sidebar's relative times current.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(30)).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         app
     }
 
@@ -283,11 +294,12 @@ impl App {
     /// The window's own title bar: the sidebar button and the open chat's title.
     fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = palette(cx);
-        let (icon, tooltip) = if self.sidebar_size.is_open() {
-            (IconName::PanelLeftClose, "Hide sidebar (Ctrl+B)")
+        let (icon, action) = if self.sidebar_size.is_open() {
+            (IconName::PanelLeftClose, "Hide sidebar")
         } else {
-            (IconName::PanelLeftOpen, "Show sidebar (Ctrl+B)")
+            (IconName::PanelLeftOpen, "Show sidebar")
         };
+        let tooltip = format!("{action} ({})", shortcuts::label(shortcuts::TOGGLE_SIDEBAR));
         let title = self.chats.active().map(|chat| chat.title.clone());
         let folder = self.chats.active().and_then(|chat| chat.project_folder.as_ref());
         TitleBar::new().child(
@@ -408,12 +420,7 @@ fn main() {
         };
         theme::install(mode, cx);
         changes_view::bind_keys(cx);
-        cx.bind_keys([
-            KeyBinding::new("ctrl-k", OpenPalette, None),
-            KeyBinding::new("ctrl-,", OpenSettings, None),
-            KeyBinding::new("ctrl-n", NewChat, None),
-            KeyBinding::new("ctrl-b", ToggleSidebar, None),
-        ]);
+        cx.bind_keys(shortcuts::bindings());
 
         // Quit the process when the window is closed.
         cx.on_window_closed(|cx, _| {

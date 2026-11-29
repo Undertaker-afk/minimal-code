@@ -6,6 +6,7 @@ use crate::changes::ChangedFile;
 use crate::run::{FinishReason, ToolCall, ToolState};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Draft {
@@ -106,6 +107,14 @@ impl Message {
     }
 }
 
+/// What the sidebar reports about a chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatStatus {
+    WaitingForApproval,
+    Running,
+    Failed,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChatId(pub usize);
 
@@ -123,6 +132,8 @@ pub struct Chat {
     /// First message of the active run. Only mock data starts runs for now.
     pub active_run: Option<usize>,
     pub expanded_tool_groups: HashSet<String>,
+    /// When the chat was created or got its newest message.
+    pub updated: SystemTime,
 }
 
 impl Chat {
@@ -138,6 +149,7 @@ impl Chat {
             changes_panel: None,
             active_run: None,
             expanded_tool_groups: HashSet::new(),
+            updated: SystemTime::now(),
         }
     }
 
@@ -160,6 +172,28 @@ impl Chat {
 
     pub fn is_running(&self) -> bool {
         self.active_run.is_some()
+    }
+
+    /// A pending approval wins over running, running over an earlier failure.
+    pub fn status(&self) -> Option<ChatStatus> {
+        if let Some(start) = self.active_run {
+            let waiting =
+                self.messages.iter().skip(start).any(
+                    |message| matches!(&message.author, Author::Approval(request) if request.decision().is_none()),
+                );
+            return Some(if waiting {
+                ChatStatus::WaitingForApproval
+            } else {
+                ChatStatus::Running
+            });
+        }
+        // A newer user message supersedes the last run's end.
+        let end = self
+            .messages
+            .iter()
+            .rev()
+            .find(|message| matches!(message.author, Author::User | Author::Finished(_)))?;
+        matches!(end.author, Author::Finished(FinishReason::Error(_))).then_some(ChatStatus::Failed)
     }
 
     /// The newest live event owns the status line. A pending approval takes its place.
@@ -206,6 +240,7 @@ impl Chat {
             keep
         });
         self.messages.push(Message::finished(FinishReason::Interrupted));
+        self.updated = SystemTime::now();
         true
     }
 }
@@ -221,6 +256,9 @@ pub struct Chats {
     list: Vec<Chat>,
     next_id: usize,
     collapsed_projects: HashSet<Option<PathBuf>>,
+    /// Folders added with "New project", with their place in the creation order.
+    /// They keep their group without chats.
+    projects: Vec<(PathBuf, usize)>,
     start_draft: Draft,
     /// The last folder chosen on the start page, reused for subsequent chats.
     pub new_project_folder: Option<PathBuf>,
@@ -251,21 +289,50 @@ impl Chats {
         &self.list
     }
 
+    /// Newest first: a group counts from its newest chat, or from when it was added.
     pub fn project_groups(&self) -> Vec<ProjectGroup<'_>> {
+        let chats = self
+            .list
+            .iter()
+            .map(|chat| (chat.id.0, chat.project_folder.as_deref(), Some(chat)));
+        let projects = self
+            .projects
+            .iter()
+            .map(|(folder, order)| (*order, Some(folder.as_path()), None));
+        let mut entries: Vec<_> = chats.chain(projects).collect();
+        entries.sort_by_key(|&(order, ..)| std::cmp::Reverse(order));
         let mut groups: Vec<ProjectGroup<'_>> = Vec::new();
-        for chat in self.list.iter().rev() {
-            let folder = chat.project_folder.as_deref();
-            if let Some(group) = groups.iter_mut().find(|group| group.folder == folder) {
-                group.chats.push(chat);
-            } else {
-                groups.push(ProjectGroup {
-                    folder,
-                    chats: vec![chat],
-                    collapsed: self.collapsed_projects.contains(&chat.project_folder),
+        for (_, folder, chat) in entries {
+            let index = groups
+                .iter()
+                .position(|group| group.folder == folder)
+                .unwrap_or_else(|| {
+                    groups.push(ProjectGroup {
+                        folder,
+                        chats: Vec::new(),
+                        collapsed: self.collapsed_projects.contains(&folder.map(Path::to_path_buf)),
+                    });
+                    groups.len() - 1
                 });
-            }
+            groups[index].chats.extend(chat);
         }
         groups
+    }
+
+    /// Adds the folder's group, or expands the one it already has.
+    pub fn add_project(&mut self, folder: PathBuf) {
+        let key = Some(folder.clone());
+        self.collapsed_projects.remove(&key);
+        if self.projects.iter().any(|(project, _)| *project == folder) {
+            return;
+        }
+        // A folder that already has chats keeps its place.
+        let mut order = 0;
+        if !self.list.iter().any(|chat| chat.project_folder == key) {
+            order = self.next_id;
+            self.next_id += 1;
+        }
+        self.projects.push((folder, order));
     }
 
     pub fn toggle_project(&mut self, folder: Option<PathBuf>) {
@@ -374,7 +441,11 @@ impl Chats {
             return false;
         };
         let folder = self.list.remove(index).project_folder;
-        if !self.list.iter().any(|chat| chat.project_folder == folder) {
+        let added = self
+            .projects
+            .iter()
+            .any(|(project, _)| Some(project) == folder.as_ref());
+        if !added && !self.list.iter().any(|chat| chat.project_folder == folder) {
             self.collapsed_projects.remove(&folder);
         }
         if self.active == Some(id) {
@@ -396,6 +467,7 @@ impl Chats {
         if let Some(chat) = self.active_mut() {
             chat.draft = Draft::default();
             chat.messages.push(message);
+            chat.updated = SystemTime::now();
         } else {
             // A message of files only is named after the first one.
             let title = if text.is_empty() { &message.files[0] } else { text };
@@ -587,7 +659,7 @@ mod tests {
         chats.send("no folder", Vec::new());
         assert!(chats.active().unwrap().project_folder.is_none());
         chats.start_new();
-        let folder = PathBuf::from(r"D:\Projects\parser");
+        let folder = PathBuf::from("projects/parser");
         chats.new_project_folder = Some(folder.clone());
         chats.send("with folder", Vec::new());
         assert_eq!(chats.active().unwrap().project_folder, Some(folder.clone()));
@@ -595,7 +667,7 @@ mod tests {
         assert_eq!(chats.new_project_folder, Some(folder.clone()));
         chats.send("next", Vec::new());
         assert_eq!(chats.active().unwrap().project_folder, Some(folder.clone()));
-        chats.new_project_folder = Some(r"D:\Projects\other".into());
+        chats.new_project_folder = Some("projects/other".into());
         chats.select(ChatId(1));
         assert_eq!(chats.active().unwrap().project_folder, Some(folder));
         chats.select(ChatId(0));
@@ -712,6 +784,67 @@ mod tests {
         chats.start_new();
         chats.send("new chat in a", Vec::new());
         assert!(!chats.project_groups()[0].collapsed);
+    }
+
+    #[test]
+    fn a_new_project_shows_without_chats_on_top_and_never_twice() {
+        use std::path::PathBuf;
+
+        let old = PathBuf::from("projects/old");
+        let new = PathBuf::from("projects/new");
+        let mut chats = Chats {
+            new_project_folder: Some(old.clone()),
+            ..Chats::default()
+        };
+        chats.send("in old", Vec::new());
+        chats.start_new();
+        chats.new_project_folder = None;
+        chats.send("unfiled", Vec::new());
+        let folders = |chats: &Chats| -> Vec<_> {
+            chats
+                .project_groups()
+                .iter()
+                .map(|group| (group.folder.map(ToOwned::to_owned), group.chats.len()))
+                .collect()
+        };
+
+        chats.add_project(old.clone());
+        assert_eq!(folders(&chats), [(None, 1), (Some(old.clone()), 1)]);
+        chats.add_project(new.clone());
+        chats.add_project(new.clone());
+        assert_eq!(
+            folders(&chats),
+            [(Some(new.clone()), 0), (None, 1), (Some(old.clone()), 1)]
+        );
+
+        // Added projects stay, also after their last chat is deleted.
+        chats.delete(ChatId(0));
+        assert_eq!(folders(&chats), [(Some(new), 0), (None, 1), (Some(old), 0)]);
+    }
+
+    #[test]
+    fn status_prefers_approval_over_running_and_clears_an_old_failure() {
+        use super::{Author, ChatStatus, Message};
+        use crate::approval::{Approval, Decision};
+        use crate::run::FinishReason;
+
+        let mut chat = Chat::titled("status", vec![Message::user("go")]);
+        assert_eq!(chat.status(), None);
+        chat.messages
+            .push(Message::finished(FinishReason::Error("offline".into())));
+        chat.messages.push(Message::changes());
+        assert_eq!(chat.status(), Some(ChatStatus::Failed));
+        chat.active_run = Some(chat.messages.len());
+        assert_eq!(chat.status(), Some(ChatStatus::Running));
+        chat.messages.push(Message::approval(Approval::new("cargo test", ".")));
+        assert_eq!(chat.status(), Some(ChatStatus::WaitingForApproval));
+        let Some(Author::Approval(request)) = chat.messages.last_mut().map(|message| &mut message.author) else {
+            panic!("missing approval");
+        };
+        request.answer(Decision::Denied);
+        assert_eq!(chat.status(), Some(ChatStatus::Running));
+        chat.stop();
+        assert_eq!(chat.status(), None);
     }
 
     #[test]
