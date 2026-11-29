@@ -9,7 +9,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
-use crate::theme::{control, palette, radius, space, text};
+use crate::theme::{DRAWER_TINT_OPACITY, control, palette, radius, space, text};
 use crate::{App, attachments, backdrop};
 
 /// The widest the input field and the messages get.
@@ -19,7 +19,9 @@ pub const FLOAT_GAP: f32 = space::S4;
 
 impl App {
     pub(crate) fn composer(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_empty = self.prompt.read(cx).value().trim().is_empty() && self.chats.draft().attachments.is_empty();
+        let draft = self.chats.draft();
+        let is_empty =
+            self.prompt.read(cx).value().trim().is_empty() && draft.attachments.is_empty() && draft.images.is_empty();
         let is_focused = self.prompt.focus_handle(cx).is_focused(window);
         let target = self.chats.active_id();
         let on_start_page = target.is_none();
@@ -43,18 +45,17 @@ impl App {
                     this.pick_files(window, cx);
                 }
             }));
-        let input = div()
-            .min_w_0()
-            .px(px(space::S1))
-            .child(Textarea::new(&self.prompt).appearance(false).text_size(px(text::INPUT)));
-        // Recording needs audio capture and the backend; neither exists yet.
-        let voice = Button::new("voice")
-            .outline()
-            .rounded(px(radius::FULL))
-            .size(px(control::ROUND_SMALL))
-            .icon(IconName::Mic)
-            .tooltip("Voice messages are coming soon")
-            .disabled(true);
+        let app = cx.entity().downgrade();
+        let input = div().min_w_0().px(px(space::S1)).child(
+            Textarea::new(&self.prompt)
+                .appearance(false)
+                .text_size(px(text::INPUT))
+                // Files and pictures become attachments; text pastes as usual.
+                .on_paste(move |item, window, cx| {
+                    app.update(cx, |this, cx| this.paste_attachments(item, window, cx))
+                        .unwrap_or(false)
+                }),
+        );
         let send = Button::new("send")
             .primary()
             .rounded(px(radius::FULL))
@@ -84,16 +85,10 @@ impl App {
                     .gap(px(space::S2))
                     .child(attach)
                     .child(div().flex_1())
-                    .child(voice)
                     .child(send),
             )
         } else {
-            controls
-                .items_end()
-                .child(attach)
-                .child(input.flex_1())
-                .child(voice)
-                .child(send)
+            controls.items_end().child(attach).child(input.flex_1()).child(send)
         };
 
         // The same frosted glass on both pages.
@@ -107,5 +102,43 @@ impl App {
             .border_color(edge)
             .children(self.attachment_chips(cx))
             .child(controls)
+            .children(on_start_page.then(|| self.project_drawer(cx)))
+    }
+
+    /// The start page's project choice: a drawer along the input field's bottom
+    /// edge, on the same glass.
+    fn project_drawer(&self, cx: &mut Context<Self>) -> Div {
+        let colors = palette(cx);
+        let folder = self.chats.new_project_folder.as_deref();
+        let label = folder.map_or_else(|| "Choose project folder".into(), attachments::file_name);
+        let tooltip = folder.map_or_else(
+            || "Choose project folder".into(),
+            |path| path.to_string_lossy().into_owned(),
+        );
+        div()
+            .relative()
+            .flex()
+            // Out to the pane's border, past its padding.
+            .mx(px(-space::S3))
+            .mb(px(-space::S3))
+            .mt(px(space::S1))
+            .px(px(space::S2))
+            .py(px(space::S1))
+            .border_t_1()
+            .border_color(colors.border)
+            .rounded_b(px(radius::LG - backdrop::EDGE))
+            .bg(colors.surface.opacity(DRAWER_TINT_OPACITY))
+            .child(
+                Button::new("choose-project-folder")
+                    .custom(backdrop::glass_button(cx))
+                    .max_w_full()
+                    .h(px(control::ROW))
+                    .px(px(space::S3))
+                    .rounded(px(radius::FULL))
+                    .icon(IconName::Folder)
+                    .label(label)
+                    .tooltip(tooltip)
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_project_folder(window, cx))),
+            )
     }
 }

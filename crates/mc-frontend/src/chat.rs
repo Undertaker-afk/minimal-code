@@ -12,6 +12,8 @@ use std::time::SystemTime;
 pub struct Draft {
     pub text: String,
     pub attachments: Vec<PathBuf>,
+    /// Pasted pictures. They have no file, so their data is kept here.
+    pub images: Vec<gpui_kit::Image>,
 }
 
 impl Draft {
@@ -20,6 +22,12 @@ impl Draft {
             if !self.attachments.contains(&path) {
                 self.attachments.push(path);
             }
+        }
+    }
+
+    pub fn add_image(&mut self, image: gpui_kit::Image) {
+        if !self.images.contains(&image) {
+            self.images.push(image);
         }
     }
 }

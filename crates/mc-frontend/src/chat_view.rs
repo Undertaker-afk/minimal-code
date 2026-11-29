@@ -64,28 +64,6 @@ impl App {
             )
             .child(headline)
             .child(self.composer(window, cx))
-            .child({
-                let folder = self.chats.new_project_folder.as_ref();
-                let button = Button::new("choose-project-folder")
-                    .custom(backdrop::glass_button(cx))
-                    .icon(IconName::Folder)
-                    .rounded(px(radius::FULL))
-                    .px(px(space::S4))
-                    .h(px(control::ROW - 2. * backdrop::EDGE))
-                    .label(
-                        folder
-                            .map(|path| attachments::file_name(path))
-                            .unwrap_or_else(|| "Choose project folder".into()),
-                    )
-                    .tooltip(
-                        folder
-                            .map(|path| path.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| "Choose project folder".into()),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_project_folder(window, cx)));
-                // Frosted, so the moving dots do not cross the label.
-                backdrop::surface(radius::FULL, cx).child(button)
-            })
     }
 
     /// Brings the open chat's message list in line with its messages. Called
