@@ -689,3 +689,60 @@ fn version_two_database_upgrades_and_keeps_its_chats() {
         snap.checklist
     );
 }
+
+#[test]
+fn pending_prompts_roundtrip_and_corrupt_values_are_typed_errors() {
+    let store = SqliteChatStore::open_in_memory().unwrap();
+    let mut snap = sample_snapshot("sess-pp", PathBuf::from("/w"));
+    snap.pending_prompts = vec![
+        mc_runtime::PendingPrompt::Question {
+            run: 1,
+            id: 3,
+            call_id: "c1".into(),
+            questions: vec![mc_runtime::Question {
+                text: "Which?".into(),
+                options: vec!["a".into(), "b".into()],
+            }],
+        },
+        mc_runtime::PendingPrompt::Approval {
+            run: 1,
+            id: 4,
+            call_id: "c2".into(),
+            command: "cargo test".into(),
+            cwd: PathBuf::from("/w"),
+        },
+    ];
+    store.save_snapshot(&snap).unwrap();
+    assert_eq!(
+        store.load_snapshot("sess-pp").unwrap().unwrap().pending_prompts,
+        snap.pending_prompts
+    );
+
+    // Answered prompts disappear on the next save.
+    snap.revision += 1;
+    snap.pending_prompts.clear();
+    store.save_snapshot(&snap).unwrap();
+    assert!(
+        store
+            .load_snapshot("sess-pp")
+            .unwrap()
+            .unwrap()
+            .pending_prompts
+            .is_empty()
+    );
+
+    store
+        .database()
+        .lock()
+        .unwrap()
+        .connection()
+        .execute(
+            "UPDATE chats SET pending_prompts_json = '{bad' WHERE chat_id = 'sess-pp'",
+            [],
+        )
+        .unwrap();
+    match store.load_snapshot("sess-pp") {
+        Err(SnapshotError::Corrupt(m)) => assert!(m.contains("pending_prompts_json"), "{m}"),
+        other => panic!("expected a corrupt error, got {other:?}"),
+    }
+}

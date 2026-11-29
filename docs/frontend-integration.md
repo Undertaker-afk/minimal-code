@@ -207,8 +207,8 @@ one to one.
   user message is the original prompt plus a note with the question and answer (or the approval verdict; an allowed
   command is granted once, or as remembered, so the model's rerun does not ask again). Starting any other run first
   cancels the card (`*Resolved` with `Cancelled`; a late answer is `Stale`) and puts the original prompt back at the
-  front of the held queue. An unanswered prompt survives further restarts. The SQLite chat store does not persist
-  `pending_prompts` yet.
+  front of the held queue. An unanswered prompt survives further restarts. The SQLite chat store persists them in
+  `pending_prompts_json` (chats schema v8).
 - **Secrets:** never put an API key into `Settings` or the UI state. Use `set_provider_api_key` and show only
   `CredentialStatus`.
 

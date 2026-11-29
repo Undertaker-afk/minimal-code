@@ -184,6 +184,11 @@ UPDATE chats SET status = CASE json_extract(runs_json, '$[#-1].state')
     ELSE 'idle' END;
 ";
 
+/// Questions and approvals open at save time ([`crate::PendingPrompt`]), so they come back on resume.
+const PENDING_PROMPTS_MIGRATION: &str = "
+ALTER TABLE chats ADD COLUMN pending_prompts_json TEXT NOT NULL DEFAULT '[]';
+";
+
 /// Tombstones for deleted chats (frontend request 7): a snapshot saved after `delete` must not bring the chat back.
 /// Kept apart from the checklist, change-log and status migrations; the orchestrator renumbers on merge.
 const DELETED_CHATS_MIGRATION: &str = "
@@ -234,6 +239,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 7,
         name: "chats_title_is_user",
         sql: TITLE_IS_USER_MIGRATION,
+    },
+    Migration {
+        version: 8,
+        name: "chats_pending_prompts",
+        sql: PENDING_PROMPTS_MIGRATION,
     },
 ];
 
@@ -1059,6 +1069,8 @@ impl SessionSnapshotStore for SqliteChatStore {
             .map_err(|_| SnapshotError::Io("checklist revision exceeds i64".into()))?;
         let changes_json = serde_json::to_string(&snapshot.changes).map_err(|e| SnapshotError::Io(e.to_string()))?;
         let status = ChatStatus::from_runs(&snapshot.runs).as_str();
+        let pending_prompts_json =
+            serde_json::to_string(&snapshot.pending_prompts).map_err(|e| SnapshotError::Io(e.to_string()))?;
 
         // Serialize new transcript entries outside the lock? Inside tx we know stored_count,
         // or pre-serialize only once we check revision. Transaction holds lock briefly.
@@ -1107,7 +1119,8 @@ impl SessionSnapshotStore for SqliteChatStore {
                         checklist_json = ?19,
                         checklist_revision = ?20,
                         changes_json = ?21,
-                        status = ?22
+                        status = ?22,
+                        pending_prompts_json = ?23
                      WHERE chat_id = ?1",
                     rusqlite::params![
                         chat_id,
@@ -1132,6 +1145,7 @@ impl SessionSnapshotStore for SqliteChatStore {
                         checklist_revision,
                         changes_json,
                         status,
+                        pending_prompts_json,
                     ],
                 )?;
             } else {
@@ -1142,12 +1156,12 @@ impl SessionSnapshotStore for SqliteChatStore {
                         created_at_ms, updated_at_ms, revision, turns, last_run,
                         usage_input, usage_cache_write, usage_cache_read, usage_output, usage_reasoning, usd,
                         queue_held, next_queue_id, runs_json, queue_json, checklist_json, checklist_revision, changes_json,
-                        status
+                        status, pending_prompts_json
                      ) VALUES (
                         ?1, ?2, ?3, ?4, ?5, 0,
                         ?6, ?6, ?7, ?8, ?9,
                         ?10, ?11, ?12, ?13, ?14, ?15,
-                        ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23
+                        ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24
                      )",
                     rusqlite::params![
                         chat_id,
@@ -1173,6 +1187,7 @@ impl SessionSnapshotStore for SqliteChatStore {
                         checklist_revision,
                         changes_json,
                         status,
+                        pending_prompts_json,
                     ],
                 )?;
             }
@@ -1249,7 +1264,8 @@ fn is_deleted(conn: &rusqlite::Connection, chat_id: &str) -> Result<bool, ChatSt
 
 fn load_reopened_from_conn(conn: &rusqlite::Connection, chat_id: &str) -> Result<Option<ReopenedChat>, ChatStoreError> {
     let sql = format!(
-        "SELECT {CHAT_COLUMNS}, revision, queue_held, next_queue_id, runs_json, queue_json, checklist_json, changes_json
+        "SELECT {CHAT_COLUMNS}, revision, queue_held, next_queue_id, runs_json, queue_json, checklist_json, changes_json,
+                pending_prompts_json
          FROM chats WHERE chat_id = ?1"
     );
     let row = conn
@@ -1262,6 +1278,7 @@ fn load_reopened_from_conn(conn: &rusqlite::Connection, chat_id: &str) -> Result
             let queue_json: String = r.get(21)?;
             let checklist_json: String = r.get(22)?;
             let changes_json: String = r.get(23)?;
+            let pending_prompts_json: String = r.get(24)?;
             Ok((
                 chat,
                 revision_raw,
@@ -1271,12 +1288,22 @@ fn load_reopened_from_conn(conn: &rusqlite::Connection, chat_id: &str) -> Result
                 queue_json,
                 checklist_json,
                 changes_json,
+                pending_prompts_json,
             ))
         })
         .optional()?;
 
-    let Some((chat, revision_raw, queue_held_raw, next_queue_raw, runs_json, queue_json, checklist_json, changes_json)) =
-        row
+    let Some((
+        chat,
+        revision_raw,
+        queue_held_raw,
+        next_queue_raw,
+        runs_json,
+        queue_json,
+        checklist_json,
+        changes_json,
+        pending_prompts_json,
+    )) = row
     else {
         return Ok(None);
     };
@@ -1296,6 +1323,8 @@ fn load_reopened_from_conn(conn: &rusqlite::Connection, chat_id: &str) -> Result
 
     let changes: Vec<crate::ChangeRecord> =
         serde_json::from_str(&changes_json).map_err(|e| ChatStoreError::Corrupt(format!("changes_json: {e}")))?;
+    let pending_prompts: Vec<crate::PendingPrompt> = serde_json::from_str(&pending_prompts_json)
+        .map_err(|e| ChatStoreError::Corrupt(format!("pending_prompts_json: {e}")))?;
 
     let mut stmt = conn.prepare(
         "SELECT chat_id, seq, run_id, turn, entry_kind, payload_json, created_at_ms
@@ -1329,7 +1358,7 @@ fn load_reopened_from_conn(conn: &rusqlite::Connection, chat_id: &str) -> Result
         next_queue_id,
         last_finish,
         checklist,
-        pending_prompts: Vec::new(),
+        pending_prompts,
         changes,
     };
 
