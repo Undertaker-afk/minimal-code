@@ -214,7 +214,10 @@ impl TuiState {
                     self.output.push('\n');
                 }
             }
-            AgentEvent::ToolArgsDelta { .. } | AgentEvent::ToolProgress { .. } | AgentEvent::TurnDone { .. } => {}
+            AgentEvent::ToolArgsDelta { .. }
+            | AgentEvent::ToolProgress { .. }
+            | AgentEvent::TurnDone { .. }
+            | AgentEvent::PatchPreview { .. } => {}
         }
     }
 

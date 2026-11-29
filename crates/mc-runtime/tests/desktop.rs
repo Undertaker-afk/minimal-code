@@ -158,6 +158,7 @@ fn agent_shape(event: &AgentEvent) -> String {
         }
         AgentEvent::Usage { .. } => "usage".to_owned(),
         AgentEvent::TurnDone { .. } => "turn".to_owned(),
+        AgentEvent::PatchPreview { id, .. } => format!("preview {id}"),
         AgentEvent::Finished(summary) => format!("finished {}", finish_name(&summary.reason)),
         other => format!("agent {other:?}"),
     }
@@ -350,11 +351,11 @@ fn scripted_build_turn_matches_the_fixture_and_reduces() {
         }
     }
 
-    assert_eq!(
-        canonical_shape(&live),
-        shape(&build_turn()),
-        "live events diverged from the fixture"
-    );
+    let mut labels = canonical_shape(&live);
+    let previews = labels.iter().filter(|label| label.starts_with("preview ")).count();
+    assert!(previews >= 1, "edit streamed no preview: {labels:?}");
+    labels.retain(|label| !label.starts_with("preview "));
+    assert_eq!(labels, shape(&build_turn()), "live events diverged from the fixture");
     let body = std::fs::read_to_string(directory.path().join("note.txt")).unwrap();
     assert!(body.contains("beta"), "{body}");
 
@@ -366,6 +367,9 @@ fn scripted_build_turn_matches_the_fixture_and_reduces() {
     assert!(view.tool(RUN_CALL).unwrap().elapsed.is_some());
     assert_eq!(view.tool(RUN_CALL).unwrap().state, ToolRowState::Succeeded);
     assert_eq!(view.tool(EDIT_CALL).unwrap().state, ToolRowState::Succeeded);
+    let edit_preview = view.tool(EDIT_CALL).unwrap().preview.as_ref().unwrap();
+    assert_eq!(edit_preview.path.as_deref(), Some("note.txt"));
+    assert!(view.tool(READ_CALL).unwrap().preview.is_none());
     assert_eq!(
         view.approval(APPROVAL_ID).unwrap().outcome,
         Some(ApprovalOutcome::Allowed)
@@ -617,6 +621,112 @@ fn checklist_changed_replaces_the_header_list() {
     );
     assert_eq!(view.checklist_revision, 5);
     assert_eq!(view.checklist, vec![replacement]);
+}
+
+#[test]
+fn tool_row_keeps_the_latest_edit_preview() {
+    use mc_agent::{PatchEvent, TagRef};
+    use mc_patch::{ParseError, ParseErrorKind, Span};
+
+    fn section(path: &str, tag: TagRef) -> PatchEvent {
+        PatchEvent::SectionStart {
+            path: path.to_owned(),
+            tag,
+            span: Span::default(),
+        }
+    }
+
+    let mut view = ChatView::new("mock-a");
+    apply(
+        &mut view,
+        &SessionEvent::Agent {
+            run: 1,
+            event: AgentEvent::ToolStarted {
+                id: "e1".into(),
+                name: "edit".into(),
+            },
+        },
+    );
+    let start = section("src/a.py", TagRef::New);
+    apply(
+        &mut view,
+        &SessionEvent::Agent {
+            run: 1,
+            event: AgentEvent::PatchPreview {
+                id: "e1".into(),
+                event: start.clone(),
+            },
+        },
+    );
+    let preview = view.tool("e1").unwrap().preview.clone().unwrap();
+    assert_eq!(preview.path.as_deref(), Some("src/a.py"));
+    assert_eq!(preview.tag, Some(TagRef::New));
+    assert_eq!(preview.event, start);
+
+    let row = PatchEvent::BodyRow {
+        text: "hi".into(),
+        span: Span::default(),
+    };
+    apply(
+        &mut view,
+        &SessionEvent::Agent {
+            run: 1,
+            event: AgentEvent::PatchPreview {
+                id: "e1".into(),
+                event: row.clone(),
+            },
+        },
+    );
+    let preview = view.tool("e1").unwrap().preview.clone().unwrap();
+    assert_eq!(preview.path.as_deref(), Some("src/a.py"));
+    assert_eq!(preview.tag, Some(TagRef::New));
+    assert_eq!(preview.event, row);
+
+    let next = section("src/b.rs", TagRef::Placeholder("00FF".into()));
+    apply(
+        &mut view,
+        &SessionEvent::Agent {
+            run: 1,
+            event: AgentEvent::PatchPreview {
+                id: "e1".into(),
+                event: next.clone(),
+            },
+        },
+    );
+    let err = PatchEvent::Error {
+        error: ParseError {
+            kind: ParseErrorKind::Unexpected,
+            message: "nope".into(),
+            span: Span::default(),
+        },
+    };
+    apply(
+        &mut view,
+        &SessionEvent::Agent {
+            run: 1,
+            event: AgentEvent::PatchPreview {
+                id: "e1".into(),
+                event: err.clone(),
+            },
+        },
+    );
+    let preview = view.tool("e1").unwrap().preview.clone().unwrap();
+    assert_eq!(preview.path.as_deref(), Some("src/b.rs"));
+    assert_eq!(preview.tag, Some(TagRef::Placeholder("00FF".into())));
+    assert_eq!(preview.event, err);
+
+    apply(
+        &mut view,
+        &SessionEvent::Agent {
+            run: 1,
+            event: AgentEvent::ToolStarted {
+                id: "e2".into(),
+                name: "read".into(),
+            },
+        },
+    );
+    assert!(view.tool("e2").unwrap().preview.is_none());
+    assert_eq!(&view.tool("e1").unwrap().preview.as_ref().unwrap().event, &err);
 }
 
 #[test]

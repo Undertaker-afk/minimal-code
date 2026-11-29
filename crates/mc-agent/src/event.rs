@@ -1,6 +1,7 @@
 //! Events the loop emits to any front-end (GPUI app, headless JSON, ACP).
 
 use mc_llm::StopReason;
+use mc_patch::PatchEvent;
 use mc_tokens::Usage;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
@@ -24,6 +25,12 @@ pub enum ResultOrigin {
     /// Never ran: invalid arguments, unknown tool, truncated or refused response.
     Rejected,
 }
+
+/// Decoded patch text kept for one `edit` preview.
+///
+/// Past this the loop emits one [`PatchEvent::Error`] and drops the parser. The call still receives every
+/// argument byte; only the preview is bounded.
+pub const PREVIEW_BYTE_CAP: usize = 256 * 1024;
 
 /// Result-token threshold above which a tool row is flagged as expensive for the UI (PLAN.md §12.5).
 ///
@@ -136,6 +143,17 @@ pub enum AgentEvent {
     ToolArgsDelta {
         id: String,
         delta: String,
+    },
+    /// One streaming parse event for an `edit` call (PLAN.md §8.6, §12.3).
+    ///
+    /// Emitted only while that call's arguments stream, including the flush when the call ends. Other tools
+    /// do not build a parser. A preview error never fails the call; execution decides.
+    ///
+    /// [`PatchEvent::SectionStart`] carries the path and the header tag. Looking that tag up in the snapshot
+    /// store (current version, stale, unseen) is deferred: this loop does not hold the store.
+    PatchPreview {
+        id: String,
+        event: PatchEvent,
     },
     /// Execution of the call started (dependencies settled).
     ToolRunning {

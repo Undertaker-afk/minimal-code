@@ -4,6 +4,7 @@ use std::{fmt, sync::Arc, time::Instant};
 
 use futures_util::StreamExt;
 use mc_llm::{CacheBreakpoint, CacheScope, ContentBlock, Event, OpaqueBlock, Provider, Request, StopReason};
+use mc_patch::{JsonPatchStream, ParseError, ParseErrorKind, PatchEvent, Span};
 use mc_tokens::{LedgerEvent, ModelPrice, ModelRegistry, Tokenizer, Usage};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -11,7 +12,10 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     budget::{Budget, BudgetState},
     control::{AgentHandle, Control},
-    event::{AgentEvent, EventSink, FinishReason, InjectKind, ResultOrigin, RunSummary, TokenCount, ToolTokens},
+    event::{
+        AgentEvent, EventSink, FinishReason, InjectKind, PREVIEW_BYTE_CAP, ResultOrigin, RunSummary, TokenCount,
+        ToolTokens,
+    },
     guard::{
         self, Disposition, MAX_CALLS_PER_MESSAGE, ParsedCall, RepeatGuard, RepeatVerdict, RepetitionConfig,
         RepetitionWatchdog, StreamKind, WatchdogFactory, loop_hint,
@@ -634,10 +638,13 @@ impl Agent {
                         },
                     );
                     out.blocks.push(Block::Call(out.drafts.len()));
+                    // The parser exists only for `edit`. Every other tool pays an empty `Option`.
+                    let preview = (name == "edit").then(EditPreview::new);
                     out.drafts.push(Draft {
                         id,
                         name,
                         args: String::new(),
+                        preview,
                         ended: false,
                     });
                 }
@@ -653,14 +660,21 @@ impl Agent {
                     if let Some(w) = watchdog.as_mut() {
                         verdict = w.observe(StreamKind::ToolArgs, &id, &delta);
                     }
-                    if let Some(d) = out.drafts.iter_mut().rev().find(|d| d.id == id) {
-                        d.args.push_str(&delta);
-                    }
+                    let preview = match out.drafts.iter().rposition(|d| d.id == id) {
+                        Some(index) => out.drafts[index].push_args(&delta),
+                        None => Vec::new(),
+                    };
+                    emit_preview(tx, &id, preview);
                 }
                 Event::ToolCallEnd { id, .. } => {
-                    if let Some(d) = out.drafts.iter_mut().rev().find(|d| d.id == id) {
-                        d.ended = true;
-                    }
+                    let preview = match out.drafts.iter().rposition(|d| d.id == id) {
+                        Some(index) => {
+                            out.drafts[index].ended = true;
+                            out.drafts[index].finish_preview()
+                        }
+                        None => Vec::new(),
+                    };
+                    emit_preview(tx, &id, preview);
                 }
                 Event::Usage(u) => {
                     // Providers send partial usage (Anthropic: input first, output last); fields never
@@ -1017,6 +1031,18 @@ fn emit(tx: &EventSink, event: AgentEvent) {
     let _ = tx.send(event);
 }
 
+fn emit_preview(tx: &EventSink, id: &str, events: Vec<PatchEvent>) {
+    for event in events {
+        emit(
+            tx,
+            AgentEvent::PatchPreview {
+                id: id.to_owned(),
+                event,
+            },
+        );
+    }
+}
+
 fn record_call(ledger: &dyn LedgerSink, turn: u32, tool: &str, args: &Value, result: &ToolResult, counter: &Counter) {
     let info = &result.ledger;
     ledger.record(LedgerEvent::Call(mc_tokens::ledger::ToolCallEvent {
@@ -1082,11 +1108,102 @@ enum Block {
     Call(usize),
 }
 
+/// Incremental `edit` preview. Dropped after a wire error, the byte cap, or [`EditPreview::finish`].
+///
+/// Failures become [`PatchEvent::Error`] and stop this preview only. The draft's `args` string, which execution
+/// parses, is never rewritten here. Tag lookup against the snapshot store is deferred: the loop has no store.
+struct EditPreview {
+    stream: JsonPatchStream,
+    stopped: bool,
+}
+
+impl EditPreview {
+    fn new() -> Self {
+        Self {
+            stream: JsonPatchStream::new(),
+            stopped: false,
+        }
+    }
+
+    fn feed(&mut self, delta: &str) -> Vec<PatchEvent> {
+        if self.stopped {
+            return Vec::new();
+        }
+        let used = self.stream.decoded().len();
+        if used.saturating_add(delta.len()) > PREVIEW_BYTE_CAP {
+            self.stopped = true;
+            return vec![preview_error(
+                used,
+                format!("edit preview stopped after {PREVIEW_BYTE_CAP} bytes"),
+            )];
+        }
+        match self.stream.feed(delta) {
+            Ok(events) => events,
+            Err(err) => {
+                self.stopped = true;
+                vec![preview_error(self.stream.decoded().len(), err.to_string())]
+            }
+        }
+    }
+
+    fn finish(mut self) -> Vec<PatchEvent> {
+        if self.stopped {
+            return Vec::new();
+        }
+        match self.stream.finish() {
+            Ok(events) => events,
+            Err(err) => vec![preview_error(self.stream.decoded().len(), err.to_string())],
+        }
+    }
+}
+
+/// A JSON or cap failure reported on the preview channel. `Unexpected` is the parser's generic kind; the
+/// message is the wire error, not an Appendix C parse line.
+fn preview_error(at: usize, message: String) -> PatchEvent {
+    PatchEvent::Error {
+        error: ParseError {
+            kind: ParseErrorKind::Unexpected,
+            message,
+            span: Span {
+                start_byte: at,
+                end_byte: at,
+                start_line: 1,
+                end_line: 1,
+            },
+        },
+    }
+}
+
 struct Draft {
     id: String,
     name: String,
     args: String,
+    /// `Some` only when `name` is `edit`.
+    preview: Option<EditPreview>,
     ended: bool,
+}
+
+impl Draft {
+    /// Appends `delta` to the real arguments and, for `edit`, returns any new preview events.
+    fn push_args(&mut self, delta: &str) -> Vec<PatchEvent> {
+        self.args.push_str(delta);
+        let Some(mut preview) = self.preview.take() else {
+            return Vec::new();
+        };
+        let events = preview.feed(delta);
+        if !preview.stopped {
+            self.preview = Some(preview);
+        }
+        events
+    }
+
+    /// Flushes the parser at the end of the call. A stopped preview yields nothing.
+    fn finish_preview(&mut self) -> Vec<PatchEvent> {
+        match self.preview.take() {
+            Some(preview) => preview.finish(),
+            None => Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
