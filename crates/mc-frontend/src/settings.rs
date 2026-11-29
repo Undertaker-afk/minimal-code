@@ -1,13 +1,17 @@
 //! Settings for the current run. Provider values are only applied on Save.
 
+mod catalog;
+
 use std::cell::Cell;
 
+use catalog::{Catalog, ModelItem, Pick, ProviderItem};
 use gpui_kit::component::{
-    Icon, IconName, Selectable, Theme, ThemeMode, WindowExt,
+    Disableable as _, Icon, IconName, Selectable, Theme, ThemeMode, WindowExt,
     button::{Button, ButtonVariants},
     input::{Input, InputContentType, InputEvent, InputState},
     scroll::Scrollbar,
     scroll::ScrollbarMode,
+    select::{SearchableVec, Select, SelectEvent, SelectState},
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -19,6 +23,8 @@ use crate::theme::{
 };
 
 const THEME: &str = "Theme";
+const PROVIDER: &str = "Provider";
+const CATALOG_MODEL: &str = "Model";
 const BASE_URL: &str = "Provider base URL";
 const API_KEY: &str = "API key";
 const MODEL: &str = "Model name";
@@ -80,7 +86,7 @@ impl Category {
         let titles: &[_] = match self {
             // The options are searchable too.
             Self::Appearance => &[THEME_SECTION, THEME, "Dark", "Light"],
-            Self::Providers => &[PROVIDER_SECTION, BASE_URL, API_KEY, MODEL],
+            Self::Providers => &[PROVIDER_SECTION, PROVIDER, CATALOG_MODEL, BASE_URL, API_KEY, MODEL],
         };
         titles.iter().any(|title| self.shows(query, title))
     }
@@ -134,9 +140,105 @@ struct SettingsView {
     error: Option<&'static str>,
     /// A close was refused because of an unsaved draft.
     close_blocked: bool,
+    /// Created once the catalog is loaded.
+    provider_select: Option<Entity<SelectState<SearchableVec<ProviderItem>>>>,
+    model_select: Option<Entity<SelectState<SearchableVec<ModelItem>>>>,
+    pick: Option<Pick>,
+    /// A typed key was cleared because another provider was picked.
+    key_cleared: bool,
 }
 
 impl SettingsView {
+    /// Starts the one download of this run, or a retry after a failure.
+    fn load_catalog(&mut self, cx: &mut Context<Self>) {
+        if matches!(cx.try_global::<Catalog>(), Some(Catalog::Loading | Catalog::Loaded(_))) {
+            return;
+        }
+        cx.set_global(Catalog::Loading);
+        let download = cx.background_spawn(async { catalog::fetch() });
+        cx.spawn(async move |_, cx| {
+            let catalog = match download.await {
+                Ok(providers) => Catalog::Loaded(providers.into()),
+                Err(message) => Catalog::Failed(message),
+            };
+            cx.update(|cx| cx.set_global(catalog));
+        })
+        .detach();
+    }
+
+    fn providers_loaded<'a>(&self, cx: &'a gpui_kit::App) -> Option<&'a std::rc::Rc<[catalog::Provider]>> {
+        match cx.try_global::<Catalog>() {
+            Some(Catalog::Loaded(providers)) => Some(providers),
+            _ => None,
+        }
+    }
+
+    /// Prefills the fields for a catalog provider; Custom keeps them for manual entry.
+    /// A typed key never moves silently to another provider.
+    fn choose_provider(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pick == Some(pick) {
+            return;
+        }
+        self.pick = Some(pick);
+        self.model_select = None;
+        if let Pick::Provider(index) = pick
+            && let Some(provider) = self.providers_loaded(cx).and_then(|providers| providers.get(index))
+        {
+            let base_url = provider.api.clone().unwrap_or_default();
+            let items = SearchableVec::new(catalog::model_items(&provider.models));
+            self.base_url
+                .update(cx, |state, cx| state.set_value(base_url, window, cx));
+            self.model.update(cx, |state, cx| state.set_value("", window, cx));
+            let select = cx.new(|cx| SelectState::new(items, None, window, cx).searchable(true));
+            cx.subscribe_in(&select, window, |this, _, event: &SelectEvent<_>, window, cx| {
+                if let SelectEvent::Confirm(Some(index)) = event {
+                    this.choose_model(*index, window, cx);
+                }
+            })
+            .detach();
+            self.model_select = Some(select);
+        }
+        if !self.api_key.read(cx).value().is_empty() {
+            self.api_key.update(cx, |state, cx| state.set_value("", window, cx));
+            self.key_cleared = true;
+        }
+        cx.notify();
+    }
+
+    fn choose_model(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Pick::Provider(provider)) = self.pick else {
+            return;
+        };
+        let id = self
+            .providers_loaded(cx)
+            .and_then(|providers| providers.get(provider)?.models.get(index))
+            .map(|model| model.id.clone());
+        if let Some(id) = id {
+            self.model.update(cx, |state, cx| state.set_value(id, window, cx));
+        }
+    }
+
+    /// Creates the provider picker the first time the catalog is there.
+    fn provider_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.provider_select.is_some() {
+            return;
+        }
+        let Some(items) = self
+            .providers_loaded(cx)
+            .map(|providers| catalog::provider_items(providers))
+        else {
+            return;
+        };
+        let select = cx.new(|cx| SelectState::new(SearchableVec::new(items), None, window, cx).searchable(true));
+        cx.subscribe_in(&select, window, |this, _, event: &SelectEvent<_>, window, cx| {
+            if let SelectEvent::Confirm(Some(pick)) = event {
+                this.choose_provider(*pick, window, cx);
+            }
+        })
+        .detach();
+        self.provider_select = Some(select);
+    }
+
     fn is_dirty(&self, cx: &gpui_kit::App) -> bool {
         self.app.read(cx).settings.differs_from(
             &self.base_url.read(cx).value(),
@@ -163,6 +265,7 @@ impl SettingsView {
         self.close_blocked = false;
         self.error = None;
         self.revealed = false;
+        self.key_cleared = false;
         self.api_key.update(cx, |state, cx| state.set_masked(true, window, cx));
         cx.notify();
     }
@@ -171,6 +274,12 @@ impl SettingsView {
         let saved = &self.app.read(cx).settings;
         let values = [saved.base_url.clone(), saved.api_key.clone(), saved.model.clone()];
         self.set_fields(values, window, cx);
+        // The picks belonged to the draft.
+        self.pick = None;
+        self.model_select = None;
+        if let Some(select) = &self.provider_select {
+            select.update(cx, |state, cx| state.set_selected_index(None, window, cx));
+        }
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -367,19 +476,102 @@ impl SettingsView {
         )))
     }
 
+    /// The Models.dev pickers; manual entry below works in every state.
+    fn catalog_rows(&self, cx: &mut Context<Self>) -> Vec<(&'static str, SharedString, AnyElement)> {
+        let (description, control) = match cx.try_global::<Catalog>() {
+            Some(Catalog::Loaded(providers)) => {
+                let description = match self.pick {
+                    Some(Pick::Provider(index)) => providers.get(index).map(|provider| provider.details().into()),
+                    _ => None,
+                };
+                let control = self.provider_select.as_ref().map(|select| {
+                    Select::new(select)
+                        .min_h(px(control::ROW))
+                        .placeholder("Choose a provider")
+                        .search_placeholder("Search providers")
+                        .accessibility_label(PROVIDER)
+                        .into_any_element()
+                });
+                (
+                    description.unwrap_or_else(|| "From Models.dev, or Custom to enter everything yourself.".into()),
+                    control,
+                )
+            }
+            Some(Catalog::Failed(message)) => (
+                format!("{message} Manual entry below still works.").into(),
+                Some(
+                    Button::new("retry-catalog")
+                        .outline()
+                        .h(px(control::ROW))
+                        .icon(IconName::RefreshCw)
+                        .label("Retry")
+                        .on_click(cx.listener(|this, _, _, cx| this.load_catalog(cx)))
+                        .into_any_element(),
+                ),
+            ),
+            _ => (
+                "Loading providers from Models.dev.".into(),
+                Some(
+                    Button::new("loading-catalog")
+                        .outline()
+                        .h(px(control::ROW))
+                        .loading(true)
+                        .disabled(true)
+                        .label("Loading")
+                        .into_any_element(),
+                ),
+            ),
+        };
+        let mut rows = vec![(
+            PROVIDER,
+            description,
+            control.unwrap_or_else(|| div().into_any_element()),
+        )];
+        if let Some(select) = &self.model_select {
+            let chosen = match self.pick {
+                Some(Pick::Provider(provider)) => select.read(cx).selected_value().and_then(|&index| {
+                    let providers = self.providers_loaded(cx)?;
+                    Some(providers.get(provider)?.models.get(index)?.details())
+                }),
+                _ => None,
+            };
+            rows.push((
+                CATALOG_MODEL,
+                chosen
+                    .unwrap_or_else(|| "Fills in the model name. Deprecated models are hidden.".into())
+                    .into(),
+                Select::new(select)
+                    .min_h(px(control::ROW))
+                    .placeholder("Choose a model")
+                    .search_placeholder("Search models")
+                    .accessibility_label(CATALOG_MODEL)
+                    .into_any_element(),
+            ));
+        }
+        rows
+    }
+
     fn providers(&self, query: &str, narrow: bool, cx: &mut Context<Self>) -> Div {
         let colors = palette(cx);
-        let rows = [
+        let key_note = if self.key_cleared && self.api_key.read(cx).value().is_empty() {
+            "Cleared because the provider changed."
+        } else {
+            "Optional credential for the provider."
+        };
+        let mut rows = self.catalog_rows(cx);
+        rows.extend([
             (
                 BASE_URL,
-                self.error.unwrap_or("The HTTP or HTTPS endpoint for your provider."),
+                self.error
+                    .unwrap_or("The HTTP or HTTPS endpoint for your provider.")
+                    .into(),
                 input(BASE_URL, &self.base_url, colors)
                     .content_type(InputContentType::Url)
                     .into_any_element(),
             ),
             (
                 API_KEY,
-                "Optional credential for the provider.",
+                key_note.into(),
                 div()
                     .flex()
                     .items_center()
@@ -408,10 +600,10 @@ impl SettingsView {
             ),
             (
                 MODEL,
-                "The model identifier used by your provider.",
+                "The model identifier used by your provider.".into(),
                 input(MODEL, &self.model, colors).into_any_element(),
             ),
-        ];
+        ]);
         let rows = rows
             .into_iter()
             .filter(|(title, ..)| Category::Providers.shows(query, title));
@@ -425,11 +617,11 @@ impl SettingsView {
         }));
 
         section(PROVIDER_SECTION, colors)
-            .child(
-                div()
-                    .px(px(space::S4))
-                    .child(caption("Nothing is stored on disk. No backend is connected.", colors)),
-            )
+            .child(div().px(px(space::S4)).child(caption(
+                "Nothing is stored on disk. No backend is connected. Opening this page loads the public \
+                         Models.dev catalog once; nothing about you is sent.",
+                colors,
+            )))
             .child(card)
     }
 }
@@ -442,8 +634,11 @@ fn input(label: &'static str, state: &Entity<InputState>, colors: &Palette) -> I
         .min_h(px(control::ROW))
 }
 
-fn caption(label: &'static str, colors: &Palette) -> Div {
-    div().text_size(px(text::SM)).text_color(colors.text_muted).child(label)
+fn caption(label: impl Into<SharedString>, colors: &Palette) -> Div {
+    div()
+        .text_size(px(text::SM))
+        .text_color(colors.text_muted)
+        .child(label.into())
 }
 
 fn section(title: &'static str, colors: &Palette) -> Div {
@@ -475,7 +670,7 @@ fn card(colors: &Palette) -> Div {
 
 fn setting_row(
     title: &'static str,
-    description: &'static str,
+    description: impl Into<SharedString>,
     control: impl IntoElement,
     narrow: bool,
     colors: &Palette,
@@ -519,6 +714,13 @@ impl Render for SettingsView {
             .or_else(|| categories.first().copied());
         if let Some(category) = active {
             self.category = category;
+        }
+        if active == Some(Category::Providers) {
+            // Loaded only once the page is opened, then kept for the run.
+            if cx.try_global::<Catalog>().is_none() {
+                cx.defer_in(window, |this, _, cx| this.load_catalog(cx));
+            }
+            self.provider_select(window, cx);
         }
         let dirty = self.is_dirty(cx);
         let narrow = dialog_size(window).width - px(SETTINGS_NAV_WIDTH) < px(SETTINGS_STACK_BELOW);
@@ -645,6 +847,7 @@ impl App {
                 })
                 .detach();
             }
+            cx.observe_global::<Catalog>(|_, cx| cx.notify()).detach();
             SettingsView {
                 app,
                 search: search.clone(),
@@ -656,6 +859,10 @@ impl App {
                 revealed: false,
                 error: None,
                 close_blocked: false,
+                provider_select: None,
+                model_select: None,
+                pick: None,
+                key_cleared: false,
             }
         });
         let needs_focus = Cell::new(true);
