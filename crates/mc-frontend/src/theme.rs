@@ -116,7 +116,7 @@ pub mod control {
     pub const ICON: f32 = 18.;
     /// The round button that jumps to the newest message.
     pub const ROUND: f32 = 40.;
-    /// Attach, voice and send in the input field: all the same circle.
+    /// Attach and send in the input field: the same circle.
     pub const ROUND_SMALL: f32 = 36.;
 }
 
@@ -142,6 +142,14 @@ const CODE_FONT_DATA: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono.ttf"
 /// How opaque the input field's tint is, on the start page and in a chat. Over
 /// a blurred backdrop it can be lighter; without a blur it must hide what is behind.
 pub const FROST_OPACITY: f32 = if crate::backdrop::SUPPORTED { 0.7 } else { 0.94 };
+
+/// The tint of the drawer under the start page's input field, over its glass.
+pub const DRAWER_TINT_OPACITY: f32 = 0.6;
+/// A project name beside a chat title, in the title bar and the Ctrl+K menu.
+pub const PROJECT_LABEL_MAX_WIDTH: f32 = 200.;
+
+/// The Ctrl+K list grows to this height, but never past this share of the window.
+pub const PALETTE_LIST_HEIGHT: (f32, f32) = (440., 0.6);
 
 /// Tool arguments and output scroll within this height in the transcript.
 pub const TOOL_OUTPUT_HEIGHT: f32 = 240.;

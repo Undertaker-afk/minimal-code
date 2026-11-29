@@ -174,7 +174,7 @@ impl App {
     }
 
     /// A folder from the system dialog becomes a project, ready for its first chat.
-    fn new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         attachments::pick_folder("New project", window, cx, |this, folder, window, cx| {
             this.chats.add_project(folder.clone());
             this.new_chat_in_project(folder, window, cx);

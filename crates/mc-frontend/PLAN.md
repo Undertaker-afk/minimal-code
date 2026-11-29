@@ -24,7 +24,7 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 | `settings/catalog.rs` | Models.dev-Katalog: einmaliger HTTPS-Abruf, tolerantes Parsen mit Grenzen, Einträge für die Auswahllisten |
 | `chat_view.rs` | Startseite und Chatansicht; virtualisierter Verlauf (`MessageScroller`): nur sichtbare Zeilen werden gebaut, er folgt neuen Zeilen nur am Ende, jeder Chat behält seine Leseposition |
 | `composer.rs` | Eingabefeld; Senden wird während eines aktiven Mock-Laufs zu Stopp |
-| `attachments.rs` | Dateien anhängen (nur die Pfade, noch kein Versand) |
+| `attachments.rs` | Dateien anhängen per Dialog, Ziehen aufs Fenster oder Einfügen (nur die Pfade, eingefügte Bilder im Speicher, noch kein Versand); Meldungen bei Fehlern |
 | `chat.rs` | Chats und Nachrichten mit stabilen Chat-IDs und Entwürfen (nur im Speicher) |
 | `chat_management.rs` | Dialoge zum Umbenennen und Löschen |
 | `shortcuts.rs` | Einziger Ort für Tastenkürzel und ihre Beschriftung: Cmd auf macOS, sonst Ctrl |
@@ -98,8 +98,18 @@ des geöffneten Chats erscheint die Startseite mit ihrem Entwurf. Datei-Auswahl,
 Freigaben und Werkzeugdetails verwenden stabile Chat-IDs, auch wenn sich die
 Reihenfolge der verbleibenden Einträge nach dem Löschen verschiebt.
 
-Strg+K durchsucht vollständige Titel sowie Nachrichten von Nutzer und Assistent
-und zeigt pro Treffer den zugehörigen Chat an.
+Strg+K zeigt die Gruppen „Actions“ (mit Tastenkürzeln) und „Chats“ (mit
+Projektnamen). Es durchsucht vollständige Titel, Projektnamen sowie Nachrichten
+von Nutzer und Assistent und markiert Treffer in der Zeile neutral.
+
+Die Titelleiste zeigt den offenen Chat als Pfad („Projekt / Titel“). Auf der
+Startseite hängt die Projektwahl als Leiste unten am Eingabefeld.
+
+Dateien lassen sich aufs Fenster ziehen oder in das Eingabefeld einfügen,
+Bilder aus der Zwischenablage ebenso; Text wird normal eingefügt. Auf der
+Startseite wird ein gezogener Ordner zum Projekt, im Chat werden Ordner
+abgelehnt. Scheitert ein Datei- oder Ordnerdialog, erscheint eine neutrale
+Meldung mit festem Text.
 
 ## Einstellungen
 

@@ -23,24 +23,26 @@ mod sidebar_size;
 mod status_delay;
 mod theme;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use chat::{ChatId, ChatStatus, Chats};
 use gpui_kit::component::{
-    ActiveTheme, IconName, ThemeMode, TitleBar, WindowExt,
+    ActiveTheme, Icon, IconName, Sizable as _, ThemeMode, TitleBar, WindowExt,
     button::{Button, ButtonVariants},
-    command::{Command, CommandItem, CommandState},
+    command::{Command, CommandGroup, CommandItem, CommandState},
     input::{InputEvent, TextareaState},
+    tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sidebar::SidebarEdge;
 use sidebar_size::SidebarSize;
-use theme::{palette, radius, space, text};
+use theme::{PALETTE_LIST_HEIGHT, PROJECT_LABEL_MAX_WIDTH, palette, radius, space, text};
 
 actions!(minimal_code, [OpenPalette, OpenSettings, NewChat, ToggleSidebar]);
 
@@ -49,6 +51,94 @@ const MIN_WINDOW: (f32, f32) = (760., 480.);
 const PALETTE_WIDTH: f32 = 560.;
 const START_PLACEHOLDER: &str = "Describe what you want to build …";
 const CHAT_PLACEHOLDER: &str = "Reply …";
+
+/// The commands of the Ctrl+K menu, as listed above the chats.
+#[derive(Clone, Copy)]
+enum PaletteAction {
+    NewChat,
+    NewProject,
+    ReviewChanges(ChatId),
+    ToggleSidebar,
+    SwitchTheme,
+    Settings,
+}
+
+/// Where `text` contains `query`, ignoring case, as byte ranges of `text`. The
+/// library's own marking is either invisible in this theme or in an accent color.
+fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
+    let query: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+    // Each lowercase character with the place of the one it came from.
+    let lower: Vec<(char, Range<usize>)> = text
+        .char_indices()
+        .flat_map(|(at, c)| c.to_lowercase().map(move |low| (low, at..at + c.len_utf8())))
+        .collect();
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    if query.is_empty() {
+        return ranges;
+    }
+    for window in lower.windows(query.len()) {
+        let range = window[0].1.start..window[window.len() - 1].1.end;
+        if ranges.last().is_none_or(|last| last.end <= range.start) && window.iter().map(|(c, _)| c).eq(&query) {
+            ranges.push(range);
+        }
+    }
+    ranges
+}
+
+/// What stands at the end of a Ctrl+K row.
+#[derive(Clone)]
+enum RowEnd {
+    Nothing,
+    Shortcut(&'static str),
+    Project(SharedString),
+}
+
+/// A row of the Ctrl+K menu, with what the search matched in its title marked.
+fn palette_item(
+    title: SharedString,
+    icon: Option<IconName>,
+    end: RowEnd,
+    query: Rc<RefCell<SharedString>>,
+) -> CommandItem {
+    CommandItem::new().label(title.clone()).child(move |_, cx| {
+        let mark = HighlightStyle {
+            background_color: Some(cx.theme().selection),
+            font_weight: Some(FontWeight::BOLD),
+            ..Default::default()
+        };
+        let marks = match_ranges(&title, &query.borrow())
+            .into_iter()
+            .map(|range| (range, mark));
+        let muted = palette(cx).text_muted;
+        let end = match &end {
+            RowEnd::Nothing => None,
+            RowEnd::Shortcut(keys) => Some(shortcuts::hint(keys).into_any_element()),
+            RowEnd::Project(project) => Some(
+                div()
+                    .max_w(px(PROJECT_LABEL_MAX_WIDTH))
+                    .truncate()
+                    .text_size(px(text::XS))
+                    .child(project.clone())
+                    .into_any_element(),
+            ),
+        };
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(space::S2))
+            .children(icon.clone().map(|icon| Icon::new(icon).small().text_color(muted)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(StyledText::new(title.clone()).with_highlights(marks)),
+            )
+            .children(end.map(|end| div().flex_shrink_0().text_color(muted).child(end)))
+    })
+}
 
 struct App {
     settings: settings::Settings,
@@ -134,12 +224,12 @@ impl App {
             return;
         }
         let text = self.prompt.read(cx).value();
-        let files = self
-            .chats
-            .draft()
+        let draft = self.chats.draft();
+        let files = draft
             .attachments
             .iter()
             .map(|path| attachments::file_name(path))
+            .chain((0..draft.images.len()).map(attachments::image_name))
             .collect();
         if self.chats.send(&text, files) {
             self.prompt.update(cx, |state, cx| state.set_value("", window, cx));
@@ -212,23 +302,110 @@ impl App {
         ((left - space::S2) / 2., PALETTE_WIDTH.min(column))
     }
 
-    /// The Ctrl+K menu: start a new chat, or search the chats and open one.
+    /// The Ctrl+K menu's commands that apply right now.
+    fn palette_actions(
+        &self,
+        query: &Rc<RefCell<SharedString>>,
+        cx: &gpui_kit::App,
+    ) -> Vec<(PaletteAction, CommandItem)> {
+        let item = |action, label: &'static str, icon, end| {
+            (action, palette_item(label.into(), Some(icon), end, query.clone()))
+        };
+        let (sidebar, sidebar_icon) = if self.sidebar_size.is_open() {
+            ("Hide sidebar", IconName::PanelLeftClose)
+        } else {
+            ("Show sidebar", IconName::PanelLeftOpen)
+        };
+        let (theme, theme_icon) = if cx.theme().mode.is_dark() {
+            ("Switch to light theme", IconName::Sun)
+        } else {
+            ("Switch to dark theme", IconName::Moon)
+        };
+        let mut actions = vec![
+            item(
+                PaletteAction::NewChat,
+                "New chat",
+                IconName::Plus,
+                RowEnd::Shortcut(shortcuts::NEW_CHAT),
+            ),
+            item(
+                PaletteAction::NewProject,
+                "New project",
+                IconName::Folder,
+                RowEnd::Nothing,
+            ),
+        ];
+        if let Some(chat) = self.chats.active().filter(|chat| !chat.changes.is_empty()) {
+            let review = PaletteAction::ReviewChanges(chat.id());
+            actions.push(item(review, "Review changes", IconName::File, RowEnd::Nothing));
+        }
+        actions.extend([
+            item(
+                PaletteAction::ToggleSidebar,
+                sidebar,
+                sidebar_icon,
+                RowEnd::Shortcut(shortcuts::TOGGLE_SIDEBAR),
+            ),
+            item(PaletteAction::SwitchTheme, theme, theme_icon, RowEnd::Nothing),
+            item(
+                PaletteAction::Settings,
+                "Settings",
+                IconName::Settings,
+                RowEnd::Shortcut(shortcuts::SETTINGS),
+            ),
+        ]);
+        actions
+    }
+
+    fn run_palette_action(&mut self, action: PaletteAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            PaletteAction::NewChat => self.new_chat(window, cx),
+            PaletteAction::NewProject => self.new_project(window, cx),
+            PaletteAction::ReviewChanges(id) => self.open_changes(id, window, cx),
+            PaletteAction::ToggleSidebar => self.toggle_sidebar(cx),
+            PaletteAction::SwitchTheme => {
+                let mode = if cx.theme().mode.is_dark() {
+                    ThemeMode::Light
+                } else {
+                    ThemeMode::Dark
+                };
+                theme::set_mode(mode, cx);
+            }
+            PaletteAction::Settings => {
+                // Open after the palette has finished closing.
+                let app = cx.entity();
+                window.defer(cx, move |window, cx| {
+                    app.update(cx, |this, cx| this.open_settings(window, cx));
+                });
+            }
+        }
+    }
+
+    /// The Ctrl+K menu: run a command, or search the chats and open one.
     /// Esc closes it.
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.has_active_dialog(cx) {
             return;
         }
         let state = cx.new(|cx| CommandState::new(window, cx));
+        // What the rows mark in their titles.
+        let query = Rc::new(RefCell::new(SharedString::default()));
+        let (actions, action_items): (Vec<_>, Vec<_>) = self.palette_actions(&query, cx).into_iter().unzip();
         // Newest first, like the sidebar.
-        let (chat_ids, items): (Vec<_>, Vec<_>) = self
+        let (chat_ids, chat_items): (Vec<_>, Vec<_>) = self
             .chats
             .list()
             .iter()
             .rev()
             .map(|chat| {
-                let item = CommandItem::new()
-                    .label(chat.title.clone())
-                    .keywords(chat.search_terms().map(SharedString::from));
+                let project: Option<SharedString> = chat
+                    .project_folder
+                    .as_ref()
+                    .map(|folder| attachments::file_name(folder).into());
+                let end = project.clone().map_or(RowEnd::Nothing, RowEnd::Project);
+                let item = palette_item(chat.title.clone().into(), None, end, query.clone())
+                    .keywords(chat.search_terms().map(SharedString::from))
+                    .keywords(project);
                 (chat.id(), item)
             })
             .unzip();
@@ -242,29 +419,31 @@ impl App {
             }
             let (shift, width) = app.read(cx).palette_frame(window);
             let app = app.clone();
-            // The two commands come first, then the chats.
+            // Room for chats below the commands.
+            let (tallest, share) = PALETTE_LIST_HEIGHT;
+            let list_height = tallest.min(f32::from(window.viewport_size().height) * share);
+            let actions = actions.clone();
             let chat_ids = chat_ids.clone();
+            let query = query.clone();
             let command = Command::new(&state)
                 .placeholder("Search chats or choose a command …")
-                .item(CommandItem::new().label("New chat").icon(IconName::Plus))
-                .item(CommandItem::new().label("Settings").icon(IconName::Settings))
-                .items(items.clone())
+                .max_h(px(list_height))
+                .group(CommandGroup::new().label("Actions").items(action_items.clone()))
+                .group(CommandGroup::new().label("Chats").items(chat_items.clone()))
+                .on_query(move |text, window, _| {
+                    *query.borrow_mut() = text.trim().to_owned().into();
+                    window.refresh();
+                })
                 .on_confirm(move |path, window, cx| {
                     window.close_dialog(cx);
-                    app.update(cx, |this, cx| match path.row {
-                        0 => this.new_chat(window, cx),
-                        1 => {
-                            // Open after the palette has finished closing.
-                            let app = cx.entity();
-                            window.defer(cx, move |window, cx| {
-                                app.update(cx, |this, cx| this.open_settings(window, cx));
-                            });
-                        }
-                        row => {
-                            let row = row - 2;
-                            if let Some(&id) = chat_ids.get(row) {
-                                this.open_chat(id, window, cx);
+                    app.update(cx, |this, cx| {
+                        // The groups in the order added: commands, then chats.
+                        if path.section == 0 {
+                            if let Some(&action) = actions.get(path.row) {
+                                this.run_palette_action(action, window, cx);
                             }
+                        } else if let Some(&id) = chat_ids.get(path.row) {
+                            this.open_chat(id, window, cx);
                         }
                     });
                 })
@@ -284,8 +463,6 @@ impl App {
             (IconName::PanelLeftOpen, "Show sidebar")
         };
         let tooltip = format!("{action} ({})", shortcuts::label(shortcuts::TOGGLE_SIDEBAR));
-        let title = self.chats.active().map(|chat| chat.title.clone());
-        let folder = self.chats.active().and_then(|chat| chat.project_folder.as_ref());
         TitleBar::new().child(
             div()
                 .flex()
@@ -304,21 +481,41 @@ impl App {
                         .occlude()
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                 )
-                .children(title.map(|title| {
+                // The open chat as a path: its project, then its title.
+                .children(self.chats.active().map(|chat| {
+                    let project = chat.project_folder.as_ref().map(|path| {
+                        let full_path = SharedString::from(path.to_string_lossy().into_owned());
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .gap(px(space::S2))
+                            .text_color(colors.text_muted)
+                            .child(
+                                div()
+                                    .id("title-project")
+                                    .max_w(px(PROJECT_LABEL_MAX_WIDTH))
+                                    .truncate()
+                                    // Without this the drag area gets the hover.
+                                    .occlude()
+                                    .tooltip(move |window, cx| Tooltip::new(full_path.clone()).build(window, cx))
+                                    .child(attachments::file_name(path)),
+                            )
+                            .child("/")
+                    });
                     div()
+                        .flex()
                         .min_w_0()
-                        .truncate()
+                        .items_center()
+                        .gap(px(space::S2))
                         .text_size(px(text::SM))
-                        .text_color(colors.text_muted)
-                        .child(title)
-                }))
-                .children(folder.map(|path| {
-                    Button::new("chat-project-folder")
-                        .ghost()
-                        .icon(IconName::Folder)
-                        .label(attachments::file_name(path))
-                        .tooltip(path.to_string_lossy().into_owned())
-                        .occlude()
+                        .children(project)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(colors.text)
+                                .child(chat.title.clone()),
+                        )
                 })),
         )
     }
@@ -408,6 +605,7 @@ impl Render for App {
         div()
             .flex()
             .flex_col()
+            .relative()
             .size_full()
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)))
@@ -437,6 +635,8 @@ impl Render for App {
             .text_color(colors.text)
             .child(self.title_bar(cx))
             .child(body)
+            // Last, so it lies over everything.
+            .child(self.drop_area(cx))
     }
 }
 
@@ -496,4 +696,28 @@ fn main() {
         })
         .expect("failed to open window");
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::match_ranges;
+
+    fn found(text: &str, query: &str) -> Vec<(usize, usize)> {
+        match_ranges(text, query)
+            .into_iter()
+            .map(|r| (r.start, r.end))
+            .collect()
+    }
+
+    #[test]
+    fn matches_are_found_in_any_case_and_cut_between_characters() {
+        assert_eq!(found("Parser parser", "PARSER"), [(0, 6), (7, 13)]);
+        assert_eq!(found("aaa", "aa"), [(0, 2)]);
+        assert_eq!(found("Übung", "üb"), [(0, 3)]);
+        // One letter that becomes two in lowercase.
+        assert_eq!(found("İstanbul", "stan"), [(2, 6)]);
+        assert_eq!(found("İ", "i"), [(0, 2)]);
+        assert!(match_ranges("Parser", "").is_empty());
+        assert!(match_ranges("ab", "abc").is_empty());
+    }
 }
