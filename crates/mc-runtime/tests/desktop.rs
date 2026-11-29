@@ -80,7 +80,9 @@ fn shape(events: &[SessionEvent]) -> Vec<String> {
         .collect()
 }
 
-/// The approved `run` emits five facts from two tasks. Their order can swap; the set does not.
+/// The approved `run` emits five facts from two tasks. Their order can swap; the set does not. The turn's
+/// `usage` comes from the agent loop and can also land inside that window (seen on Linux CI); it belongs
+/// right before it, where the fixture records it.
 fn canonical_shape(events: &[SessionEvent]) -> Vec<String> {
     let mut labels = shape(events);
     let approval = format!("approval {APPROVAL_ID} {RUN_CALL} {RUN_COMMAND}");
@@ -99,6 +101,8 @@ fn canonical_shape(events: &[SessionEvent]) -> Vec<String> {
     let start = approval_at.min(running_at);
     assert!(start < result_at, "approval window landed after the result: {labels:?}");
     let mut window = labels[start..result_at].to_vec();
+    let usages: Vec<String> = window.iter().filter(|label| *label == "usage").cloned().collect();
+    window.retain(|label| label != "usage");
     let expected = vec![
         approval,
         "state 1 awaiting_approval".to_owned(),
@@ -110,7 +114,7 @@ fn canonical_shape(events: &[SessionEvent]) -> Vec<String> {
     let mut sorted = expected.clone();
     sorted.sort();
     assert_eq!(window, sorted, "approval window changed");
-    labels.splice(start..result_at, expected);
+    labels.splice(start..result_at, usages.into_iter().chain(expected));
     labels
 }
 
