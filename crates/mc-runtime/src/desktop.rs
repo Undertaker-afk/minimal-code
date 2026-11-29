@@ -408,6 +408,9 @@ pub struct ChatView {
     pub rows: Vec<DisplayRow>,
     /// Subagent tasks in start order, from [`SessionEvent::Task`].
     pub tasks: Vec<TaskRow>,
+    /// The goal row (PLAN.md §21.6): the full status from the latest [`SessionEvent::GoalChanged`], replaced on
+    /// each event. `None` until a goal starts; kept after it ends so the outcome stays visible.
+    pub goal: Option<crate::GoalStatus>,
     /// Follow-ups in start order. `text` is the label; `inputs` are attachments (empty for text-only queue).
     pub queue: Vec<QueuedPrompt>,
     pub queue_held: bool,
@@ -506,6 +509,7 @@ impl ChatView {
             checklist: Vec::new(),
             rows: Vec::new(),
             tasks: Vec::new(),
+            goal: None,
             queue: Vec::new(),
             queue_held: false,
             queue_rejected: Vec::new(),
@@ -588,6 +592,15 @@ impl ChatView {
         view.usd = snapshot.usd;
         view.queue = snapshot.queue.clone();
         view.queue_held = snapshot.queue_held;
+        view.goal = snapshot.goal.clone().map(|mut goal| {
+            // A stored running goal is not live; the session resumes it stopped.
+            if goal.state.is_running() {
+                goal.state = crate::GoalState::Stopped {
+                    reason: crate::GoalStopReason::Restart,
+                };
+            }
+            goal
+        });
         view.checklist_revision = snapshot.checklist.revision;
         view.checklist = snapshot
             .checklist
@@ -788,6 +801,7 @@ pub fn apply(view: &mut ChatView, event: &SessionEvent) {
             view.checklist.clone_from(items);
         }
         SessionEvent::Task { task_id, event } => view.note_task(task_id, event),
+        SessionEvent::GoalChanged { goal } => view.goal = Some(goal.clone()),
         SessionEvent::PatchResolved {
             call_id, resolution, ..
         } => note_resolution(view, call_id, resolution),

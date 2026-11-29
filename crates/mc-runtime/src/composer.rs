@@ -86,6 +86,13 @@ pub fn commands() -> &'static [CommandSpec] {
             modes: BOTH_MODES,
         },
         CommandSpec {
+            name: "/goal",
+            args_hint: "<objective> --verify <command> | stop",
+            description: "Loop until a verify command passes",
+            available_while_running: true,
+            modes: BOTH_MODES,
+        },
+        CommandSpec {
             name: "/tasks",
             args_hint: "",
             description: "Show the session task list",
@@ -163,6 +170,9 @@ pub enum ParsedCommand {
     Mode(Mode),
     /// `/continue`. The client calls [`Session::continue_run`](crate::Session::continue_run).
     Continue,
+    /// `/goal ...` (PLAN.md §21.6). The client calls [`Session::start_goal`](crate::Session::start_goal) or
+    /// [`Session::stop_goal`](crate::Session::stop_goal), or shows [`Session::goal`](crate::Session::goal).
+    Goal(GoalCommand),
     /// `/tasks`. The client shows [`crate::ChecklistView::render`] from [`crate::Session::checklist`].
     /// Available while a run is in flight.
     Tasks,
@@ -170,6 +180,47 @@ pub enum ParsedCommand {
     Clear,
     /// Both `/quit` and `/exit`.
     Quit,
+}
+
+/// The arguments of `/goal`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GoalCommand {
+    /// `/goal`: show the current goal.
+    Status,
+    /// `/goal stop`.
+    Stop,
+    /// `/goal <objective> --verify <command>`. The client adds budgets (for example
+    /// [`GoalBudgets::interactive`](crate::GoalBudgets::interactive)) and calls
+    /// [`Session::start_goal`](crate::Session::start_goal).
+    Start { goal: String, verify: String },
+    /// Anything else; the text is a one-line usage message for the user.
+    Invalid(&'static str),
+}
+
+const GOAL_USAGE: &str = "usage: /goal <objective> --verify <command> | /goal stop";
+
+fn parse_goal(argument: &str) -> GoalCommand {
+    match argument {
+        "" => GoalCommand::Status,
+        "stop" => GoalCommand::Stop,
+        _ => {
+            let split = argument
+                .match_indices("--verify")
+                .find(|(at, _)| {
+                    let before = argument[..*at].chars().next_back();
+                    let after = argument[*at + "--verify".len()..].chars().next();
+                    before.is_none_or(char::is_whitespace) && after.is_none_or(char::is_whitespace)
+                })
+                .map(|(at, _)| (argument[..at].trim(), argument[at + "--verify".len()..].trim()));
+            match split {
+                Some((goal, verify)) if !goal.is_empty() && !verify.is_empty() => GoalCommand::Start {
+                    goal: goal.to_owned(),
+                    verify: verify.to_owned(),
+                },
+                _ => GoalCommand::Invalid(GOAL_USAGE),
+            }
+        }
+    }
 }
 
 /// Parse one submitted line. Leading and trailing whitespace is ignored; `/model` keeps its trimmed argument
@@ -187,6 +238,7 @@ pub fn parse_command(line: &str) -> Option<ParsedCommand> {
         "/plan" => Some(ParsedCommand::Mode(Mode::Plan)),
         "/build" => Some(ParsedCommand::Mode(Mode::Build)),
         "/continue" => Some(ParsedCommand::Continue),
+        "/goal" => Some(ParsedCommand::Goal(parse_goal(argument))),
         "/tasks" => Some(ParsedCommand::Tasks),
         "/thinking" => Some(ParsedCommand::Thinking),
         "/clear" => Some(ParsedCommand::Clear),
@@ -558,6 +610,7 @@ mod tests {
                 "/plan",
                 "/build",
                 "/continue",
+                "/goal",
                 "/tasks",
                 "/thinking",
                 "/clear",
@@ -596,6 +649,38 @@ mod tests {
         assert_eq!(parse_command("/plan"), Some(ParsedCommand::Mode(Mode::Plan)));
         assert_eq!(parse_command("/build"), Some(ParsedCommand::Mode(Mode::Build)));
         assert_eq!(parse_command("/continue"), Some(ParsedCommand::Continue));
+        assert_eq!(parse_command("/goal"), Some(ParsedCommand::Goal(GoalCommand::Status)));
+        assert_eq!(
+            parse_command(" /goal  stop "),
+            Some(ParsedCommand::Goal(GoalCommand::Stop))
+        );
+        assert_eq!(
+            parse_command("/goal make the tests pass --verify cargo test -p mc-edit"),
+            Some(ParsedCommand::Goal(GoalCommand::Start {
+                goal: "make the tests pass".to_owned(),
+                verify: "cargo test -p mc-edit".to_owned(),
+            }))
+        );
+        // `--verify` only counts as a separate word; a flag of the verify command itself is left alone.
+        assert_eq!(
+            parse_command("/goal fix --verifyx --verify run --verify-all"),
+            Some(ParsedCommand::Goal(GoalCommand::Start {
+                goal: "fix --verifyx".to_owned(),
+                verify: "run --verify-all".to_owned(),
+            }))
+        );
+        for bad in [
+            "/goal fix the bug",
+            "/goal --verify cargo test",
+            "/goal fix it --verify",
+            "/goal fix --verify   ",
+        ] {
+            assert_eq!(
+                parse_command(bad),
+                Some(ParsedCommand::Goal(GoalCommand::Invalid(GOAL_USAGE))),
+                "{bad}"
+            );
+        }
         assert_eq!(parse_command("/tasks"), Some(ParsedCommand::Tasks));
         assert_eq!(parse_command("  /tasks  "), Some(ParsedCommand::Tasks));
         assert_eq!(parse_command("  /continue  "), Some(ParsedCommand::Continue));

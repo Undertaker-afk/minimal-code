@@ -14,6 +14,8 @@
 //! * [`desktop`]: one Tokio runtime for UI executors that are not Tokio, plus a reference event reducer.
 //! * [`fixtures`]: a recorded Build turn for reducer tests, with no model provider.
 //! * [`snapshot`]: serializable session snapshots, the [`SessionSnapshotStore`] trait and resume.
+//! * [`goal`]: goal mode (PLAN.md §21.6): `Session::start_goal` loops agent turns and a runtime-run verify command
+//!   until it passes, a hard budget is spent or no progress is made.
 //! * [`composer`]: slash command metadata and validated `@` workspace file completion shared by the TUI, CLI and
 //!   GPUI composer (PLAN.md §12.7).
 
@@ -24,6 +26,7 @@ mod checklist;
 pub mod composer;
 pub mod desktop;
 pub mod fixtures;
+pub mod goal;
 pub mod history_store;
 pub mod host;
 pub mod patch_target;
@@ -51,8 +54,8 @@ pub use checklist::{
     ChecklistEdit, ChecklistError, ChecklistItemSnapshot, ChecklistItemStatus, ChecklistSnapshot, ChecklistView,
 };
 pub use composer::{
-    CommandSpec, MentionError, ParsedCommand, PathCandidate, ValidMention, commands, complete_path, filter_commands,
-    parse_command, parse_mentions, prompt_inputs,
+    CommandSpec, GoalCommand, MentionError, ParsedCommand, PathCandidate, ValidMention, commands, complete_path,
+    filter_commands, parse_command, parse_mentions, prompt_inputs,
 };
 pub use mc_attach::{
     AttachmentError, AttachmentLimits, Capability, FileRefError, ImageAttachment, MediaCaps, UserInput, ValidatedTurn,
@@ -73,6 +76,10 @@ pub use history_store::SqliteHistoryStore;
 pub use desktop::{
     ApprovalPrompt, BridgeFuture, ChatView, DesktopRuntime, DisplayRow, QuestionPrompt, ResumeNotice, SessionHandle,
     TaskRow, ToolPreview, ToolRow, ToolRowState, UserKind, apply, apply_all,
+};
+pub use goal::{
+    GoalBudgetKind, GoalBudgets, GoalError, GoalFailure, GoalSpec, GoalState, GoalStatus, GoalStopReason, GoalUsage,
+    NoProgressKind, VerifyResult,
 };
 pub use host::{AgentHost, HostConfig, ModelSwitch, ProjectCommandStore, ProjectStoreError, load_registry};
 // Everything a front-end needs to match on events and render transcripts, so it depends on mc-runtime alone.
