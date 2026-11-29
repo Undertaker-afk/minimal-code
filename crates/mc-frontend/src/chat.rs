@@ -24,9 +24,6 @@ impl Draft {
     }
 }
 
-/// Longest title in the sidebar, in characters.
-const TITLE_LENGTH: usize = 24;
-
 #[derive(Debug, PartialEq)]
 pub enum Author {
     User,
@@ -158,7 +155,7 @@ impl Chat {
     }
 
     pub fn sidebar_title(&self) -> String {
-        title_from(&self.title)
+        title_from(&self.title).to_string()
     }
 
     pub fn search_terms(&self) -> impl Iterator<Item = &str> {
@@ -481,19 +478,14 @@ impl Chats {
     }
 }
 
-/// The first line, cut to fit the sidebar.
-fn title_from(text: &str) -> String {
-    let line = text.lines().next().unwrap_or_default().trim();
-    if line.chars().count() <= TITLE_LENGTH {
-        return line.to_string();
-    }
-    let cut: String = line.chars().take(TITLE_LENGTH - 1).collect();
-    format!("{}…", cut.trim_end())
+/// The first line; the sidebar row cuts it to its own width.
+fn title_from(text: &str) -> &str {
+    text.lines().next().unwrap_or_default().trim()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Chat, ChatId, Chats, TITLE_LENGTH, title_from};
+    use super::{Chat, ChatId, Chats, title_from};
 
     fn texts(chat: &Chat) -> Vec<&str> {
         chat.messages.iter().map(|m| m.text.as_str()).collect()
@@ -675,10 +667,9 @@ mod tests {
     }
 
     #[test]
-    fn long_titles_are_cut_without_breaking_umlauts() {
-        let title = title_from(&"ü".repeat(60));
-        assert_eq!(title.chars().count(), TITLE_LENGTH);
-        assert!(title.ends_with('…'));
+    fn the_sidebar_title_is_the_whole_first_line() {
+        let long = "ü".repeat(60);
+        assert_eq!(title_from(&long), long);
         assert_eq!(title_from("kurz\nzweite Zeile"), "kurz");
     }
 
@@ -856,7 +847,7 @@ mod tests {
             vec![Message::user("user phrase"), Message::assistant("assistant phrase")],
         )]);
         let chat = chats.active().unwrap();
-        assert!(!chat.sidebar_title().contains("ending"));
+        assert!(chat.sidebar_title().contains("ending"));
         assert_eq!(
             chat.search_terms().collect::<Vec<_>>(),
             [

@@ -33,6 +33,17 @@ fn shortcut(keys: &'static str) -> impl Fn(&mut Window, &mut gpui_kit::App) -> A
     move |_, _| shortcuts::hint(keys).into_any_element()
 }
 
+/// A shortcut that lines up with the one of "New chat", which shares its line
+/// with the "New project" button.
+fn aligned_shortcut(keys: &'static str) -> impl Fn(&mut Window, &mut gpui_kit::App) -> AnyElement {
+    move |_, _| {
+        div()
+            .pr(px(control::ROW + space::S1))
+            .child(shortcuts::hint(keys))
+            .into_any_element()
+    }
+}
+
 /// How long ago, in the largest unit that fits.
 fn age_label(then: SystemTime, now: SystemTime) -> String {
     // A clock that was set back counts as "now".
@@ -99,7 +110,7 @@ impl App {
         let search = SidebarMenu::new()
             .child(row(SidebarMenuItem::new("Search")
                 .icon(icon(IconName::Search))
-                .suffix(shortcut(shortcuts::SEARCH))
+                .suffix(aligned_shortcut(shortcuts::SEARCH))
                 .on_click(
                     cx.listener(|this, _, window, cx| this.open_palette(window, cx)),
                 )))
@@ -124,7 +135,7 @@ impl App {
         let settings = SidebarMenu::new()
             .child(row(SidebarMenuItem::new("Settings")
                 .icon(icon(IconName::Settings))
-                .suffix(shortcut(shortcuts::SETTINGS))
+                .suffix(aligned_shortcut(shortcuts::SETTINGS))
                 .on_click(
                     cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
                 )))

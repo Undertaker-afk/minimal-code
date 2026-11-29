@@ -408,7 +408,7 @@ mod tests {
         for url in [
             "file:///C:/Windows/System32/calc.exe",
             r"C:\Windows\System32\calc.exe",
-            r"\server\share\run.bat",
+            r"\\server\share\run.bat",
             "javascript:alert(1)",
             "ms-settings:privacy",
             "httpx://example.com",

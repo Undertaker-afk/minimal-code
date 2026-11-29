@@ -156,16 +156,28 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Provider>, &'static str> {
     Ok(providers)
 }
 
+/// A catalog address may receive the API key later: encrypted only, and no
+/// `user@host` form, which can pass off one host as another.
+fn is_https_without_user(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    scheme.eq_ignore_ascii_case("https") && !authority.contains('@') && valid_base_url(url)
+}
+
+/// Characters that are invisible or reorder the text around them.
+fn is_hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+}
+
 fn provider(key: &str, value: &Map<String, Value>, budget: &mut usize) -> Option<Provider> {
     let id = text(value.get("id"), MAX_TEXT).or_else(|| clean(key, MAX_TEXT))?;
     let name = text(value.get("name"), MAX_TEXT).unwrap_or_else(|| id.clone());
     // Only a URL the settings would accept is ever prefilled.
-    let api = text(value.get("api"), MAX_URL).filter(|url| valid_base_url(url));
-    let doc = text(value.get("doc"), MAX_URL).filter(|url| {
-        url.get(..8)
-            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
-            && valid_base_url(url)
-    });
+    let api = text(value.get("api"), MAX_URL).filter(|url| is_https_without_user(url));
+    let doc = text(value.get("doc"), MAX_URL).filter(|url| is_https_without_user(url));
     let env = value
         .get("env")
         .and_then(Value::as_array)
@@ -235,7 +247,7 @@ fn text(value: Option<&Value>, max: usize) -> Option<String> {
 
 /// Without control characters, trimmed and at most `max` characters.
 fn clean(value: &str, max: usize) -> Option<String> {
-    let value: String = value.chars().filter(|c| !c.is_control()).take(max).collect();
+    let value: String = value.chars().filter(|c| !is_hidden(*c)).take(max).collect();
     let value = value.trim();
     (!value.is_empty()).then(|| value.to_string())
 }
@@ -409,6 +421,15 @@ mod tests {
             "Context 128K · $2.50 in · $10.00 out per 1M tokens · Tools · Images"
         );
         assert_eq!(zeta.models[1].details(), "Context – · – in · – out per 1M tokens");
+    }
+
+    #[test]
+    fn only_encrypted_addresses_without_a_user_part_and_visible_names_pass() {
+        assert!(super::is_https_without_user("https://api.example.com/v1?a=b@c"));
+        for url in ["http://api.example.com", "https://trusted.example@other.example/v1", ""] {
+            assert!(!super::is_https_without_user(url), "{url}");
+        }
+        assert_eq!(super::clean("a\u{202E}b\u{200B}c\n", 10).as_deref(), Some("abc"));
     }
 
     #[test]

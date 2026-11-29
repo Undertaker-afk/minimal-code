@@ -103,4 +103,18 @@ mod tests {
         assert_eq!((quad.border_color.h, quad.border_color.a), (MARK, 0.));
         assert_eq!((quad.border_color.s, quad.border_color.l), (10.5, 33.));
     }
+
+    /// After an update Cargo only warns that the patch is unused, and the panes
+    /// would turn see-through without any blur.
+    #[test]
+    fn the_patched_windows_renderer_is_the_one_in_use() {
+        let lock = include_str!("../../../Cargo.lock").replace("\r\n", "\n");
+        let packages: Vec<_> = lock
+            .split("[[package]]\n")
+            .filter(|package| package.starts_with("name = \"gpui-pre-windows\"\n"))
+            .collect();
+        assert_eq!(packages.len(), 1, "see vendor/README.md");
+        // A package taken from the registry names its source; ours does not.
+        assert!(!packages[0].contains("source = "), "see vendor/README.md");
+    }
 }

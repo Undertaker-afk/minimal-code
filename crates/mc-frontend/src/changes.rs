@@ -11,7 +11,7 @@ const MAX_PATCH_BYTES: usize = 48_000;
 /// Longer lines, in bytes, and pairs sharing less than this are not compared
 /// word by word: marking nearly everything says nothing.
 const MAX_WORD_DIFF_BYTES: usize = 1000;
-const MIN_WORD_SIMILARITY: f32 = 0.25;
+const MIN_WORD_SIMILARITY: f32 = 0.3;
 
 pub struct ChangedFile {
     pub preview: DiffFile,
@@ -118,7 +118,18 @@ fn word_changes(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) 
         return (old_runs, new_runs);
     }
     let diff = TextDiff::from_unicode_words(old, new);
-    if diff.ratio() < MIN_WORD_SIMILARITY {
+    // Spaces and punctuation are shared by unrelated lines too, so only words
+    // say whether two lines belong together.
+    let (mut shared, mut total) = (0, 0);
+    for change in diff.iter_all_changes() {
+        if change.value().chars().any(char::is_alphanumeric) {
+            // A shared word counts for both lines.
+            let both = change.tag() == ChangeTag::Equal;
+            shared += if both { 2 } else { 0 };
+            total += if both { 2 } else { 1 };
+        }
+    }
+    if (shared as f32) < MIN_WORD_SIMILARITY * total as f32 || total == 0 {
         return (old_runs, new_runs);
     }
     let (mut old_end, mut new_end) = (0, 0);
@@ -171,6 +182,8 @@ mod tests {
         let (old, new) = word_changes("if a && é {", "if b && é {");
         assert!(old.iter().eq([&(3..4)]) && new.iter().eq([&(3..4)]));
         assert_eq!(word_changes("alpha", "zzzzzzzzz"), (vec![], vec![]));
+        let unrelated = word_changes("    let mut words = line.split_whitespace();", "pub enum ParseError {");
+        assert_eq!(unrelated, (vec![], vec![]));
 
         let apart = "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-total = price\n context\n+total = cost\n";
         assert!(ChangedFile::from_patch(apart).unwrap().changed_words.is_empty());
