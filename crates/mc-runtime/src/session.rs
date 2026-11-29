@@ -955,6 +955,7 @@ impl Shared {
             checklist: self.host.checklist().to_snapshot(),
             pending_prompts: self.pending_prompts(),
             changes: self.host.uncommitted_changes().iter().map(ChangeRecord::from).collect(),
+            tasks: self.host.tasks().to_snapshot(),
         }
     }
 
@@ -1184,6 +1185,7 @@ impl Session {
             .map_err(|e| ResumeError::InvalidSnapshot(e.to_string()))?;
         agent.set_plan_mode(snapshot.mode.is_plan());
         host.install_changes(changes);
+        host.tasks().install(snapshot.tasks.clone());
         host.checklist()
             .install(&snapshot.checklist)
             .map_err(|error| ResumeError::InvalidSnapshot(error.to_string()))?;
@@ -1393,6 +1395,21 @@ impl Session {
             .bind(&shared.id, shared.events.clone(), &shared.host, shared.rt.clone());
         let weak: Weak<Shared> = Arc::downgrade(&shared);
         let rt = shared.rt.clone();
+        {
+            let weak = weak.clone();
+            let rt = rt.clone();
+            shared.host.tasks().set_on_change(Box::new(move || {
+                let weak = weak.clone();
+                rt.spawn(async move {
+                    if let Some(shared) = weak.upgrade() {
+                        let mut s = shared.lock();
+                        if !s.closed {
+                            shared.save_locked(&mut s);
+                        }
+                    }
+                });
+            }));
+        }
         let _ = shared.tracker.on_prompts.set(Box::new(move || {
             let weak = weak.clone();
             rt.spawn(async move {
@@ -1436,6 +1453,48 @@ impl Session {
     /// The history rows of one task, oldest first.
     pub fn task_history(&self, id: &str) -> Result<Vec<mc_task_history::HistoryRecord>, crate::tasks::TaskError> {
         self.shared.host.tasks().history(id)
+    }
+
+    /// Sends `text` to a running task. It reaches the child through its mailbox at its next turn boundary.
+    pub fn steer_task(&self, id: &str, text: &str) -> Result<(), crate::tasks::TaskError> {
+        if self.shared.lock().closed {
+            return Err(crate::tasks::TaskError::Unavailable);
+        }
+        self.shared.host.tasks().steer(id, text)
+    }
+
+    /// Applies a finished `implement` task: its net changes go into the session workspace and the change log
+    /// (call id `apply-<task id>`), so [`undo_call`](Self::undo_call) takes them back. Nothing merges on its own.
+    ///
+    /// Like undo, it waits while a prompt is in flight ([`TaskError::RunInFlight`](crate::TaskError::RunInFlight)).
+    /// The event stream carries [`SessionEvent::ChangesUpdated`] with the new projection.
+    pub fn apply_task(&self, id: &str) -> Result<crate::tasks::ApplyReport, crate::tasks::TaskError> {
+        let mut guard = self.shared.lock();
+        if guard.closed {
+            return Err(crate::tasks::TaskError::Unavailable);
+        }
+        if guard.running.is_some() {
+            return Err(crate::tasks::TaskError::RunInFlight);
+        }
+        let run = guard.next_run;
+        let report = self.shared.host.tasks().apply(id, &self.shared.host)?;
+        self.shared.send(SessionEvent::ChangesUpdated {
+            run,
+            call_id: report.call_id.clone(),
+            changes: self.shared.host.uncommitted_changes(),
+        });
+        self.shared.save_locked(&mut guard);
+        Ok(report)
+    }
+
+    /// Removes an `implement` task's workspace and drops its unapplied changes. Works after the session closed.
+    pub fn discard_task(&self, id: &str) -> Result<(), crate::tasks::TaskError> {
+        self.shared.host.tasks().discard(id)
+    }
+
+    /// Workspaces kept on disk whose result was not applied yet, as `(task id, workspace)`.
+    pub fn kept_task_workspaces(&self) -> Vec<(String, crate::tasks::TaskWorkspace)> {
+        self.shared.host.tasks().kept_workspaces()
     }
 
     /// The task board, for waiting on a task from async code.
@@ -2131,6 +2190,11 @@ impl Session {
         self.shared.approvals.close();
         self.shared.questions.close();
         self.shared.host.tasks().cancel_all();
+        if self.shared.host.tasks().is_dirty() {
+            // Task rows written since the last queued save must reach the store before it is flushed.
+            let mut s = self.shared.lock();
+            self.shared.save_locked(&mut s);
+        }
         if let Some(run) = run {
             self.shared.cancel_run(run);
         }

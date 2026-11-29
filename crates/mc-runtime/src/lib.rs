@@ -37,6 +37,7 @@ pub mod tasks;
 pub mod title;
 pub mod tools;
 mod undo;
+mod worktree;
 
 pub use approval::{
     ApprovalDecision, ApprovalError, ApprovalId, ApprovalOutcome, ApprovalReply, ApprovalRequest, Remember,
@@ -110,7 +111,9 @@ pub use snapshot::{
     new_session_id,
 };
 pub use tasks::{
-    MAX_BRIEF_CHARS, MAX_REPORT_CHARS, TaskBoard, TaskError, TaskEvent, TaskLimits, TaskStart, TaskSummary,
+    ApplyReport, MAX_BRIEF_CHARS, MAX_REPORT_CHARS, MAX_STEER_CHARS, TaskBoard, TaskError, TaskEvent, TaskFile,
+    TaskLimits, TaskRowSnapshot, TaskSnapshot, TaskStart, TaskSummary, TaskWorkspace, TaskWorkspaceSnapshot,
+    WorkspaceKind, WorkspaceState,
 };
 pub use title::{ModelTitleGenerator, TITLE_MAX_CHARS, TitleGenerator, title_from_prompt};
 pub use tools::{

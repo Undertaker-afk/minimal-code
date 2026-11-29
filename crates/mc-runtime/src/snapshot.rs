@@ -248,6 +248,10 @@ pub struct SessionSnapshot {
     /// resume. Older snapshots omit it and resume with an empty log.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<ChangeRecord>,
+    /// Subagent task history and implement-task results. Older snapshots omit it and resume with no tasks. A task
+    /// that was running at save time comes back `failed` with an interrupted reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<crate::tasks::TaskSnapshot>,
 }
 
 impl SessionSnapshot {
@@ -547,6 +551,7 @@ mod tests {
             checklist: ChecklistSnapshot::default(),
             pending_prompts: Vec::new(),
             changes: Vec::new(),
+            tasks: Vec::new(),
         }
     }
 

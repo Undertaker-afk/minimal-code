@@ -45,6 +45,7 @@ fn snapshot(id: &str, revision: u64) -> SessionSnapshot {
         checklist: Default::default(),
         changes: Vec::new(),
         pending_prompts: Vec::new(),
+        tasks: Vec::new(),
     }
 }
 

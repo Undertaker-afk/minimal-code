@@ -104,6 +104,7 @@ fn snapshot(runs: Vec<RunRecord>, transcript: Vec<TranscriptRecord>) -> SessionS
         checklist: Default::default(),
         changes: Vec::new(),
         pending_prompts: Vec::new(),
+        tasks: Vec::new(),
     }
 }
 

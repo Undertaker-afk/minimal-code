@@ -459,6 +459,7 @@ fn sample_snapshot(session_id: &str, workspace: PathBuf) -> SessionSnapshot {
         checklist: mc_runtime::ChecklistSnapshot::default(),
         pending_prompts: Vec::new(),
         changes: Vec::new(),
+        tasks: Vec::new(),
     }
 }
 

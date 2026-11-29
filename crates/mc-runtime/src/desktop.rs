@@ -444,6 +444,8 @@ pub struct TaskRow {
     pub reason: Option<String>,
     /// The final answer of a task that succeeded.
     pub report: Option<String>,
+    /// The workspace and result of an `implement` task.
+    pub workspace: Option<crate::tasks::TaskWorkspace>,
     /// `seq` of the latest row applied. A row with a lower or equal `seq` is a replay and is ignored.
     pub seq: u64,
     /// Rows applied to this task.
@@ -473,6 +475,7 @@ impl ChatView {
                     reserved_tokens: record.budget.reserved_tokens,
                     reason: record.reason.clone(),
                     report: index.and_then(|i| self.tasks[i].report.clone()),
+                    workspace: index.and_then(|i| self.tasks[i].workspace.clone()),
                     seq,
                     records: 1,
                 };
@@ -488,6 +491,11 @@ impl ChatView {
             crate::tasks::TaskEvent::Report { text } => {
                 if let Some(task) = self.tasks.iter_mut().find(|t| t.task_id == task_id) {
                     task.report = Some(text.clone());
+                }
+            }
+            crate::tasks::TaskEvent::Workspace(workspace) => {
+                if let Some(task) = self.tasks.iter_mut().find(|t| t.task_id == task_id) {
+                    task.workspace = Some((**workspace).clone());
                 }
             }
         }
@@ -594,6 +602,11 @@ impl ChatView {
             .items
             .iter()
             .filter_map(|item| crate::checklist::item_from_snap(item).ok())
+            .collect();
+        view.tasks = snapshot
+            .tasks
+            .iter()
+            .filter_map(crate::tasks::TaskSnapshot::latest_row)
             .collect();
         view
     }
