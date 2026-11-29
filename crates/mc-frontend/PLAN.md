@@ -21,6 +21,7 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 | `sidebar.rs` | Seitenleiste mit Logo, Aktionen und einklappbaren Projektgruppen |
 | `sidebar_size.rs` | Breite und Ausblenden der Seitenleiste |
 | `settings.rs` | Durchsuchbarer Einstellungsdialog für Design und Anbieter, nur im Arbeitsspeicher |
+| `settings/catalog.rs` | Models.dev-Katalog: einmaliger HTTPS-Abruf, tolerantes Parsen mit Grenzen, Einträge für die Auswahllisten |
 | `chat_view.rs` | Startseite und Chatansicht |
 | `composer.rs` | Eingabefeld; Senden wird während eines aktiven Mock-Laufs zu Stopp |
 | `attachments.rs` | Dateien anhängen (nur die Pfade, noch kein Versand) |
@@ -106,6 +107,16 @@ API-Schlüssel und den Modellnamen. Der Entwurf bleibt beim Kategorienwechsel
 erhalten. Solange ein Entwurf ungespeichert ist, schließen Esc und das X den
 Dialog nicht: Die Leiste am unteren Rand bietet „Save“ und „Discard“ an. Es gibt keine Speicherung auf der Festplatte und keine
 Backend-Verbindung.
+
+Beim ersten Öffnen von „Providers“ lädt die App einmal pro Lauf
+`https://models.dev/api.json` im Hintergrund (nur HTTPS, auch bei Weiterleitungen,
+60 s Zeitlimit, höchstens 24 MB, keine Nutzerdaten). Bei einem Fehler gibt es
+„Retry“; die Felder darunter funktionieren immer, auch offline. Die durchsuchbare
+Anbieterliste füllt die Basis-URL (nur wenn sie die URL-Prüfung besteht), zeigt
+Schlüsselvariable und Doku-Link als Text und leert ein eingetipptes
+API-Schlüsselfeld mit Hinweis. Die Modellliste zeigt Kontext, Preis pro 1M Tokens
+und Tools/Reasoning/Images, unbekannt als „–“; veraltete Modelle sind ausgeblendet.
+„Custom“ lässt alles manuell. Logos werden nicht geladen.
 
 ## Designregeln
 
