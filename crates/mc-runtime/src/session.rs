@@ -64,6 +64,7 @@ use crate::{
     approval::{ApprovalError, ApprovalId, ApprovalOutcome, ApprovalReply, ApprovalRequest, Approvals},
     checklist::{ChecklistEdit, ChecklistError, ChecklistView, EditOutcome},
     host::{AgentHost, HostConfig},
+    patch_target::{PatchResolution, PatchResolver},
     question::{Question, QuestionError, QuestionId, QuestionOutcome, Questions, format_answers},
     snapshot::{
         PendingPrompt, QueueId, QueuedInput, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION,
@@ -331,6 +332,17 @@ pub enum SessionEvent {
     Task {
         task_id: String,
         event: crate::tasks::TaskEvent,
+    },
+    /// A streaming `edit` preview resolved against the snapshot store (B11 follow-up).
+    ///
+    /// Sent right after the [`AgentEvent::PatchPreview`] it explains, once per `[path#TAG]` header (`lines` is
+    /// `None`) and once per op line after it (`lines` holds the current text the op covers). Only hex tags
+    /// produce it; `#NEW`, missing and placeholder tags do not. Unknown, stale and out-of-workspace tags arrive
+    /// as typed [`TargetState`]s. The model never sees this event.
+    PatchResolved {
+        run: RunId,
+        call_id: String,
+        resolution: PatchResolution,
     },
     /// The session was closed; no further events follow (except possibly the tail of an in-flight run when the
     /// session was dropped rather than [`Session::shutdown`]).
@@ -2227,7 +2239,9 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
     };
     let forward = async {
         let mut finished = None;
+        let mut resolver = PatchResolver::new(shared.host.preview_context());
         while let Some(event) = rx.recv().await {
+            let resolved = resolver.observe(&event);
             if let AgentEvent::Usage { usage, .. } = &event {
                 // Update before forwarding so a UI reacting to the usage event sees current ratios via `info()`.
                 let now = Instant::now();
@@ -2248,6 +2262,13 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
                 let changed = successful_edit_or_write(&event);
                 let plan_notice = plan_notice(&shared, &event);
                 shared.send(SessionEvent::Agent { run, event });
+                if let Some((call_id, resolution)) = resolved {
+                    shared.send(SessionEvent::PatchResolved {
+                        run,
+                        call_id,
+                        resolution,
+                    });
+                }
                 if let Some(call_id) = changed {
                     shared.send(SessionEvent::ChangesUpdated {
                         run,

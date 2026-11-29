@@ -10,7 +10,8 @@
 //!
 //! Drop sessions before the runtime. One runtime serves every chat. `CommandResult.executed` (B4) and the per-call
 //! `ToolTokens` (B10) are copied onto the tool row. An `edit` preview (B11) keeps the latest [`PatchEvent`] plus
-//! the section path and tag; the snapshot store is not consulted. [`SessionEvent::ChatTitled`] can arrive after
+//! the section path and tag; [`SessionEvent::PatchResolved`] adds the store lookup (file, version, stale or
+//! unknown, and the current text of each op's lines). [`SessionEvent::ChatTitled`] can arrive after
 //! `Finished`; an empty title is ignored. [`SessionEvent::ChangesUpdated`] replaces the change list with the full
 //! projection.
 //! Queue rows are the full [`QueuedPrompt`], including attachment inputs. A follow-up that cannot be
@@ -31,6 +32,7 @@ use mc_tokens::Usage;
 use tokio::runtime::{Builder, Handle};
 
 use crate::approval::{ApprovalId, ApprovalOutcome, ApprovalRequest};
+use crate::patch_target::{LineTarget, PatchResolution, SectionTarget};
 use crate::question::{Question, QuestionId, QuestionOutcome};
 use crate::session::{Mode, RunId, Session, SessionEvent, SessionEvents, SessionOptions};
 use crate::snapshot::{QueueId, QueuedPrompt, ResumeError, RunState, SessionId, SessionSnapshotStore};
@@ -300,12 +302,18 @@ pub enum ToolRowState {
 /// Latest streaming edit preview on a tool row (B11).
 ///
 /// `path` and `tag` come from the newest [`PatchEvent::SectionStart`] and stay put when later events replace
-/// `event`. They are the header (`[path#tag]`), not a store lookup. Stale and unseen checks stay with execution.
+/// `event`. They are the header (`[path#tag]`). `target` and `ops` are the store lookup; execution still makes the
+/// final stale and unseen decisions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolPreview {
     pub path: Option<String>,
     pub tag: Option<TagRef>,
     pub event: PatchEvent,
+    /// Store lookup of the newest hex-tagged section, from [`SessionEvent::PatchResolved`]. `None` until it
+    /// arrives and for `#NEW`, missing and placeholder tags.
+    pub target: Option<SectionTarget>,
+    /// Lines covered by each op of the newest section, in stream order. Cleared by a new section header.
+    pub ops: Vec<LineTarget>,
 }
 
 /// A tool call keyed by the model's call id.
@@ -609,6 +617,9 @@ pub fn apply(view: &mut ChatView, event: &SessionEvent) {
             view.checklist.clone_from(items);
         }
         SessionEvent::Task { task_id, event } => view.note_task(task_id, event),
+        SessionEvent::PatchResolved {
+            call_id, resolution, ..
+        } => note_resolution(view, call_id, resolution),
         SessionEvent::Closed => {
             view.closed = true;
             view.active_run = None;
@@ -785,6 +796,8 @@ fn note_preview(tool: &mut ToolRow, event: &PatchEvent) {
             if let Some((path, tag)) = section {
                 preview.path = Some(path);
                 preview.tag = Some(tag);
+                preview.target = None;
+                preview.ops.clear();
             }
             preview.event = event.clone();
         }
@@ -797,7 +810,33 @@ fn note_preview(tool: &mut ToolRow, event: &PatchEvent) {
                 path,
                 tag,
                 event: event.clone(),
+                target: None,
+                ops: Vec::new(),
             }));
+        }
+    }
+}
+
+fn note_resolution(view: &mut ChatView, call_id: &str, resolution: &PatchResolution) {
+    let index = ensure_tool(view, call_id, "");
+    let DisplayRow::Tool(tool) = &mut view.rows[index] else {
+        return;
+    };
+    let Some(preview) = tool.preview.as_mut() else {
+        return;
+    };
+    // A resolution for a header the row has already moved past would pair lines with the wrong file.
+    if preview.path.as_deref() != Some(resolution.target.path.as_str()) {
+        return;
+    }
+    match &resolution.lines {
+        None => {
+            preview.target = Some(resolution.target.clone());
+            preview.ops.clear();
+        }
+        Some(lines) => {
+            preview.target = Some(resolution.target.clone());
+            preview.ops.push(lines.clone());
         }
     }
 }

@@ -129,6 +129,7 @@ fn shape_one(event: &SessionEvent) -> String {
         SessionEvent::ApprovalResolved { id, outcome, .. } => format!("resolved {id} {outcome:?}"),
         SessionEvent::ChangesUpdated { call_id, changes, .. } => format!("changes {call_id} {}", changes.len()),
         SessionEvent::ChatTitled { .. } => "titled".to_owned(),
+        SessionEvent::PatchResolved { call_id, .. } => format!("patch-target {call_id}"),
         other => format!("other {other:?}"),
     }
 }
@@ -355,6 +356,20 @@ fn scripted_build_turn_matches_the_fixture_and_reduces() {
     let previews = labels.iter().filter(|label| label.starts_with("preview ")).count();
     assert!(previews >= 1, "edit streamed no preview: {labels:?}");
     labels.retain(|label| !label.starts_with("preview "));
+    let resolutions: Vec<_> = live
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::PatchResolved { resolution, .. } => Some(resolution),
+            _ => None,
+        })
+        .collect();
+    assert!(resolutions.len() >= 2, "header and op resolutions: {resolutions:?}");
+    assert_eq!(resolutions[0].target.state, mc_runtime::TargetState::Current);
+    assert!(matches!(
+        &resolutions[1].lines,
+        Some(mc_runtime::LineTarget::Range { text, .. }) if text == &["alpha".to_owned()]
+    ));
+    labels.retain(|label| !label.starts_with("patch-target "));
     assert_eq!(labels, shape(&build_turn()), "live events diverged from the fixture");
     let body = std::fs::read_to_string(directory.path().join("note.txt")).unwrap();
     assert!(body.contains("beta"), "{body}");
@@ -795,6 +810,94 @@ fn tool_row_keeps_the_latest_edit_preview() {
     );
     assert!(view.tool("e2").unwrap().preview.is_none());
     assert_eq!(&view.tool("e1").unwrap().preview.as_ref().unwrap().event, &err);
+}
+
+#[test]
+fn resolution_attaches_to_the_preview_and_resets_per_section() {
+    use mc_agent::{PatchEvent, TagRef};
+    use mc_core::Tag;
+    use mc_patch::Span;
+    use mc_runtime::{LineTarget, PatchResolution, SectionTarget, TargetState};
+
+    fn target(path: &str, state: TargetState) -> SectionTarget {
+        SectionTarget {
+            path: path.to_owned(),
+            key: Some(path.to_owned()),
+            tag: Tag(0xA1B2),
+            version: Some(3),
+            line_count: Some(10),
+            state,
+        }
+    }
+    fn header(path: &str) -> SessionEvent {
+        SessionEvent::Agent {
+            run: 1,
+            event: AgentEvent::PatchPreview {
+                id: "e1".into(),
+                event: PatchEvent::SectionStart {
+                    path: path.to_owned(),
+                    tag: TagRef::Hex(Tag(0xA1B2)),
+                    span: Span::default(),
+                },
+            },
+        }
+    }
+    fn resolved(path: &str, state: TargetState, lines: Option<LineTarget>) -> SessionEvent {
+        SessionEvent::PatchResolved {
+            run: 1,
+            call_id: "e1".into(),
+            resolution: PatchResolution {
+                target: target(path, state),
+                lines,
+            },
+        }
+    }
+
+    let mut view = ChatView::new("mock-a");
+    // Resolution before any preview row content is ignored, not a panic.
+    apply(&mut view, &resolved("a.rs", TargetState::Current, None));
+    assert!(view.tool("e1").is_none_or(|row| row.preview.is_none()));
+
+    apply(&mut view, &header("a.rs"));
+    apply(&mut view, &resolved("a.rs", TargetState::Current, None));
+    let lines = LineTarget::Range {
+        start: 2,
+        end: 2,
+        text: vec!["two".into()],
+        truncated: false,
+    };
+    apply(&mut view, &resolved("a.rs", TargetState::Current, Some(lines.clone())));
+    let preview = view.tool("e1").unwrap().preview.clone().unwrap();
+    assert_eq!(preview.target.as_ref().unwrap().state, TargetState::Current);
+    assert_eq!(preview.ops, vec![lines]);
+
+    // A late record for a section the row already left is dropped.
+    apply(&mut view, &header("b.rs"));
+    apply(
+        &mut view,
+        &resolved("a.rs", TargetState::Current, Some(LineTarget::Gap { after: 1 })),
+    );
+    let preview = view.tool("e1").unwrap().preview.clone().unwrap();
+    assert!(preview.target.is_none());
+    assert!(preview.ops.is_empty());
+
+    apply(
+        &mut view,
+        &resolved(
+            "b.rs",
+            TargetState::Stale {
+                current: Some(Tag(0x0001)),
+            },
+            None,
+        ),
+    );
+    let preview = view.tool("e1").unwrap().preview.clone().unwrap();
+    assert_eq!(
+        preview.target.unwrap().state,
+        TargetState::Stale {
+            current: Some(Tag(0x0001))
+        }
+    );
 }
 
 #[test]

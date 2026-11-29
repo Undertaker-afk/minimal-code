@@ -26,6 +26,7 @@ pub mod desktop;
 pub mod fixtures;
 pub mod history_store;
 pub mod host;
+pub mod patch_target;
 pub mod probe;
 pub mod provider;
 pub mod question;
@@ -81,6 +82,7 @@ pub use mc_settings::{
     SessionOverrides, Settings, SettingsError,
 };
 pub use mc_task_history::{HistoryRecord, Phase as TaskPhase, Role as TaskRole};
+pub use patch_target::{LineTarget, PatchResolution, SectionTarget, TargetState};
 pub use probe::{ProbeFailure, ProbeOutcome, ProbeReport, ProbeTarget, probe_connection, probe_saved_provider};
 pub use provider::{ProviderFactory, default_provider_factory, provider, provider_with};
 pub use session::{
