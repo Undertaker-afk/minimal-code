@@ -9,8 +9,10 @@
 //! [`ChatView`] plus [`apply`] is the UI-free projection a desktop maintainer can copy. It is not a widget.
 //!
 //! Drop sessions before the runtime. One runtime serves every chat. `CommandResult.executed` (B4) and the per-call
-//! `ToolTokens` (B10) are copied onto the tool row. [`SessionEvent::ChatTitled`] can arrive after `Finished`; an empty
-//! title is ignored. [`SessionEvent::ChangesUpdated`] replaces the change list with the full projection.
+//! `ToolTokens` (B10) are copied onto the tool row. An `edit` preview (B11) keeps the latest [`PatchEvent`] plus
+//! the section path and tag; the snapshot store is not consulted. [`SessionEvent::ChatTitled`] can arrive after
+//! `Finished`; an empty title is ignored. [`SessionEvent::ChangesUpdated`] replaces the change list with the full
+//! projection.
 //! Queue rows are the full [`QueuedPrompt`], including attachment inputs. A follow-up that cannot be
 //! submitted when it starts is recorded on [`ChatView::queue_rejected`].
 
@@ -23,7 +25,7 @@ use std::task::{Context, Poll, Waker};
 use std::thread;
 use std::time::Duration;
 
-use mc_agent::{AgentEvent, CommandResult, CommandState, FinishReason, InjectKind, ToolTokens};
+use mc_agent::{AgentEvent, CommandResult, CommandState, FinishReason, InjectKind, PatchEvent, TagRef, ToolTokens};
 use mc_checklist::ChecklistItem;
 use mc_tokens::Usage;
 use tokio::runtime::{Builder, Handle};
@@ -295,6 +297,17 @@ pub enum ToolRowState {
     Failed,
 }
 
+/// Latest streaming edit preview on a tool row (B11).
+///
+/// `path` and `tag` come from the newest [`PatchEvent::SectionStart`] and stay put when later events replace
+/// `event`. They are the header (`[path#tag]`), not a store lookup. Stale and unseen checks stay with execution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolPreview {
+    pub path: Option<String>,
+    pub tag: Option<TagRef>,
+    pub event: PatchEvent,
+}
+
 /// A tool call keyed by the model's call id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolRow {
@@ -312,6 +325,9 @@ pub struct ToolRow {
     pub truncated: bool,
     /// Token counts of the call and its result (B10); `None` until the result arrives.
     pub tokens: Option<ToolTokens>,
+    /// Latest `edit` preview for this call. Boxed so [`DisplayRow`] stays small.
+    /// `None` until the first [`AgentEvent::PatchPreview`].
+    pub preview: Option<Box<ToolPreview>>,
 }
 
 /// An approval card keyed by [`ApprovalId`] and attached to a tool row through `call_id`.
@@ -559,6 +575,12 @@ fn apply_agent(view: &mut ChatView, run: RunId, event: &AgentEvent) {
                 tool.arguments.push_str(delta);
             }
         }
+        AgentEvent::PatchPreview { id, event } => {
+            let index = ensure_tool(view, id, "");
+            if let DisplayRow::Tool(tool) = &mut view.rows[index] {
+                note_preview(tool, event);
+            }
+        }
         AgentEvent::ToolRunning { id, name } => {
             let index = ensure_tool(view, id, name);
             if let DisplayRow::Tool(tool) = &mut view.rows[index]
@@ -682,8 +704,36 @@ fn ensure_tool(view: &mut ChatView, id: &str, name: &str) -> usize {
         executed: None,
         truncated: false,
         tokens: None,
+        preview: None,
     }));
     view.rows.len() - 1
+}
+
+fn note_preview(tool: &mut ToolRow, event: &PatchEvent) {
+    let section = match event {
+        PatchEvent::SectionStart { path, tag, .. } => Some((path.clone(), tag.clone())),
+        _ => None,
+    };
+    match tool.preview.as_mut() {
+        Some(preview) => {
+            if let Some((path, tag)) = section {
+                preview.path = Some(path);
+                preview.tag = Some(tag);
+            }
+            preview.event = event.clone();
+        }
+        None => {
+            let (path, tag) = match section {
+                Some((path, tag)) => (Some(path), Some(tag)),
+                None => (None, None),
+            };
+            tool.preview = Some(Box::new(ToolPreview {
+                path,
+                tag,
+                event: event.clone(),
+            }));
+        }
+    }
 }
 
 fn finish_tool(tool: &mut ToolRow, is_error: bool, command: Option<&CommandResult>) {

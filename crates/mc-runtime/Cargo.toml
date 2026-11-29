@@ -37,6 +37,7 @@ toml = "0.9.8"
 tokio = { version = "1.43.0", features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util"] }
 
 [dev-dependencies]
+mc-patch = { path = "../mc-patch" }
 mc-settings = { path = "../mc-settings" }
 serde_json = "1.0.138"
 tempfile = "3.27.0"

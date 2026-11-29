@@ -68,7 +68,7 @@ pub use history_store::SqliteHistoryStore;
 
 pub use desktop::{
     ApprovalPrompt, BridgeFuture, ChatView, DesktopRuntime, DisplayRow, QuestionPrompt, ResumeNotice, SessionHandle,
-    ToolRow, ToolRowState, UserKind, apply, apply_all,
+    ToolPreview, ToolRow, ToolRowState, UserKind, apply, apply_all,
 };
 pub use host::{AgentHost, HostConfig, ModelSwitch, ProjectCommandStore, ProjectStoreError, load_registry};
 pub use mc_changes::{
