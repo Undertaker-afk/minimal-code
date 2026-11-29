@@ -4563,6 +4563,7 @@ dependencies = [
  "mc-settings",
  "mc-store",
  "mc-task-history",
+ "mc-task-mailbox",
  "mc-tokens",
  "mc-tools",
  "mc-undo",

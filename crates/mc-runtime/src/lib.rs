@@ -32,6 +32,7 @@ pub mod question;
 pub mod session;
 pub mod settings;
 pub mod snapshot;
+pub mod tasks;
 pub mod title;
 pub mod tools;
 mod undo;
@@ -68,7 +69,7 @@ pub use history_store::SqliteHistoryStore;
 
 pub use desktop::{
     ApprovalPrompt, BridgeFuture, ChatView, DesktopRuntime, DisplayRow, QuestionPrompt, ResumeNotice, SessionHandle,
-    ToolPreview, ToolRow, ToolRowState, UserKind, apply, apply_all,
+    TaskRow, ToolPreview, ToolRow, ToolRowState, UserKind, apply, apply_all,
 };
 pub use host::{AgentHost, HostConfig, ModelSwitch, ProjectCommandStore, ProjectStoreError, load_registry};
 pub use mc_changes::{
@@ -79,6 +80,7 @@ pub use mc_settings::{
     CredentialError, CredentialRef, CredentialSource, CredentialStore, EffectiveSettings, Paths, SecretString,
     SessionOverrides, Settings, SettingsError,
 };
+pub use mc_task_history::{HistoryRecord, Phase as TaskPhase, Role as TaskRole};
 pub use probe::{ProbeFailure, ProbeOutcome, ProbeReport, ProbeTarget, probe_connection, probe_saved_provider};
 pub use provider::{ProviderFactory, default_provider_factory, provider, provider_with};
 pub use session::{
@@ -90,6 +92,9 @@ pub use settings::{CREDENTIAL_SERVICE, CredentialStatus, RuntimeSettings, Runtim
 pub use snapshot::{
     MemorySnapshotStore, QueueId, QueuedInput, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION,
     SessionId, SessionSnapshot, SessionSnapshotStore, SnapshotError, TranscriptRecord, new_session_id,
+};
+pub use tasks::{
+    MAX_BRIEF_CHARS, MAX_REPORT_CHARS, TaskBoard, TaskError, TaskEvent, TaskLimits, TaskStart, TaskSummary,
 };
 pub use title::{ModelTitleGenerator, TITLE_MAX_CHARS, TitleGenerator, title_from_prompt};
 pub use tools::{
