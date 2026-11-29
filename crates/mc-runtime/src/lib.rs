@@ -102,7 +102,7 @@ pub use session::{
 pub use settings::{CREDENTIAL_SERVICE, CredentialStatus, RuntimeSettings, RuntimeSettingsError};
 pub use snapshot::{
     MemorySnapshotStore, QueueId, QueuedInput, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION,
-    SessionId, SessionSnapshot, SessionSnapshotStore, SnapshotError, TranscriptRecord, new_session_id,
+    SessionId, SessionSnapshot, SessionSnapshotStore, SnapshotError, TitleWrite, TranscriptRecord, new_session_id,
 };
 pub use title::{ModelTitleGenerator, TITLE_MAX_CHARS, TitleGenerator, title_from_prompt};
 pub use tools::{

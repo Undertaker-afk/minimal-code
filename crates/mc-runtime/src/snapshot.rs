@@ -296,6 +296,27 @@ impl std::error::Error for SnapshotError {}
 pub trait SessionSnapshotStore: Send + Sync {
     fn save_snapshot(&self, snapshot: &SessionSnapshot) -> Result<(), SnapshotError>;
     fn load_snapshot(&self, session_id: &str) -> Result<Option<SessionSnapshot>, SnapshotError>;
+
+    /// Stores the automatic chat title the session generated after its first finished turn.
+    ///
+    /// Optional: the default does nothing and returns [`TitleWrite::NotStored`]. A store that keeps chat titles
+    /// (the SQLite chat store) writes it unless the user already named the chat. May block; the session calls it
+    /// from its blocking pool, never from the caller's thread.
+    fn set_title(&self, session_id: &str, title: &str) -> Result<TitleWrite, SnapshotError> {
+        let _ = (session_id, title);
+        Ok(TitleWrite::NotStored)
+    }
+}
+
+/// What [`SessionSnapshotStore::set_title`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleWrite {
+    /// The title is now the chat's stored title.
+    Applied,
+    /// The user renamed the chat, so the automatic title was dropped. The user's title stays.
+    KeptUserTitle,
+    /// The store has no title for this session (no chat row, or a store that does not keep titles).
+    NotStored,
 }
 
 /// Why [`Session::resume`](crate::Session::resume) refused a snapshot.

@@ -69,7 +69,7 @@ use crate::{
     question::{Question, QuestionError, QuestionId, QuestionOutcome, Questions},
     snapshot::{
         QueueId, QueuedInput, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION, SessionId,
-        SessionSnapshot, SessionSnapshotStore, TranscriptRecord, new_session_id,
+        SessionSnapshot, SessionSnapshotStore, TitleWrite, TranscriptRecord, new_session_id,
     },
     title::{TitleGenerator, title_from_prompt},
 };
@@ -723,6 +723,8 @@ struct Shared {
     events: UnboundedSender<SessionEvent>,
     /// Optional `title` role; `None` still emits a local fallback title event.
     title_generator: Option<Arc<dyn TitleGenerator>>,
+    /// Where an automatic title is stored (the same store snapshots go to), if the session has one.
+    title_store: Option<Arc<dyn SessionSnapshotStore>>,
     approvals: Arc<Approvals>,
     questions: Arc<Questions>,
     tracker: Arc<RunTracker>,
@@ -1250,6 +1252,7 @@ impl Session {
     ) -> (Self, SessionEvents) {
         agent.set_plan_mode(init.mode.is_plan());
         let vision = agent.supports_vision();
+        let title_store = init.store.clone();
         let saver = init.store.map(|store| spawn_saver(&rt, store, channel.events.clone()));
         let title_generator = init.title_generator.or_else(|| host.title_generator());
         let state = State {
@@ -1284,6 +1287,7 @@ impl Session {
             rt,
             events: channel.events,
             title_generator,
+            title_store,
             approvals: channel.approvals,
             questions: channel.questions,
             tracker: channel.tracker,
@@ -2192,6 +2196,16 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
                     .unwrap_or_else(|| title_from_prompt(&prompt)),
                 None => title_from_prompt(&prompt),
             };
+            // Persist first, so a host that re-reads the chat list on this event sees the title. A title the
+            // user set with `rename` wins: the store keeps it and the event is dropped. A failing store
+            // never blocks the event; the title is best-effort and the UI still shows it.
+            if let Some(store) = shared.title_store.clone() {
+                let (id, text) = (chat_id.clone(), title.clone());
+                let outcome = tokio::task::spawn_blocking(move || store.set_title(&id, &text)).await;
+                if matches!(outcome, Ok(Ok(TitleWrite::KeptUserTitle))) {
+                    return;
+                }
+            }
             shared.send(SessionEvent::ChatTitled { chat_id, title });
         });
     }

@@ -18,7 +18,7 @@ use crate::{
     session::{INTERRUPTED_BY_RESTART, Mode, RunId},
     snapshot::{
         QueueId, QueuedPrompt, RunRecord, RunState, SNAPSHOT_VERSION, SessionSnapshot, SessionSnapshotStore,
-        SnapshotError, TranscriptRecord,
+        SnapshotError, TitleWrite, TranscriptRecord,
     },
 };
 
@@ -186,6 +186,12 @@ CREATE TABLE chats_deleted (
 ) WITHOUT ROWID;
 ";
 
+/// Whether the title was set by the user (`rename`) rather than generated (frontend request 8). An automatic title
+/// never overwrites a user title. Kept apart from the other chats migrations; the orchestrator renumbers on merge.
+const TITLE_IS_USER_MIGRATION: &str = "
+ALTER TABLE chats ADD COLUMN title_is_user INTEGER NOT NULL DEFAULT 0 CHECK (title_is_user IN (0, 1));
+";
+
 const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -211,6 +217,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 5,
         name: "chats_deleted_tombstones",
         sql: DELETED_CHATS_MIGRATION,
+    },
+    Migration {
+        version: 6,
+        name: "chats_title_is_user",
+        sql: TITLE_IS_USER_MIGRATION,
     },
 ];
 
@@ -681,15 +692,42 @@ impl SqliteChatStore {
         Ok(hits)
     }
 
-    /// Renames a chat and refreshes `updated_at_ms`.
+    /// Renames a chat and refreshes `updated_at_ms`. The title now counts as the user's: a later automatic title
+    /// from [`set_auto_title`](Self::set_auto_title) (the session's `ChatTitled`) does not overwrite it.
     pub fn rename(&self, chat_id: &str, title: &str) -> Result<ChatRecord, ChatStoreError> {
         let chat_id = validate_id(chat_id)?;
         let title = validate_title(title)?;
         self.update_chat(&chat_id, |tx, now| {
             tx.execute(
-                "UPDATE chats SET title = ?2, updated_at_ms = ?3 WHERE chat_id = ?1",
+                "UPDATE chats SET title = ?2, title_is_user = 1, updated_at_ms = ?3 WHERE chat_id = ?1",
                 rusqlite::params![chat_id, title, now as i64],
             )
+        })
+    }
+
+    /// Stores an automatic title unless the user renamed the chat. Does not touch `updated_at_ms`, so the sidebar
+    /// order does not jump when a title arrives. [`TitleWrite::NotStored`] means there is no such chat.
+    pub fn set_auto_title(&self, chat_id: &str, title: &str) -> Result<TitleWrite, ChatStoreError> {
+        let chat_id = validate_id(chat_id)?;
+        let title = validate_title(title)?;
+        let mut db = self.lock();
+        db.transaction(|tx| -> Result<TitleWrite, ChatStoreError> {
+            let user: Option<i64> = tx
+                .query_row("SELECT title_is_user FROM chats WHERE chat_id = ?1", [&chat_id], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            match user {
+                None => Ok(TitleWrite::NotStored),
+                Some(flag) if flag != 0 => Ok(TitleWrite::KeptUserTitle),
+                Some(_) => {
+                    tx.execute(
+                        "UPDATE chats SET title = ?2 WHERE chat_id = ?1",
+                        rusqlite::params![chat_id, title],
+                    )?;
+                    Ok(TitleWrite::Applied)
+                }
+            }
         })
     }
 
@@ -1158,6 +1196,10 @@ impl SessionSnapshotStore for SqliteChatStore {
             Ok(())
         })
         .map_err(SnapshotError::from)
+    }
+
+    fn set_title(&self, session_id: &str, title: &str) -> Result<TitleWrite, SnapshotError> {
+        self.set_auto_title(session_id, title).map_err(SnapshotError::from)
     }
 
     fn load_snapshot(&self, session_id: &str) -> Result<Option<SessionSnapshot>, SnapshotError> {
