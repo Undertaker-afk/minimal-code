@@ -379,6 +379,8 @@ pub struct ChatView {
     /// Full checklist for the header. Replaced, not merged, on each `ChecklistChanged`.
     pub checklist: Vec<ChecklistItem>,
     pub rows: Vec<DisplayRow>,
+    /// Subagent tasks in start order, from [`SessionEvent::Task`].
+    pub tasks: Vec<TaskRow>,
     /// Follow-ups in start order. `text` is the label; `inputs` are attachments (empty for text-only queue).
     pub queue: Vec<QueuedPrompt>,
     pub queue_held: bool,
@@ -401,7 +403,69 @@ pub struct ChatView {
     pub resumed: Option<ResumeNotice>,
 }
 
+/// One subagent task in the task list: the latest history row of a task plus its report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskRow {
+    pub task_id: String,
+    pub title: String,
+    pub role: mc_task_history::Role,
+    pub phase: mc_task_history::Phase,
+    pub model: Option<String>,
+    pub spent_tokens: u64,
+    pub reserved_tokens: u64,
+    /// Why the task failed or was cancelled, when the row says so.
+    pub reason: Option<String>,
+    /// The final answer of a task that succeeded.
+    pub report: Option<String>,
+    /// `seq` of the latest row applied. A row with a lower or equal `seq` is a replay and is ignored.
+    pub seq: u64,
+    /// Rows applied to this task.
+    pub records: usize,
+}
+
+impl TaskRow {
+    /// The task ended: succeeded, failed, cancelled or interrupted.
+    pub fn is_terminal(&self) -> bool {
+        self.phase.is_terminal()
+    }
+}
+
 impl ChatView {
+    fn note_task(&mut self, task_id: &str, event: &crate::tasks::TaskEvent) {
+        match event {
+            crate::tasks::TaskEvent::Record(record) => {
+                let seq = record.seq.get();
+                let index = self.tasks.iter().position(|t| t.task_id == task_id);
+                let row = TaskRow {
+                    task_id: task_id.to_owned(),
+                    title: record.title.clone(),
+                    role: record.role,
+                    phase: record.phase,
+                    model: record.model.clone(),
+                    spent_tokens: record.budget.spent_tokens,
+                    reserved_tokens: record.budget.reserved_tokens,
+                    reason: record.reason.clone(),
+                    report: index.and_then(|i| self.tasks[i].report.clone()),
+                    seq,
+                    records: 1,
+                };
+                match index {
+                    Some(i) if self.tasks[i].seq >= seq => {}
+                    Some(i) => {
+                        let records = self.tasks[i].records + 1;
+                        self.tasks[i] = TaskRow { records, ..row };
+                    }
+                    None => self.tasks.push(row),
+                }
+            }
+            crate::tasks::TaskEvent::Report { text } => {
+                if let Some(task) = self.tasks.iter_mut().find(|t| t.task_id == task_id) {
+                    task.report = Some(text.clone());
+                }
+            }
+        }
+    }
+
     pub fn new(model: impl Into<String>) -> Self {
         Self {
             model: model.into(),
@@ -414,6 +478,7 @@ impl ChatView {
             checklist_revision: 0,
             checklist: Vec::new(),
             rows: Vec::new(),
+            tasks: Vec::new(),
             queue: Vec::new(),
             queue_held: false,
             queue_rejected: Vec::new(),
@@ -543,6 +608,7 @@ pub fn apply(view: &mut ChatView, event: &SessionEvent) {
             view.checklist_revision = *revision;
             view.checklist.clone_from(items);
         }
+        SessionEvent::Task { task_id, event } => view.note_task(task_id, event),
         SessionEvent::Closed => {
             view.closed = true;
             view.active_run = None;

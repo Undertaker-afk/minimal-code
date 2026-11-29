@@ -326,6 +326,12 @@ pub enum SessionEvent {
         revision: u64,
         items: Vec<ChecklistItem>,
     },
+    /// A subagent task changed (PLAN.md §21.3). Each [`TaskEvent::Record`] is one durable history row; the latest
+    /// row of a `task_id` is its state. Task events are not tied to a run and may arrive while the session is idle.
+    Task {
+        task_id: String,
+        event: crate::tasks::TaskEvent,
+    },
     /// The session was closed; no further events follow (except possibly the tail of an in-flight run when the
     /// session was dropped rather than [`Session::shutdown`]).
     Closed,
@@ -1261,11 +1267,44 @@ impl Session {
             tracker: channel.tracker,
             state: Mutex::new(state),
         });
+        shared
+            .host
+            .tasks()
+            .bind(&shared.id, shared.events.clone(), &shared.host, shared.rt.clone());
         {
             let mut s = shared.lock();
             shared.save_locked(&mut s);
         }
         (Self { shared }, SessionEvents { rx: channel.rx })
+    }
+
+    /// Starts a read-only subagent task (`explore` or `review`) and returns its id. Its history rows arrive as
+    /// [`SessionEvent::Task`]. Works while a run is active or the session is idle; a closed session refuses.
+    pub fn start_task(&self, request: crate::tasks::TaskStart) -> Result<String, crate::tasks::TaskError> {
+        if self.shared.lock().closed {
+            return Err(crate::tasks::TaskError::Unavailable);
+        }
+        self.shared.host.tasks().start(request)
+    }
+
+    /// Cancels a running task. `Ok(false)` when it had already ended; idempotent.
+    pub fn cancel_task(&self, id: &str) -> Result<bool, crate::tasks::TaskError> {
+        self.shared.host.tasks().cancel(id)
+    }
+
+    /// Every task of this session in start order, each with its latest history row and report.
+    pub fn tasks(&self) -> Vec<crate::tasks::TaskSummary> {
+        self.shared.host.tasks().list().unwrap_or_default()
+    }
+
+    /// The history rows of one task, oldest first.
+    pub fn task_history(&self, id: &str) -> Result<Vec<mc_task_history::HistoryRecord>, crate::tasks::TaskError> {
+        self.shared.host.tasks().history(id)
+    }
+
+    /// The task board, for waiting on a task from async code.
+    pub fn task_board(&self) -> Arc<crate::tasks::TaskBoard> {
+        Arc::clone(self.shared.host.tasks())
     }
 
     /// Stable ID of this session; the key for [`SessionSnapshotStore::load_snapshot`].
@@ -1876,6 +1915,7 @@ impl Session {
         };
         self.shared.approvals.close();
         self.shared.questions.close();
+        self.shared.host.tasks().cancel_all();
         if let Some(run) = run {
             self.shared.cancel_run(run);
         }
@@ -1901,6 +1941,7 @@ impl Drop for Session {
         };
         self.shared.approvals.close();
         self.shared.questions.close();
+        self.shared.host.tasks().cancel_all();
         if let Some(run) = run {
             self.shared.cancel_run(run);
         }

@@ -24,6 +24,7 @@ mc-llm = { path = "../mc-llm" }
 mc-settings = { path = "../mc-settings" }
 mc-store = { path = "../mc-store" }
 mc-task-history = { path = "../mc-task-history" }
+mc-task-mailbox = { path = "../mc-task-mailbox" }
 mc-tokens = { path = "../mc-tokens" }
 mc-tools = { path = "../mc-tools" }
 mc-undo = { path = "../mc-undo" }
