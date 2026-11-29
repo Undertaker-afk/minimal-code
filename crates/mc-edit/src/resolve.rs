@@ -407,15 +407,37 @@ fn build_kind(op: &Op, anch: Anch) -> RKind {
     }
 }
 
+/// Why a block opener did not resolve to an extent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockFailure {
+    /// The opener line is `0` or past the end of the file.
+    OutOfRange,
+    /// No syntax support for the file, a parse failure, or no block opens on that line.
+    NoBlock,
+}
+
+/// Last line of the block opened on line `opener` of `text` (`n` lines). `path` picks the language.
+/// The edit engine and the streaming preview both resolve `Block`/`AfterBlock` through this function.
+pub fn block_extent(path: &str, text: &str, n: u32, opener: u32) -> Result<u32, BlockFailure> {
+    block_end_for(Lang::from_path(path), text, n, opener)
+}
+
+fn block_end_for(lang: Option<Lang>, text: &str, n: u32, o: u32) -> Result<u32, BlockFailure> {
+    if o == 0 || o > n {
+        return Err(BlockFailure::OutOfRange);
+    }
+    lang.and_then(|l| mc_syntax::block_end(text, l, o))
+        .filter(|&e| e >= o && e <= n)
+        .ok_or(BlockFailure::NoBlock)
+}
+
 /// Resolve a location in the tagged version: its anchor and the lines that must have been seen.
 fn authored_anchor(loc: Loc, n: u32, text: &str, lang: Option<Lang>) -> Result<(Anch, Vec<(u32, u32)>), AnchErr> {
     let block_end = |o: u32| -> Result<u32, AnchErr> {
-        if o == 0 || o > n {
-            return Err(AnchErr::OutOfRange);
-        }
-        lang.and_then(|l| mc_syntax::block_end(text, l, o))
-            .filter(|&e| e >= o && e <= n)
-            .ok_or(AnchErr::NoBlock(o))
+        block_end_for(lang, text, n, o).map_err(|e| match e {
+            BlockFailure::OutOfRange => AnchErr::OutOfRange,
+            BlockFailure::NoBlock => AnchErr::NoBlock(o),
+        })
     };
     match loc {
         Loc::Range(a, b) => {
