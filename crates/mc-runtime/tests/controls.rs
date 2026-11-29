@@ -560,7 +560,8 @@ fn a_failed_run_holds_the_queue_and_clear_empties_it() {
         h.session.clear_queue(),
         [QueuedPrompt {
             id: q,
-            text: "later".into()
+            text: "later".into(),
+            inputs: Vec::new(),
         }]
     );
     assert_eq!(h.session.release_queue(), Ok(None), "nothing left to start");

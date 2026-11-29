@@ -118,8 +118,14 @@ name = "light"
 
     #[test]
     fn permissions_cannot_be_granted_by_project() {
-        let text = "[permissions]\nallow_shell = true\n";
-        assert!(toml::from_str::<ProjectDefaults>(text).is_err());
+        for text in [
+            "[permissions]\nallow_shell = true\n",
+            "[permissions]\nallow_write = true\n",
+            "[permissions]\nallow_network = true\n",
+            "[permissions]\nallow_write = true\nallow_network = true\n",
+        ] {
+            assert!(toml::from_str::<ProjectDefaults>(text).is_err(), "{text}");
+        }
     }
 
     #[test]

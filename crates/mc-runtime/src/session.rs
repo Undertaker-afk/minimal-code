@@ -19,7 +19,9 @@
 //!   tool awaits approval; it is refused once a cancel was requested.
 //! * **Queue** ([`Session::queue`]): follow-up prompts that start, in order, when the current run finishes. They can
 //!   be listed, reordered and removed. Cancelling a run, or a run that fails, *holds* the queue: nothing starts until
-//!   [`Session::release_queue`]. A resumed session starts held, too.
+//!   [`Session::release_queue`]. A resumed session starts held, too. [`Session::queue_inputs`] queues the same
+//!   typed attachments as [`Session::submit`]. Paths are stored and re-read when the item starts; pasted images
+//!   are stored as the raw bytes that passed the limits, not as base64.
 //! * **Resume** ([`Session::resume`]): rebuilds a session from a [`SessionSnapshot`] with the same session, run and
 //!   turn IDs. With a [`SessionSnapshotStore`] attached, the session saves a snapshot at every run start and end and
 //!   after queue, mode and model changes, from a background task.
@@ -58,8 +60,8 @@ use crate::{
     approval::{ApprovalError, ApprovalId, ApprovalOutcome, ApprovalReply, ApprovalRequest, Approvals},
     host::{AgentHost, HostConfig},
     snapshot::{
-        QueueId, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION, SessionId, SessionSnapshot,
-        SessionSnapshotStore, TranscriptRecord, new_session_id,
+        QueueId, QueuedInput, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION, SessionId,
+        SessionSnapshot, SessionSnapshotStore, TranscriptRecord, new_session_id,
     },
     title::{TitleGenerator, title_from_prompt},
 };
@@ -248,6 +250,12 @@ pub enum SessionEvent {
     QueuedPromptStarted {
         id: QueueId,
         run: RunId,
+    },
+    /// Queued prompt `id` was dropped because it could not be submitted when its turn came
+    /// (for example a file that disappeared after it was queued). The queue continues with the next item.
+    QueueRejected {
+        id: QueueId,
+        message: String,
     },
     /// A steer accepted for `run` could not be delivered because the run ended first. Restore it to the composer.
     SteerUndelivered {
@@ -510,6 +518,89 @@ impl RunInput {
     }
 }
 
+fn media_caps(s: &State) -> MediaCaps {
+    MediaCaps {
+        model: s.model.clone(),
+        vision: s.vision,
+    }
+}
+
+fn queued_inputs_have_content(inputs: &[UserInput]) -> bool {
+    inputs.iter().any(|input| match input {
+        UserInput::Text(text) => !text.trim().is_empty(),
+        UserInput::File { .. } | UserInput::Image { .. } | UserInput::ImageBytes { .. } => true,
+    })
+}
+
+fn submission_label(inputs: &[UserInput]) -> String {
+    let label = inputs
+        .iter()
+        .map(|input| match input {
+            UserInput::Text(text) => text.clone(),
+            UserInput::File { path } => format!("[file: {path}]"),
+            UserInput::Image { path } => format!("[image: {path}]"),
+            UserInput::ImageBytes { name, .. } => format!("[image: {name}]"),
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    label.chars().take(240).collect()
+}
+
+fn queued_from_user(input: &UserInput) -> QueuedInput {
+    match input {
+        UserInput::Text(text) => QueuedInput::Text { text: text.clone() },
+        UserInput::File { path } => QueuedInput::File { path: path.clone() },
+        UserInput::Image { path } => QueuedInput::Image { path: path.clone() },
+        UserInput::ImageBytes { name, bytes } => QueuedInput::ImageBytes {
+            name: name.clone(),
+            bytes: bytes.clone(),
+        },
+    }
+}
+
+fn user_from_queued(input: &QueuedInput) -> UserInput {
+    match input {
+        QueuedInput::Text { text } => UserInput::Text(text.clone()),
+        QueuedInput::File { path } => UserInput::File { path: path.clone() },
+        QueuedInput::Image { path } => UserInput::Image { path: path.clone() },
+        QueuedInput::ImageBytes { name, bytes } => UserInput::ImageBytes {
+            name: name.clone(),
+            bytes: bytes.clone(),
+        },
+    }
+}
+
+/// Shared by [`Session::submit_with_limits`] and by the start of a queued attachment.
+fn prepare_submission(
+    root: &Path,
+    inputs: &[UserInput],
+    limits: &AttachmentLimits,
+    caps: &MediaCaps,
+) -> Result<RunInput, SessionError> {
+    let validated = validate_turn(root, inputs, limits, caps)?;
+    let mut blocks = Vec::with_capacity(1 + validated.images.len());
+    blocks.push(ContentBlock::Text(validated.text));
+    for image in validated.images {
+        blocks.push(ContentBlock::Image {
+            media_type: image.media_type,
+            data: image.data,
+        });
+    }
+    Ok(RunInput::Blocks {
+        blocks,
+        label: submission_label(inputs),
+    })
+}
+
+fn prepare_queued(root: &Path, s: &State, item: &QueuedPrompt) -> Result<RunInput, SessionError> {
+    let inputs: Vec<UserInput> = item.inputs.iter().map(user_from_queued).collect();
+    let mut prepared = prepare_submission(root, &inputs, &AttachmentLimits::default(), &media_caps(s))?;
+    if let RunInput::Blocks { label, .. } = &mut prepared {
+        *label = item.text.clone();
+    }
+    Ok(prepared)
+}
+
 enum SaveMsg {
     Save(Box<SessionSnapshot>),
     Flush(oneshot::Sender<()>),
@@ -532,6 +623,8 @@ struct State {
     /// Live cache ratios and the cause of the last miss; updated from `AgentEvent::Usage`.
     cache: CacheTracker,
     closed: bool,
+    /// Vision capability of `model`, cached so a queue can be validated while the agent is in a run.
+    vision: bool,
     queue: VecDeque<QueuedPrompt>,
     queue_held: bool,
     next_queue_id: QueueId,
@@ -658,18 +751,39 @@ impl Shared {
     }
 
     /// Starts the first queued prompt if the session is idle and the queue is not held.
+    ///
+    /// An item with attachments is submitted through the same validator as [`Session::submit`].
+    /// A failure removes that item, emits [`SessionEvent::QueueRejected`] and tries the next one.
+    /// Text-only items (the result of [`Session::queue`]) stay on the plain text path.
     fn start_next_locked(self: &Arc<Self>, s: &mut State) -> Option<RunId> {
-        if s.queue_held || s.running.is_some() || s.closed {
-            return None;
-        }
-        let item = s.queue.pop_front()?;
-        self.queue_changed(s);
-        match self.start_locked(s, RunInput::Text(item.text.clone()), Some(item.id)) {
-            Ok(run) => Some(run),
-            Err(_) => {
-                s.queue.push_front(item);
-                self.queue_changed(s);
-                None
+        loop {
+            if s.queue_held || s.running.is_some() || s.closed {
+                return None;
+            }
+            let item = s.queue.pop_front()?;
+            self.queue_changed(s);
+            let input = if item.inputs.is_empty() {
+                RunInput::Text(item.text.clone())
+            } else {
+                match prepare_queued(self.host.root(), s, &item) {
+                    Ok(input) => input,
+                    Err(error) => {
+                        self.send(SessionEvent::QueueRejected {
+                            id: item.id,
+                            message: error.to_string(),
+                        });
+                        self.save_locked(s);
+                        continue;
+                    }
+                }
+            };
+            match self.start_locked(s, input, Some(item.id)) {
+                Ok(run) => return Some(run),
+                Err(_) => {
+                    s.queue.push_front(item);
+                    self.queue_changed(s);
+                    return None;
+                }
             }
         }
     }
@@ -930,6 +1044,7 @@ impl Session {
             queue.push_front(QueuedPrompt {
                 id: next_queue_id,
                 text: last.prompt.clone(),
+                inputs: Vec::new(),
             });
         }
         let init = Init {
@@ -1014,10 +1129,12 @@ impl Session {
         init: Init,
     ) -> (Self, SessionEvents) {
         agent.set_plan_mode(init.mode.is_plan());
+        let vision = agent.supports_vision();
         let saver = init.store.map(|store| spawn_saver(&rt, store, channel.events.clone()));
         let title_generator = init.title_generator.or_else(|| host.title_generator());
         let state = State {
             model: agent.config().model.clone(),
+            vision,
             usage: agent.usage(),
             usd: agent.spent_usd(),
             cache: CacheTracker::default(),
@@ -1238,38 +1355,9 @@ impl Session {
 
     /// Like [`submit`](Self::submit) with explicit resource limits.
     pub fn submit_with_limits(&self, inputs: Vec<UserInput>, limits: AttachmentLimits) -> Result<RunId, SessionError> {
-        let caps = {
-            let s = self.shared.lock();
-            if s.closed {
-                return Err(SessionError::Closed);
-            }
-            let agent = s.agent.as_ref().ok_or(SessionError::Busy)?;
-            MediaCaps {
-                model: agent.config().model.clone(),
-                vision: agent.supports_vision(),
-            }
-        };
-        let validated = validate_turn(self.root(), &inputs, &limits, &caps)?;
-        let mut blocks = Vec::with_capacity(1 + validated.images.len());
-        blocks.push(ContentBlock::Text(validated.text));
-        for image in validated.images {
-            blocks.push(ContentBlock::Image {
-                media_type: image.media_type,
-                data: image.data,
-            });
-        }
-        let label: String = inputs
-            .iter()
-            .map(|input| match input {
-                UserInput::Text(text) => text.clone(),
-                UserInput::File { path } => format!("[file: {path}]"),
-                UserInput::Image { path } => format!("[image: {path}]"),
-                UserInput::ImageBytes { name, .. } => format!("[image: {name}]"),
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        let label: String = label.chars().take(240).collect();
-        self.start(RunInput::Blocks { blocks, label })
+        let caps = self.caps_for_submit()?;
+        let prepared = prepare_submission(self.root(), &inputs, &limits, &caps)?;
+        self.start(prepared)
     }
 
     fn start(&self, input: RunInput) -> Result<RunId, SessionError> {
@@ -1386,16 +1474,84 @@ impl Session {
         if text.trim().is_empty() {
             return Err(SessionError::EmptyInput);
         }
+        self.enqueue(text, Vec::new())
+    }
+
+    /// Queues a follow-up made of the same [`UserInput`] values as [`submit`](Self::submit).
+    ///
+    /// Validation uses [`AttachmentLimits::default`] and the current model's vision capability,
+    /// on the same path as [`submit_with_limits`](Self::submit). A typed [`SessionError::Attachment`]
+    /// means nothing was queued. File and image paths are stored as workspace references and read
+    /// again when the item starts. [`UserInput::ImageBytes`] is stored as the raw bytes that passed
+    /// the limit, not as base64. Text-only [`queue`](Self::queue) is unchanged and stores no inputs.
+    pub fn queue_inputs(&self, inputs: Vec<UserInput>) -> Result<QueueId, SessionError> {
+        self.queue_inputs_with_limits(inputs, AttachmentLimits::default())
+    }
+
+    /// Like [`queue_inputs`](Self::queue_inputs) with explicit resource limits.
+    pub fn queue_inputs_with_limits(
+        &self,
+        inputs: Vec<UserInput>,
+        limits: AttachmentLimits,
+    ) -> Result<QueueId, SessionError> {
+        if !queued_inputs_have_content(&inputs) {
+            return Err(SessionError::EmptyInput);
+        }
+        let caps = self.caps_for_queue()?;
+        // Validate before the queue changes. Failure leaves the queue untouched.
+        prepare_submission(self.root(), &inputs, &limits, &caps)?;
+        let stored: Vec<QueuedInput> = inputs.iter().map(queued_from_user).collect();
+        let text = submission_label(&inputs);
         let mut s = self.shared.lock();
         if s.closed {
             return Err(SessionError::Closed);
         }
+        if s.model != caps.model || s.vision != caps.vision {
+            let caps = MediaCaps {
+                model: s.model.clone(),
+                vision: s.vision,
+            };
+            prepare_submission(self.root(), &inputs, &limits, &caps)?;
+        }
+        self.enqueue_locked(&mut s, text, stored)
+    }
+
+    /// Vision of the idle agent. A prompt already in flight is [`SessionError::Busy`], matching [`submit`].
+    fn caps_for_submit(&self) -> Result<MediaCaps, SessionError> {
+        let s = self.shared.lock();
+        if s.closed {
+            return Err(SessionError::Closed);
+        }
+        if s.agent.is_none() {
+            return Err(SessionError::Busy);
+        }
+        Ok(media_caps(&s))
+    }
+
+    /// Vision cached on the session, including while a run holds the agent.
+    fn caps_for_queue(&self) -> Result<MediaCaps, SessionError> {
+        let s = self.shared.lock();
+        if s.closed {
+            return Err(SessionError::Closed);
+        }
+        Ok(media_caps(&s))
+    }
+
+    fn enqueue(&self, text: String, inputs: Vec<QueuedInput>) -> Result<QueueId, SessionError> {
+        let mut s = self.shared.lock();
+        if s.closed {
+            return Err(SessionError::Closed);
+        }
+        self.enqueue_locked(&mut s, text, inputs)
+    }
+
+    fn enqueue_locked(&self, s: &mut State, text: String, inputs: Vec<QueuedInput>) -> Result<QueueId, SessionError> {
         s.next_queue_id += 1;
         let id = s.next_queue_id;
-        s.queue.push_back(QueuedPrompt { id, text });
-        if self.shared.start_next_locked(&mut s).is_none() {
-            self.shared.queue_changed(&s);
-            self.shared.save_locked(&mut s);
+        s.queue.push_back(QueuedPrompt { id, text, inputs });
+        if self.shared.start_next_locked(s).is_none() {
+            self.shared.queue_changed(s);
+            self.shared.save_locked(s);
         }
         Ok(id)
     }
@@ -1540,12 +1696,17 @@ impl Session {
         };
         let mut s = self.shared.lock();
         Self::check_idle(&s)?;
-        let agent = s.agent.as_mut().ok_or(SessionError::Busy)?;
-        self.shared
-            .host
-            .apply_switch(agent, switch)
-            .map_err(SessionError::Model)?;
+        // Read vision before assigning `s.model`: the agent borrow cannot overlap that write.
+        let vision = {
+            let agent = s.agent.as_mut().ok_or(SessionError::Busy)?;
+            self.shared
+                .host
+                .apply_switch(agent, switch)
+                .map_err(SessionError::Model)?;
+            agent.supports_vision()
+        };
         s.model = id.clone();
+        s.vision = vision;
         s.cache.note_model_switch();
         self.shared.send(SessionEvent::ModelChanged { model: id });
         self.shared.save_locked(&mut s);

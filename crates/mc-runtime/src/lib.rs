@@ -81,8 +81,10 @@ pub use session::{
 };
 pub use settings::{CREDENTIAL_SERVICE, CredentialStatus, RuntimeSettings, RuntimeSettingsError};
 pub use snapshot::{
-    MemorySnapshotStore, QueueId, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION, SessionId,
-    SessionSnapshot, SessionSnapshotStore, SnapshotError, TranscriptRecord, new_session_id,
+    MemorySnapshotStore, QueueId, QueuedInput, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION,
+    SessionId, SessionSnapshot, SessionSnapshotStore, SnapshotError, TranscriptRecord, new_session_id,
 };
 pub use title::{ModelTitleGenerator, TITLE_MAX_CHARS, TitleGenerator, title_from_prompt};
-pub use tools::{ApprovedCommands, Workspace, WorkspaceTool, workspace_registry, workspace_registry_with};
+pub use tools::{
+    ApprovedCommands, NETWORK_TOOLS, ToolGrants, Workspace, WorkspaceTool, workspace_registry, workspace_registry_with,
+};

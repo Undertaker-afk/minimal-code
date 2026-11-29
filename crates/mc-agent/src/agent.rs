@@ -153,6 +153,12 @@ struct Retries {
     truncation: u32,
 }
 
+/// Refusal for `edit` and `write` when workspace writes were not granted.
+///
+/// Plan mode has its own message and is checked first. The tools stay registered so the
+/// prompt-cache fingerprint does not change.
+pub const WRITE_DENIED: &str = "Writes are disabled until allow_write is granted.";
+
 /// One session: transcript, budget, ledger and the loop that advances them.
 pub struct Agent {
     provider: Arc<dyn Provider>,
@@ -162,6 +168,8 @@ pub struct Agent {
     prefix: FrozenPrefix,
     preamble_tokens: u32,
     plan_mode: bool,
+    /// `false` refuses `edit` and `write` at dispatch. Tool definitions stay registered.
+    allow_write: bool,
     replay_opaque_from: usize,
     transcript: Transcript,
     state: BudgetState,
@@ -192,6 +200,9 @@ impl Agent {
             prefix: FrozenPrefix { system, tools },
             preamble_tokens,
             plan_mode: false,
+            // Hosts that have not applied a user grant keep today's edit behaviour.
+            // `HostConfig::from_settings` turns this off when `allow_write` is denied.
+            allow_write: true,
             replay_opaque_from: 0,
             cfg,
             transcript: Transcript::new(),
@@ -242,6 +253,14 @@ impl Agent {
 
     pub fn set_plan_mode(&mut self, enabled: bool) {
         self.plan_mode = enabled;
+    }
+
+    /// When `allowed` is false, `edit` and `write` are refused at dispatch with [`WRITE_DENIED`].
+    ///
+    /// Tool definitions are unchanged, so the prompt-cache fingerprint stays stable. Plan mode
+    /// still wins when both apply: its message is returned first. Defaults to allowed.
+    pub fn set_allow_write(&mut self, allowed: bool) {
+        self.allow_write = allowed;
     }
 
     /// Remote control (cancel / steer / queue) for this agent's runs.
@@ -733,14 +752,8 @@ impl Agent {
                 slots[i] = Some(self.reject(call, text, turn, &counter, tx));
                 continue;
             }
-            if self.plan_mode && !matches!(call.name.as_str(), "read" | "search") {
-                slots[i] = Some(self.reject(
-                    call,
-                    "Plan mode permits only read and search. Ask the user to switch to Build to make changes.".into(),
-                    turn,
-                    &counter,
-                    tx,
-                ));
+            if let Some(text) = self.dispatch_denial(&call.name) {
+                slots[i] = Some(self.reject(call, text, turn, &counter, tx));
                 continue;
             }
             let Some(tool) = self.registry.get(&call.name) else {
@@ -856,6 +869,21 @@ impl Agent {
         }
         let results = slots.into_iter().map(|s| s.expect("every call has a result")).collect();
         (results, pause, system_notes)
+    }
+
+    /// Why this call must not run. Plan mode is checked first so its message stays stable.
+    /// `edit` and `write` are then refused when workspace writes were not granted. `read`,
+    /// `search` and `run` are not write tools; `run` is omitted from the registry instead.
+    fn dispatch_denial(&self, name: &str) -> Option<String> {
+        if self.plan_mode && !matches!(name, "read" | "search") {
+            return Some(
+                "Plan mode permits only read and search. Ask the user to switch to Build to make changes.".into(),
+            );
+        }
+        if !self.allow_write && matches!(name, "edit" | "write") {
+            return Some(WRITE_DENIED.to_owned());
+        }
+        None
     }
 
     /// Result for a call that never ran because of an argument/tool error.

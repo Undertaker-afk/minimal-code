@@ -450,6 +450,7 @@ fn sample_snapshot(session_id: &str, workspace: PathBuf) -> SessionSnapshot {
         queue: vec![QueuedPrompt {
             id: 1,
             text: "Follow up".into(),
+            inputs: Vec::new(),
         }],
         queue_held: true,
         next_queue_id: 2,

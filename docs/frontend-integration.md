@@ -156,7 +156,7 @@ one to one.
 | | *Implemented:* `AgentEvent::ToolResult { tokens: Option<ToolTokens { call, result }> }` (`Known`/`Unknown`, `is_expensive()`); `SessionInfo.cache: CacheStats` (turn/session ratios + `CacheMissCause`) | | |
 | B11 | Streaming edit preview | Run the `mc-patch` streaming parser on `ToolArgsDelta` of `edit` and emit `AgentEvent::Patch(PatchEvent)` | §12.3 |
 | B12 | Live task history | Subagent runner on `mc-task-mailbox` + `TaskEvent`s from `mc-task-history` | §21.3, subagent rows |
-| B13 | Deferred session items | Attachments in queued prompts; per-turn snapshots; keep uncommitted changes across resume; enforce `allow_write`/`allow_network`; decide on `os-keyring` for the desktop build | Robust restart |
+| B13 | Deferred session items | Attachments in queued prompts; per-turn snapshots; keep uncommitted changes across resume; enforce `allow_write`/`allow_network`; decide on `os-keyring` for the desktop build. *Implemented:* `Session::queue_inputs` validates like `submit` and stores paths (bounded raw `ImageBytes`, not base64); `allow_write` denies `edit`/`write` at dispatch with tool definitions unchanged (`HostConfig::new` still allows writes); no network tool exists, so `allow_network` registers nothing. | Robust restart |
 
 ## 7. Suggested sequence
 

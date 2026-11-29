@@ -179,6 +179,10 @@ mod tests {
         assert_eq!(effective.keybindings["a"], "project-a");
         assert_eq!(effective.keybindings["b"], "project-b");
         assert!(effective.permissions.allow_network);
+        assert!(
+            !effective.permissions.allow_write,
+            "a project file has no permission fields, so a denied write stays denied"
+        );
         assert_eq!(effective.providers.len(), 1);
     }
 
