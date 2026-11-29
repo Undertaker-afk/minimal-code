@@ -15,6 +15,7 @@ os-keyring = ["mc-settings/os-keyring"]
 mc-agent = { path = "../mc-agent" }
 mc-attach = { path = "../mc-attach" }
 mc-changes = { path = "../mc-changes" }
+mc-checklist = { path = "../mc-checklist" }
 mc-core = { path = "../mc-core" }
 mc-db = { path = "../mc-db" }
 mc-edit = { path = "../mc-edit" }

@@ -22,6 +22,7 @@ use std::thread;
 use std::time::Duration;
 
 use mc_agent::{AgentEvent, CommandResult, CommandState, FinishReason, InjectKind, ToolTokens};
+use mc_checklist::ChecklistItem;
 use mc_tokens::Usage;
 use tokio::runtime::{Builder, Handle};
 
@@ -341,6 +342,10 @@ pub struct ChatView {
     pub changes_run: Option<RunId>,
     /// Tool call that landed or was undone.
     pub changes_call: Option<String>,
+    /// Revision of [`checklist`](Self::checklist), from the latest [`SessionEvent::ChecklistChanged`].
+    pub checklist_revision: u64,
+    /// Full checklist for the header. Replaced, not merged, on each `ChecklistChanged`.
+    pub checklist: Vec<ChecklistItem>,
     pub rows: Vec<DisplayRow>,
     pub queue: Vec<QueuedPrompt>,
     pub queue_held: bool,
@@ -369,6 +374,8 @@ impl ChatView {
             changes: Vec::new(),
             changes_run: None,
             changes_call: None,
+            checklist_revision: 0,
+            checklist: Vec::new(),
             rows: Vec::new(),
             queue: Vec::new(),
             queue_held: false,
@@ -476,6 +483,10 @@ pub fn apply(view: &mut ChatView, event: &SessionEvent) {
             view.changes_run = Some(*run);
             view.changes_call = Some(call_id.clone());
             view.changes.clone_from(changes);
+        }
+        SessionEvent::ChecklistChanged { revision, items } => {
+            view.checklist_revision = *revision;
+            view.checklist.clone_from(items);
         }
         SessionEvent::Closed => {
             view.closed = true;

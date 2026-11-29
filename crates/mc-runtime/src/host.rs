@@ -13,6 +13,7 @@ use mc_tools::RunApproval;
 
 use crate::{
     capture,
+    checklist::ChecklistBoard,
     provider::{ProviderFactory, default_provider_factory},
     title::{ModelTitleGenerator, TitleGenerator},
     tools::Workspace,
@@ -125,6 +126,7 @@ pub struct AgentHost {
     /// Built once here (off the UI thread in the session constructors). `None` means local fallback titles.
     title_generator: Option<Arc<dyn TitleGenerator>>,
     changes: Arc<Mutex<ChangeLog>>,
+    checklist: Arc<ChecklistBoard>,
 }
 
 impl AgentHost {
@@ -158,7 +160,12 @@ impl AgentHost {
             providers: config.providers,
             title_generator,
             changes: Arc::new(Mutex::new(ChangeLog::new())),
+            checklist: Arc::new(ChecklistBoard::new()),
         })
+    }
+
+    pub(crate) fn checklist(&self) -> &Arc<ChecklistBoard> {
+        &self.checklist
     }
 
     /// Successful `edit` and `write` effects, in apply order.
@@ -237,8 +244,18 @@ impl AgentHost {
             ..Budget::default()
         };
         let tools = match approval {
-            Some(approval) => Workspace::with_approval_log(&self.root, Some(approval), Arc::clone(&self.changes))?,
-            None => Workspace::with_log(&self.root, self.run_commands.clone(), Arc::clone(&self.changes))?,
+            Some(approval) => Workspace::with_approval_log(
+                &self.root,
+                Some(approval),
+                Arc::clone(&self.changes),
+                Arc::clone(&self.checklist),
+            )?,
+            None => Workspace::with_log(
+                &self.root,
+                self.run_commands.clone(),
+                Arc::clone(&self.changes),
+                Arc::clone(&self.checklist),
+            )?,
         }
         .into_registry();
         Agent::new(provider, tools, cfg, Arc::new(NullLedger)).map_err(|e| e.to_string())

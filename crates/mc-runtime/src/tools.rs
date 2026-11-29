@@ -1,4 +1,4 @@
-//! The production workspace tool set: `read`, `search`, `edit`, `write` and the opt-in `run` tool.
+//! The production workspace tool set: `read`, `search`, `edit`, `write`, `plan` and the opt-in `run` tool.
 
 use std::{
     path::Path,
@@ -18,6 +18,7 @@ use mc_tools::{RunApproval, RunTool, SyntaxOutline, ToolContext, read, search, w
 use serde_json::{Value, json};
 
 use crate::capture;
+use crate::checklist::{ChecklistBoard, PLAN_DESCRIPTION, plan_schema};
 
 /// Exact shell commands the user approved up front. Anything else is refused.
 pub struct ApprovedCommands(pub Vec<String>);
@@ -61,20 +62,31 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn open(root: &Path, run_commands: Vec<String>) -> Result<Self, String> {
-        Self::with_log(root, run_commands, Arc::new(Mutex::new(ChangeLog::new())))
+        Self::with_log(
+            root,
+            run_commands,
+            Arc::new(Mutex::new(ChangeLog::new())),
+            Arc::new(ChecklistBoard::new()),
+        )
     }
 
-    pub fn with_log(root: &Path, run_commands: Vec<String>, changes: Arc<Mutex<ChangeLog>>) -> Result<Self, String> {
+    pub(crate) fn with_log(
+        root: &Path,
+        run_commands: Vec<String>,
+        changes: Arc<Mutex<ChangeLog>>,
+        checklist: Arc<ChecklistBoard>,
+    ) -> Result<Self, String> {
         let approval =
             (!run_commands.is_empty()).then(|| Arc::new(ApprovedCommands(run_commands)) as Arc<dyn RunApproval>);
-        Self::with_approval_log(root, approval, changes)
+        Self::with_approval_log(root, approval, changes, checklist)
     }
 
     /// Explicit approval policy for `run`; `None` leaves the tool unregistered.
-    pub fn with_approval_log(
+    pub(crate) fn with_approval_log(
         root: &Path,
         approval: Option<Arc<dyn RunApproval>>,
         changes: Arc<Mutex<ChangeLog>>,
+        checklist: Arc<ChecklistBoard>,
     ) -> Result<Self, String> {
         let fs = WorkspaceFs::new(root).map_err(|error| error.to_string())?;
         let mut tools_ctx = ToolContext::new(fs, Store::default());
@@ -99,6 +111,9 @@ impl Workspace {
                 )))
                 .map_err(|error| error.to_string())?;
         }
+        tools
+            .register(Arc::new(PlanTool { board: checklist }))
+            .map_err(|error| error.to_string())?;
         Ok(Self {
             registry: tools,
             changes,
@@ -205,6 +220,37 @@ impl Tool for WorkspaceTool {
     }
 }
 
+/// Delta checklist updates. The result is one status line; the full list stays on the session.
+struct PlanTool {
+    board: Arc<ChecklistBoard>,
+}
+
+#[async_trait]
+impl Tool for PlanTool {
+    fn name(&self) -> &str {
+        "plan"
+    }
+
+    fn description(&self) -> &str {
+        PLAN_DESCRIPTION
+    }
+
+    fn schema(&self) -> Value {
+        plan_schema()
+    }
+
+    fn parallel_safe(&self) -> bool {
+        false
+    }
+
+    async fn execute(&self, args: Value, _call: ToolCtx) -> ToolResult {
+        match self.board.apply_plan(&args) {
+            Ok(line) => ToolResult::ok(line),
+            Err(error) => ToolResult::error(error.to_string()),
+        }
+    }
+}
+
 /// Registers the production tools for the workspace at `root`.
 ///
 /// `run_commands` are the exact shell commands the `run` tool may execute; the tool is only registered when the
@@ -215,7 +261,13 @@ pub fn workspace_registry(root: &Path, run_commands: Vec<String>) -> Result<Tool
 
 /// Like [`workspace_registry`] with an explicit approval policy for `run`; `None` leaves the tool unregistered.
 pub fn workspace_registry_with(root: &Path, approval: Option<Arc<dyn RunApproval>>) -> Result<ToolRegistry, String> {
-    Ok(Workspace::with_approval_log(root, approval, Arc::new(Mutex::new(ChangeLog::new())))?.into_registry())
+    Ok(Workspace::with_approval_log(
+        root,
+        approval,
+        Arc::new(Mutex::new(ChangeLog::new())),
+        Arc::new(ChecklistBoard::new()),
+    )?
+    .into_registry())
 }
 
 #[cfg(test)]

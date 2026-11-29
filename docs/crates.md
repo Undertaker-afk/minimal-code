@@ -147,7 +147,7 @@ not an exhaustive API dump. Dependency direction and the layering rule are in [a
   ([src/lib.rs](../crates/mc-checklist/src/lib.rs)).
 - **Public surface:** `Checklist`, `ChecklistItem`, `ItemId`, `Status`, `TaskRef`, `ChildOutcome`, `Op`,
   `Update`, `Revision`, `Event`, `EventKind`, `Error`.
-- **Invariants:** stable ids, four statuses, revision-checked add/update/reorder; a stale revision is rejected
+- **Invariants:** stable ids, four statuses, revision-checked add/update/reorder/remove; a stale revision is rejected
   rather than merged; each accepted op emits one self-contained replay event. Persistence, JSONL, transport and
   UI are explicitly out of scope.
 - **Tests:** inline unit tests in [list.rs](../crates/mc-checklist/src/list.rs).

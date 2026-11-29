@@ -255,7 +255,7 @@ fn plan_mode_blocks_writes_and_build_mode_allows_them() {
     let (events, _) = h.finish();
     let results = tool_results(&events);
     assert!(
-        results[0].1 && results[0].0.contains("Plan mode permits only read and search"),
+        results[0].1 && results[0].0.contains("Plan mode permits only read, search and plan"),
         "{results:?}"
     );
     assert!(!h.dir.path().join("new.txt").exists());
@@ -726,7 +726,7 @@ fn plan_mode_refuses_run_before_any_approval_is_requested() {
     assert!(no_requests(&events));
     let results = tool_results(&events);
     assert!(
-        results[0].1 && results[0].0.contains("Plan mode permits only read and search"),
+        results[0].1 && results[0].0.contains("Plan mode permits only read, search and plan"),
         "{results:?}"
     );
     h.rt.block_on(h.session.shutdown());

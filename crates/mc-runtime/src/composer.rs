@@ -86,6 +86,13 @@ pub fn commands() -> &'static [CommandSpec] {
             modes: BOTH_MODES,
         },
         CommandSpec {
+            name: "/tasks",
+            args_hint: "",
+            description: "Show the session task list",
+            available_while_running: true,
+            modes: BOTH_MODES,
+        },
+        CommandSpec {
             name: "/thinking",
             args_hint: "",
             description: "Toggle the reasoning summary",
@@ -156,6 +163,9 @@ pub enum ParsedCommand {
     Mode(Mode),
     /// `/continue`. The client calls [`Session::continue_run`](crate::Session::continue_run).
     Continue,
+    /// `/tasks`. The client shows [`crate::ChecklistView::render`] from [`crate::Session::checklist`].
+    /// Available while a run is in flight.
+    Tasks,
     Thinking,
     Clear,
     /// Both `/quit` and `/exit`.
@@ -177,6 +187,7 @@ pub fn parse_command(line: &str) -> Option<ParsedCommand> {
         "/plan" => Some(ParsedCommand::Mode(Mode::Plan)),
         "/build" => Some(ParsedCommand::Mode(Mode::Build)),
         "/continue" => Some(ParsedCommand::Continue),
+        "/tasks" => Some(ParsedCommand::Tasks),
         "/thinking" => Some(ParsedCommand::Thinking),
         "/clear" => Some(ParsedCommand::Clear),
         "/quit" | "/exit" => Some(ParsedCommand::Quit),
@@ -547,6 +558,7 @@ mod tests {
                 "/plan",
                 "/build",
                 "/continue",
+                "/tasks",
                 "/thinking",
                 "/clear",
                 "/quit",
@@ -567,6 +579,9 @@ mod tests {
         assert_eq!(continue_run.args_hint, "");
         assert_eq!(continue_run.description, "Continue the last stopped run");
         assert_eq!(continue_run.modes, BOTH_MODES);
+        let tasks = commands().iter().find(|spec| spec.name == "/tasks").expect("tasks");
+        assert!(tasks.available_while_running);
+        assert_eq!(tasks.description, "Show the session task list");
     }
 
     #[test]
@@ -581,6 +596,8 @@ mod tests {
         assert_eq!(parse_command("/plan"), Some(ParsedCommand::Mode(Mode::Plan)));
         assert_eq!(parse_command("/build"), Some(ParsedCommand::Mode(Mode::Build)));
         assert_eq!(parse_command("/continue"), Some(ParsedCommand::Continue));
+        assert_eq!(parse_command("/tasks"), Some(ParsedCommand::Tasks));
+        assert_eq!(parse_command("  /tasks  "), Some(ParsedCommand::Tasks));
         assert_eq!(parse_command("  /continue  "), Some(ParsedCommand::Continue));
         assert_eq!(parse_command("/thinking"), Some(ParsedCommand::Thinking));
         assert_eq!(parse_command("/clear"), Some(ParsedCommand::Clear));

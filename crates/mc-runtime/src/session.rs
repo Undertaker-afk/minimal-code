@@ -41,6 +41,7 @@ use std::{
 use mc_agent::{Agent, AgentEvent, AgentHandle, AssistantBlock, Entry, FinishReason, RestoredTotals, Transcript};
 use mc_attach::{AttachmentError, AttachmentLimits, MediaCaps, UserInput, validate_turn};
 use mc_changes::UncommittedChange;
+use mc_checklist::ChecklistItem;
 use mc_llm::ContentBlock;
 use mc_tokens::{Usage, cache_hit_ratio};
 use tokio::{
@@ -56,6 +57,7 @@ use mc_tools::RunApproval;
 
 use crate::{
     approval::{ApprovalError, ApprovalId, ApprovalOutcome, ApprovalReply, ApprovalRequest, Approvals},
+    checklist::{ChecklistEdit, ChecklistError, ChecklistView, EditOutcome},
     host::{AgentHost, HostConfig},
     snapshot::{
         QueueId, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION, SessionId, SessionSnapshot,
@@ -83,7 +85,7 @@ pub enum Mode {
     /// Full toolset.
     #[default]
     Build,
-    /// Only `read` and `search`; everything else is refused at dispatch.
+    /// Only `read`, `search` and `plan`. Edits, writes and shell commands are refused at dispatch.
     Plan,
 }
 
@@ -288,6 +290,14 @@ pub enum SessionEvent {
         run: RunId,
         call_id: String,
         changes: Vec<UncommittedChange>,
+    },
+    /// The session checklist changed. `items` is the full list for the UI, in display order.
+    ///
+    /// This event is not written into the model transcript. The model sees the one-line `plan` tool
+    /// result, or one system note listing only the rows a user edit changed.
+    ChecklistChanged {
+        revision: u64,
+        items: Vec<ChecklistItem>,
     },
     /// The session was closed; no further events follow (except possibly the tail of an in-flight run when the
     /// session was dropped rather than [`Session::shutdown`]).
@@ -698,6 +708,7 @@ impl Shared {
             queue_held: s.queue_held,
             next_queue_id: s.next_queue_id,
             last_finish: s.last_finish.clone(),
+            checklist: self.host.checklist().to_snapshot(),
         }
     }
 
@@ -905,6 +916,12 @@ impl Session {
             )
             .map_err(|e| ResumeError::InvalidSnapshot(e.to_string()))?;
         agent.set_plan_mode(snapshot.mode.is_plan());
+        host.checklist()
+            .install(&snapshot.checklist)
+            .map_err(|error| ResumeError::InvalidSnapshot(error.to_string()))?;
+        for note in host.checklist().pending_notes() {
+            agent.push_system_note(note);
+        }
 
         let SessionSnapshot {
             session_id,
@@ -1133,6 +1150,34 @@ impl Session {
         });
         drop(guard);
         Ok(report)
+    }
+
+    /// The session checklist: revision and the full row list. Safe while a run is active.
+    pub fn checklist(&self) -> ChecklistView {
+        self.shared.host.checklist().view()
+    }
+
+    /// Apply one user edit if `expected_revision` is current. A stale revision changes nothing.
+    ///
+    /// Returns the new revision. On success the event stream carries [`SessionEvent::ChecklistChanged`]
+    /// with the full list. When rows actually changed, the next model request gets one system note
+    /// naming only those rows. Works while a run is active.
+    pub fn edit_checklist(&self, op: ChecklistEdit, expected_revision: u64) -> Result<u64, ChecklistError> {
+        let mut state = self.shared.lock();
+        if state.closed {
+            return Err(ChecklistError::Closed);
+        }
+        let EditOutcome { revision, items, note } = self.shared.host.checklist().edit(expected_revision, op)?;
+        if let Some(note) = note {
+            if let Some(agent) = state.agent.as_mut() {
+                agent.push_system_note(note);
+            } else {
+                self.shared.handle.queue_system_note(note);
+            }
+        }
+        self.shared.send(SessionEvent::ChecklistChanged { revision, items });
+        self.shared.save_locked(&mut state);
+        Ok(revision)
     }
 
     /// Every configured model id, sorted.
@@ -1686,6 +1731,15 @@ impl Drop for RunGuard {
 
 /// Call id of a successful `edit` or `write`. The changelog already holds the new records:
 /// the tool records them before it returns this result.
+fn plan_notice(shared: &Shared, event: &AgentEvent) -> Option<crate::checklist::ChecklistView> {
+    match event {
+        AgentEvent::ToolResult {
+            name, is_error: false, ..
+        } if name == "plan" => shared.host.checklist().poll_notice(),
+        _ => None,
+    }
+}
+
 fn successful_edit_or_write(event: &AgentEvent) -> Option<String> {
     match event {
         AgentEvent::ToolResult {
@@ -1736,12 +1790,19 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
                 finished = Some(event);
             } else {
                 let changed = successful_edit_or_write(&event);
+                let plan_notice = plan_notice(&shared, &event);
                 shared.send(SessionEvent::Agent { run, event });
                 if let Some(call_id) = changed {
                     shared.send(SessionEvent::ChangesUpdated {
                         run,
                         call_id,
                         changes: shared.host.uncommitted_changes(),
+                    });
+                }
+                if let Some(view) = plan_notice {
+                    shared.send(SessionEvent::ChecklistChanged {
+                        revision: view.revision,
+                        items: view.items,
                     });
                 }
             }
@@ -1756,6 +1817,8 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
     };
     let (terminal, detail) = terminal_state(finish_reason.as_ref());
     let mut s = shared.lock();
+    // Under the session lock so a user edit cannot queue a note between the flush and the clear.
+    agent.flush_system_notes();
     s.turns = agent.turns();
     s.usage = agent.usage();
     s.usd = agent.spent_usd();
@@ -1774,6 +1837,7 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
         .collect();
     let reply_text = assistant_reply_text(&fresh);
     s.transcript.extend(fresh);
+    shared.host.checklist().clear_pending_notes();
     // Only the first successful turn names the chat. Mark it done now so a queued follow-up cannot race a
     // second title generation while this one is still running in the background.
     let title_job = if !s.title_done && terminal == RunState::Finished && !s.closed {

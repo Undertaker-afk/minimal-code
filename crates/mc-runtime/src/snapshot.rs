@@ -26,6 +26,7 @@ use mc_agent::{Entry, FinishReason};
 use mc_tokens::Usage;
 use serde::{Deserialize, Serialize};
 
+use crate::checklist::ChecklistSnapshot;
 use crate::session::{Mode, RunId};
 
 /// Format version of [`SessionSnapshot`]; resume refuses any other.
@@ -165,6 +166,9 @@ pub struct SessionSnapshot {
     /// [`RunRecord::finish`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_finish: Option<FinishReason>,
+    /// Session task list. Older snapshots omit it and resume with an empty checklist.
+    #[serde(default, skip_serializing_if = "ChecklistSnapshot::is_empty")]
+    pub checklist: ChecklistSnapshot,
 }
 
 impl SessionSnapshot {
@@ -439,6 +443,7 @@ mod tests {
             queue_held: false,
             next_queue_id: 2,
             last_finish: Some(FinishReason::Done),
+            checklist: ChecklistSnapshot::default(),
         }
     }
 

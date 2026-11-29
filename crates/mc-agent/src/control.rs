@@ -13,6 +13,8 @@ struct Inner {
     cancel: CancellationToken,
     steer: VecDeque<String>,
     queue: VecDeque<String>,
+    /// Operator notes injected at the start of the next model request.
+    system_notes: VecDeque<String>,
 }
 
 /// Shared control state between a running [`crate::Agent`] and its [`AgentHandle`]s.
@@ -49,6 +51,16 @@ impl Control {
 
     pub(crate) fn pop_queue(&self) -> Option<String> {
         self.lock().queue.pop_front()
+    }
+
+    pub(crate) fn queue_system_note(&self, note: String) {
+        if !note.is_empty() {
+            self.lock().system_notes.push_back(note);
+        }
+    }
+
+    pub(crate) fn take_system_notes(&self) -> Vec<String> {
+        self.lock().system_notes.drain(..).collect()
     }
 }
 
@@ -89,5 +101,10 @@ impl AgentHandle {
 
     pub fn is_running(&self) -> bool {
         self.control.lock().running
+    }
+
+    /// Queue a system note for the next model request. Kept across the end of the current run.
+    pub fn queue_system_note(&self, note: impl Into<String>) {
+        self.control.queue_system_note(note.into());
     }
 }
