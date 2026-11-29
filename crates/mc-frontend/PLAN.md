@@ -49,7 +49,17 @@ Es gibt keine dauerhafte Freigabe und keine Ausführung. Der vollständige Befeh
 und Arbeitsordner bleiben ohne Textbegrenzung lesbar, lange Zeilen sind scrollbar.
 Aufeinanderfolgende Werkzeugschritte teilen sich eine aufklappbare Zusammenfassung.
 Fehlgeschlagene Schritte und offene Freigaben bleiben im Verlauf sichtbar.
-Lange Werkzeugausgaben werden für die Anzeige begrenzt und als „truncated“ markiert.
+Lange Werkzeugausgaben werden für die Anzeige begrenzt: Anfang und Ende bleiben
+sichtbar (Fehler stehen meist am Ende), dazwischen steht, wie viele Zeilen fehlen.
+„Copy output“ kopiert die ganze Ausgabe. Werkzeugschritte sind ruhige, ganz
+klickbare Karten: Verb, Dateiname hell, Ordner gedämpft, Pfade und Befehle in
+Code-Schrift. Ein Lauf endet mit einer dünnen Linie und z. B. „Finished · 14:32“
+(Ortszeit über `chrono`, das GPUI schon mitbringt; Datum nur an anderen Tagen).
+Die Zeit wird beim Laufende genommen; Mock-Chats tragen ihre Startzeit.
+Unter jeder Antwort und jeder eigenen Nachricht kopiert ein Knopf den Text
+(Antworten als Markdown) und zeigt kurz einen Haken; er ist immer sichtbar und
+per Tab erreichbar. Lange eigene Nachrichten zeigen sechs Zeilen mit
+„Show more“ / „Show less“ (nur im Speicher).
 
 Im Mock-Chat „Parser crash“ zeigt die Changes-Karte die Gesamtzahlen und
 „Review changes“. Das öffnet rechts ein Panel; reicht die Seite nicht für Chat

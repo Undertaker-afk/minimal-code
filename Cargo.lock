@@ -4492,6 +4492,7 @@ dependencies = [
 name = "mc-frontend"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "gpui-kit",
  "reqwest",
  "serde_json",

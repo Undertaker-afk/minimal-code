@@ -34,7 +34,8 @@ pub enum Author {
     Approval(Approval),
     /// Where the chat's changed files are shown.
     Changes,
-    Finished(FinishReason),
+    /// With the moment the run ended.
+    Finished(FinishReason, SystemTime),
 }
 
 pub struct Message {
@@ -71,7 +72,7 @@ impl Message {
 
     pub fn finished(reason: FinishReason) -> Self {
         Self {
-            author: Author::Finished(reason),
+            author: Author::Finished(reason, SystemTime::now()),
             text: String::new(),
             files: Vec::new(),
         }
@@ -129,6 +130,8 @@ pub struct Chat {
     /// First message of the active run. Only mock data starts runs for now.
     pub active_run: Option<usize>,
     pub expanded_tool_groups: HashSet<String>,
+    /// Long own messages, by position, that show all their lines.
+    pub expanded_messages: HashSet<usize>,
     /// When the chat was created or got its newest message.
     pub updated: SystemTime,
 }
@@ -146,6 +149,7 @@ impl Chat {
             changes_panel: None,
             active_run: None,
             expanded_tool_groups: HashSet::new(),
+            expanded_messages: HashSet::new(),
             updated: SystemTime::now(),
         }
     }
@@ -189,8 +193,8 @@ impl Chat {
             .messages
             .iter()
             .rev()
-            .find(|message| matches!(message.author, Author::User | Author::Finished(_)))?;
-        matches!(end.author, Author::Finished(FinishReason::Error(_))).then_some(ChatStatus::Failed)
+            .find(|message| matches!(message.author, Author::User | Author::Finished(..)))?;
+        matches!(end.author, Author::Finished(FinishReason::Error(_), _)).then_some(ChatStatus::Failed)
     }
 
     /// The newest live event owns the status line. A pending approval takes its place.
@@ -397,6 +401,19 @@ impl Chats {
         true
     }
 
+    pub fn toggle_message(&mut self, id: ChatId, index: usize) -> bool {
+        if self.active != Some(id) {
+            return false;
+        }
+        let Some(chat) = self.active_mut() else {
+            return false;
+        };
+        if !chat.expanded_messages.remove(&index) {
+            chat.expanded_messages.insert(index);
+        }
+        true
+    }
+
     pub fn draft(&self) -> &Draft {
         self.active().map_or(&self.start_draft, |chat| &chat.draft)
     }
@@ -549,7 +566,7 @@ mod tests {
         assert_eq!(call.output, "running tests\nInterrupted by user.");
         assert!(matches!(
             chat.messages[2].author,
-            Author::Finished(FinishReason::Interrupted)
+            Author::Finished(FinishReason::Interrupted, _)
         ));
     }
 

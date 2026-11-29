@@ -15,10 +15,11 @@ use gpui_kit::*;
 use crate::App;
 use crate::attachments;
 use crate::backdrop;
-use crate::chat::{Author, Chat, Message};
+use crate::chat::{Author, Chat, ChatId, Message};
 use crate::composer::{COLUMN_WIDTH, FLOAT_GAP};
 use crate::run::ToolState;
-use crate::theme::{control, palette, radius, space, text};
+use crate::run_view::copy_button;
+use crate::theme::{MESSAGE_PREVIEW_LINES, control, palette, radius, space, text};
 
 const HEADLINE: &str = "What should we work on?";
 
@@ -131,9 +132,12 @@ impl App {
             }
             Author::Approval(request) => self.approval_card(chat_id, start, request, cx),
             Author::Changes => self.changes_card(chat_id, &chat.changes, cx),
-            Author::Finished(reason) => crate::run_view::outcome_row(id, reason, colors),
+            Author::Finished(reason, ended) => crate::run_view::outcome_row(id, reason, *ended, colors),
             Author::Activity(kind) => crate::run_view::activity_line(id, *kind, group[0].text.clone(), window, cx),
-            _ => message_row(id, &group[0], colors),
+            _ => {
+                let expanded = chat.expanded_messages.contains(&start);
+                message_row(id, chat_id, start, &group[0], expanded, window, cx)
+            }
         };
         div()
             .flex()
@@ -338,47 +342,117 @@ fn redraw(window: &mut Window) {
     window.on_next_frame(|window, _| window.refresh());
 }
 
+/// Too long to show whole until "Show more": more lines than the preview, or
+/// about as many characters as fill them.
+fn is_long(text: &str) -> bool {
+    const CHARS_PER_LINE: usize = 80;
+    text.lines().count() > MESSAGE_PREVIEW_LINES || text.chars().count() > MESSAGE_PREVIEW_LINES * CHARS_PER_LINE
+}
+
 /// The user's messages sit in a box on the right; replies run along the left.
-fn message_row(id: SharedString, message: &Message, colors: &crate::theme::Palette) -> Div {
+/// Both have a copy button below them.
+fn message_row(
+    id: SharedString,
+    chat_id: ChatId,
+    index: usize,
+    message: &Message,
+    expanded: bool,
+    window: &mut Window,
+    cx: &mut Context<App>,
+) -> Div {
+    let colors = palette(cx);
+    let copy = |name, window: &mut Window, cx: &mut Context<App>| {
+        copy_button(
+            format!("{id}-copy").into(),
+            message.text.clone(),
+            None,
+            name,
+            window,
+            cx,
+        )
+    };
     match &message.author {
-        Author::User => div().flex().justify_end().child(
+        Author::User => {
+            let long = is_long(&message.text);
+            let toggle = long.then(|| {
+                Button::new(SharedString::from(format!("{id}-more")))
+                    .ghost()
+                    .h(px(control::ROW))
+                    .rounded(px(radius::SM))
+                    .text_size(px(text::SM))
+                    .text_color(colors.text_muted)
+                    .label(if expanded { "Show less" } else { "Show more" })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.chats.toggle_message(chat_id, index) {
+                            cx.notify();
+                        }
+                    }))
+            });
             div()
-                .max_w(px(COLUMN_WIDTH * 0.8))
-                .px(px(space::S4))
-                .py(px(space::S2))
-                .bg(colors.raised)
-                .rounded(px(radius::MD))
                 .flex()
                 .flex_col()
                 .items_end()
-                .gap(px(space::S2))
-                .children(message.files.iter().map(|name| attachments::chip(name.clone(), colors)))
-                .when(!message.text.is_empty(), |this| this.child(message.text.clone())),
-        ),
-        // Replies are Markdown; fenced code is highlighted by its language.
-        Author::Assistant => div().w_full().child(
-            TextView::markdown(id, message.text.clone())
-                .selectable(true)
-                // Replies can carry text from anywhere: only web links open.
-                .on_link_click(|url, event, _, cx| {
-                    if is_web_link(url) && !event.is_right_click() {
-                        cx.open_url(url);
-                    }
-                })
-                .code_block_actions(|block, _, cx| {
-                    let code = block.code();
+                .child(
                     div()
+                        .max_w(px(COLUMN_WIDTH * 0.8))
+                        .px(px(space::S4))
+                        .py(px(space::S2))
+                        .bg(colors.raised)
+                        .rounded(px(radius::MD))
                         .flex()
-                        .items_center()
+                        .flex_col()
+                        .items_end()
                         .gap(px(space::S2))
-                        .pl(px(space::S2))
-                        .text_size(px(text::XS))
-                        .text_color(palette(cx).text_muted)
-                        .children(block.lang())
-                        // The code itself tells the copy buttons apart.
-                        .child(Clipboard::new(SharedString::from(format!("copy-{code}"))).value(code))
-                }),
-        ),
+                        .children(message.files.iter().map(|name| attachments::chip(name.clone(), colors)))
+                        .when(!message.text.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .when(long && !expanded, |this| this.line_clamp(MESSAGE_PREVIEW_LINES))
+                                    .child(message.text.clone()),
+                            )
+                        }),
+                )
+                .when(!message.text.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(space::S1))
+                            .children(toggle)
+                            .child(copy("Copy message", window, cx)),
+                    )
+                })
+        }
+        // Replies are Markdown; fenced code is highlighted by its language.
+        Author::Assistant => div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(
+                TextView::markdown(id.clone(), message.text.clone())
+                    .selectable(true)
+                    // Replies can carry text from anywhere: only web links open.
+                    .on_link_click(|url, event, _, cx| {
+                        if is_web_link(url) && !event.is_right_click() {
+                            cx.open_url(url);
+                        }
+                    })
+                    .code_block_actions(|block, _, cx| {
+                        let code = block.code();
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(space::S2))
+                            .pl(px(space::S2))
+                            .text_size(px(text::XS))
+                            .text_color(palette(cx).text_muted)
+                            .children(block.lang())
+                            // The code itself tells the copy buttons apart.
+                            .child(Clipboard::new(SharedString::from(format!("copy-{code}"))).value(code))
+                    }),
+            )
+            // The Markdown as written.
+            .child(div().flex().child(copy("Copy reply", window, cx))),
         _ => unreachable!("these entries have their own views"),
     }
 }

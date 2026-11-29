@@ -145,6 +145,10 @@ pub const FROST_OPACITY: f32 = if crate::backdrop::SUPPORTED { 0.7 } else { 0.94
 
 /// Tool arguments and output scroll within this height in the transcript.
 pub const TOOL_OUTPUT_HEIGHT: f32 = 240.;
+/// Long own messages show this many lines until "Show more".
+pub const MESSAGE_PREVIEW_LINES: usize = 6;
+/// How long a copy button shows its check mark.
+pub const COPIED_MS: u64 = 1_500;
 
 pub const CHAT_DIALOG_WIDTH: f32 = 400.;
 pub const SETTINGS_MAX_WIDTH: f32 = 1120.;
