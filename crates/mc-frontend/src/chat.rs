@@ -115,7 +115,7 @@ pub enum ChatStatus {
     Failed,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ChatId(pub usize);
 
 pub struct Chat {

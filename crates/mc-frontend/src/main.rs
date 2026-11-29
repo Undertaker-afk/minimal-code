@@ -20,14 +20,16 @@ mod settings;
 mod shortcuts;
 mod sidebar;
 mod sidebar_size;
+mod status_delay;
 mod theme;
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use chat::{ChatId, Chats};
+use chat::{ChatId, ChatStatus, Chats};
 use gpui_kit::component::{
     ActiveTheme, IconName, ThemeMode, TitleBar, WindowExt,
     button::{Button, ButtonVariants},
@@ -53,18 +55,18 @@ struct App {
     chats: Chats,
     prompt: Entity<TextareaState>,
     focus: FocusHandle,
-    messages_scroll: ScrollHandle,
-    /// How far the messages could be scrolled in the last frame.
-    messages_max_offset: Rc<Cell<Pixels>>,
+    /// Each opened chat's message list, so switching back keeps the reading position.
+    transcripts: HashMap<ChatId, chat_view::Transcript>,
+    /// Whether each chat's running indicator shows, delayed against flicker.
+    running: HashMap<ChatId, status_delay::DelayedStatus>,
+    /// Draws again when a delayed indicator is due to appear or go.
+    status_wake: Option<(Instant, Task<()>)>,
     dot_field: Entity<dot_matrix::DotField>,
     sidebar_size: SidebarSize,
     /// The dragged width of the changes panel; half the page until then.
     changes_width: Option<f32>,
     /// The input field's last measured height; the messages leave room for it.
     composer_height: Rc<Cell<f32>>,
-    /// Drives the activity animations of the open chat.
-    started: Instant,
-    next_frame: Option<Task<()>>,
 }
 
 impl App {
@@ -83,22 +85,18 @@ impl App {
             }
         })
         .detach();
-        // An open chat starts at its newest message.
-        let messages_scroll = ScrollHandle::new();
-        messages_scroll.scroll_to_bottom();
         let mut app = Self {
             settings: settings::Settings::default(),
             chats,
             prompt,
             focus: cx.focus_handle(),
-            messages_scroll,
-            messages_max_offset: Rc::default(),
+            transcripts: HashMap::new(),
+            running: HashMap::new(),
+            status_wake: None,
             dot_field: cx.new(|cx| dot_matrix::DotField::new(window, cx)),
             sidebar_size: SidebarSize::default(),
             changes_width: None,
             composer_height: Rc::new(Cell::new(120.)),
-            started: Instant::now(),
-            next_frame: None,
         };
         app.focus_prompt(window, cx);
         // Keeps the sidebar's relative times current.
@@ -145,7 +143,7 @@ impl App {
             .collect();
         if self.chats.send(&text, files) {
             self.prompt.update(cx, |state, cx| state.set_value("", window, cx));
-            self.messages_scroll.scroll_to_bottom();
+            self.scroll_to_latest(cx);
             self.focus_prompt(window, cx);
         }
     }
@@ -191,7 +189,6 @@ impl App {
         self.save_draft(cx);
         self.chats.select(id);
         self.restore_draft(window, cx);
-        self.messages_scroll.scroll_to_bottom();
         self.focus_prompt(window, cx);
     }
 
@@ -278,22 +275,6 @@ impl App {
         });
     }
 
-    /// Asks for the next animation frame, but only while the open chat shows an
-    /// activity and the window is active.
-    fn animate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let has_activity = self.chats.active().is_some_and(|chat| chat.is_running());
-        if has_activity && window.is_window_active() && self.next_frame.is_none() {
-            self.next_frame = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_millis(33)).await;
-                // Fails only when the view is gone, then there is nothing to draw.
-                let _ = this.update(cx, |this, cx| {
-                    this.next_frame = None;
-                    cx.notify();
-                });
-            }));
-        }
-    }
-
     /// The window's own title bar: the sidebar button and the open chat's title.
     fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = palette(cx);
@@ -341,12 +322,55 @@ impl App {
                 })),
         )
     }
+
+    /// Feeds each chat's running state to its delayed indicator and asks to
+    /// draw again when one is due to change.
+    fn update_status(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let chats = &self.chats;
+        self.running.retain(|id, _| chats.get(*id).is_some());
+        let mut due: Option<Instant> = None;
+        for chat in chats.list() {
+            let running = chat.status() == Some(ChatStatus::Running);
+            if let Some(at) = self.running.entry(chat.id()).or_default().update(running, now) {
+                due = Some(due.map_or(at, |due| due.min(at)));
+            }
+        }
+        let Some(at) = due else { return };
+        if self.status_wake.as_ref().is_some_and(|(wake, _)| *wake <= at) {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(at.saturating_duration_since(Instant::now()))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.status_wake = None;
+                cx.notify();
+            });
+        });
+        self.status_wake = Some((at, task));
+    }
+
+    /// What the chat reports, with a short running state left out and a
+    /// finished one kept a moment. Approvals and failures show at once.
+    fn shown_status(&self, chat: &chat::Chat) -> Option<ChatStatus> {
+        match chat.status() {
+            Some(ChatStatus::Running) | None => self.is_running_shown(chat.id()).then_some(ChatStatus::Running),
+            status => status,
+        }
+    }
+
+    fn is_running_shown(&self, id: ChatId) -> bool {
+        self.running.get(&id).is_some_and(|status| status.is_shown())
+    }
 }
 
 impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = palette(cx);
-        self.animate(window, cx);
+        self.update_status(cx);
+        self.sync_transcript(cx);
         let sidebar_width = self.sidebar_width(window);
         let page = match self.chats.active() {
             Some(chat) => self.chat_with_changes(chat, window, cx),

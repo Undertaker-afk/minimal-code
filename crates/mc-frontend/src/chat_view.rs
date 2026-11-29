@@ -1,10 +1,12 @@
 //! The two pages next to the sidebar: the start page and an open chat.
 
+use std::ops::Range;
+
 use gpui_kit::component::{
     IconName,
     button::{Button, ButtonVariants as _},
     clipboard::Clipboard,
-    scroll::Scrollbar,
+    message_scroller::{MessageScroller, MessageScrollerState},
     text::TextView,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -15,22 +17,16 @@ use crate::attachments;
 use crate::backdrop;
 use crate::chat::{Author, Chat, Message};
 use crate::composer::{COLUMN_WIDTH, FLOAT_GAP};
+use crate::run::ToolState;
 use crate::theme::{control, palette, radius, space, text};
 
 const HEADLINE: &str = "What should we work on?";
-/// Scrolled further up than this, the button to jump down appears.
-const JUMP_AFTER: f32 = 80.;
 
 /// A web address. Anything else, such as a local file or an app's own scheme,
 /// could start a program when handed to the system.
 fn is_web_link(url: &str) -> bool {
     url.split_once("://")
         .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-}
-
-fn is_scrolled_up(scroll: &ScrollHandle) -> bool {
-    // The offset grows negative while scrolling down.
-    scroll.max_offset().y + scroll.offset().y > px(JUMP_AFTER)
 }
 
 impl App {
@@ -91,87 +87,104 @@ impl App {
             })
     }
 
-    pub(crate) fn chat_page(&self, chat: &Chat, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        // The id keeps each reply's parsed Markdown apart, also between chats.
+    /// Brings the open chat's message list in line with its messages. Called
+    /// before each draw; a chat seen for the first time opens at its newest message.
+    pub(crate) fn sync_transcript(&mut self, cx: &mut Context<Self>) {
+        let chats = &self.chats;
+        self.transcripts.retain(|id, _| chats.get(*id).is_some());
+        let Some(chat) = chats.active() else { return };
+        let rows = rows(chat, self.is_running_shown(chat.id()));
+        if let Some(transcript) = self.transcripts.get_mut(&chat.id()) {
+            transcript.update(rows, cx);
+        } else {
+            let state = cx.new(|cx| MessageScrollerState::new(rows.len(), cx));
+            self.transcripts.insert(chat.id(), Transcript { state, rows });
+        }
+    }
+
+    /// Shows the open chat's newest message and follows new ones again.
+    pub(crate) fn scroll_to_latest(&mut self, cx: &mut Context<Self>) {
+        if let Some(transcript) = self.chats.active_id().and_then(|id| self.transcripts.get(&id)) {
+            transcript.state.update(cx, |state, cx| state.scroll_to_end(cx));
+        }
+        cx.notify();
+    }
+
+    /// One row of the open chat's message list, built only while it is in view.
+    fn transcript_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let Some(chat) = self.chats.active() else { return div() };
+        let Some(transcript) = self.transcripts.get(&chat.id()) else {
+            return div();
+        };
+        let Some(&Row { start, len }) = transcript.rows.get(index) else {
+            return div();
+        };
         let colors = palette(cx);
         let chat_id = chat.id();
-        let millis = self.started.elapsed().as_secs_f32() * 1000.;
-        let live_step = chat.live_step();
-        let mut messages = Vec::new();
-        let mut index = 0;
-        for group in chat
-            .messages
-            .chunk_by(|a, b| matches!(a.author, Author::Tool(_)) && matches!(b.author, Author::Tool(_)))
-        {
-            let id = format!("reply-{chat_id:?}-{index}").into();
-            let row = match &group[0].author {
-                Author::Tool(_) => {
-                    let live_offset = live_step.and_then(|step| step.checked_sub(index));
-                    self.tool_group(chat, group, live_offset, millis, cx)
-                }
-                Author::Approval(request) => Some(self.approval_card(chat_id, index, request, cx)),
-                Author::Changes => Some(self.changes_card(chat_id, &chat.changes, cx)),
-                Author::Finished(reason) => Some(crate::run_view::outcome_row(id, reason, colors)),
-                Author::Activity(kind) => (live_step == Some(index))
-                    .then(|| crate::run_view::activity_line(*kind, group[0].text.clone(), millis, colors)),
-                _ => Some(message_row(id, &group[0], colors)),
-            };
-            messages.extend(row);
-            index += group.len();
-        }
-        // The last message stays readable above the floating input field.
-        let bottom_room = self.composer_height.get() + FLOAT_GAP + space::S6;
+        let group = &chat.messages[start..start + len];
+        let id = SharedString::from(format!("reply-{chat_id:?}-{start}"));
+        let content = match &group[0].author {
+            Author::Tool(_) => {
+                let live_offset = chat.live_step().and_then(|step| step.checked_sub(start));
+                self.tool_group(chat, group, live_offset, window, cx)
+                    .unwrap_or_else(div)
+            }
+            Author::Approval(request) => self.approval_card(chat_id, start, request, cx),
+            Author::Changes => self.changes_card(chat_id, &chat.changes, cx),
+            Author::Finished(reason) => crate::run_view::outcome_row(id, reason, colors),
+            Author::Activity(kind) => crate::run_view::activity_line(id, *kind, group[0].text.clone(), window, cx),
+            _ => message_row(id, &group[0], colors),
+        };
+        div()
+            .flex()
+            .justify_center()
+            .w_full()
+            .px(px(space::S6))
+            .child(div().w_full().max_w(px(COLUMN_WIDTH)).child(content))
+    }
 
+    pub(crate) fn chat_page(&self, chat: &Chat, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let colors = palette(cx);
+        // `sync_transcript` made it before this draw.
+        let Some(transcript) = self.transcripts.get(&chat.id()) else {
+            return div();
+        };
+        let state = transcript.state.clone();
+        // The last message stays readable above the floating input field.
+        let bottom_room = self.composer_height.get() + FLOAT_GAP;
+        let rows = MessageScroller::new(
+            SharedString::from(format!("messages-{:?}", chat.id())),
+            state.clone(),
+            cx.processor(|this, index, window, cx| this.transcript_row(index, window, cx)),
+        )
+        // Its own button would not match the frosted one below.
+        .jump_button(false)
+        .with_list_style(StyleRefinement::default().pt(px(space::S8)).pb(px(bottom_room)))
+        .with_row_style(StyleRefinement::default().px(px(0.)).pb(px(space::S6)));
         let history = div()
-            .id(SharedString::from(format!("messages-{chat_id:?}")))
             .absolute()
             .top_0()
             .left_0()
             .size_full()
-            .overflow_y_scroll()
             // Code shows as typed: -> and => stay two characters.
             .font_features(FontFeatures::disable_ligatures())
-            .track_scroll(&self.messages_scroll)
-            .child(
-                div().flex().justify_center().w_full().px(px(space::S6)).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .w_full()
-                        .max_w(px(COLUMN_WIDTH))
-                        .pt(px(space::S8))
-                        .pb(px(bottom_room))
-                        .gap(px(space::S6))
-                        .children(messages),
-                ),
-            );
+            .child(rows);
 
         // The input field floats over the messages; its height is measured so
         // the messages leave room.
         let height = self.composer_height.clone();
-        let scroll = self.messages_scroll.clone();
-        let scrolled_up = is_scrolled_up(&scroll);
-        let last_max = self.messages_max_offset.clone();
+        let scrolled_up = state.read(cx).is_scrolled_up();
+        let measured_state = state.clone();
         let measure = canvas(
-            move |bounds, window, _| {
+            move |bounds, window, cx| {
                 let measured = f32::from(bounds.size.height);
                 if (height.get() - measured).abs() > 0.5 {
                     height.set(measured);
                     redraw(window);
                 }
-                // Whoever was reading the newest message keeps seeing it, also
-                // when the text or the floating parts below it grow later.
-                let (max, before) = (scroll.max_offset().y, last_max.get());
-                if (max - before).abs() > px(0.5) {
-                    last_max.set(max);
-                    if -scroll.offset().y >= before - px(2.) {
-                        scroll.scroll_to_bottom();
-                        redraw(window);
-                    }
-                }
-                // The history is laid out by now. A chat that was just
-                // opened or jumped has a position the button does not know yet.
-                if is_scrolled_up(&scroll) != scrolled_up {
+                // The list settles following after this page was built, for
+                // example when the reader scrolled back to the newest message.
+                if measured_state.read(cx).is_scrolled_up() != scrolled_up {
                     redraw(window);
                 }
             },
@@ -224,21 +237,10 @@ impl App {
                                 .rounded(px(radius::FULL))
                                 .icon(IconName::ArrowDown)
                                 .tooltip("Jump to latest")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.messages_scroll.scroll_to_bottom();
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(|this, _, _, cx| this.scroll_to_latest(cx))),
                         ),
                 )
         });
-
-        let scrollbar = div()
-            .absolute()
-            .top_0()
-            .right_0()
-            .h_full()
-            .w(px(space::S4))
-            .child(Scrollbar::vertical(&self.messages_scroll));
 
         div()
             .relative()
@@ -246,7 +248,88 @@ impl App {
             .child(history)
             .child(composer)
             .children(jump)
-            .child(scrollbar)
+    }
+}
+
+/// One entry of the message list: a message, or tool steps in a row that
+/// share one summary. Positions in the chat's messages.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Row {
+    start: usize,
+    len: usize,
+}
+
+/// The rows of `chat` that show something. The activity line counts only
+/// while it is live and its delay has passed.
+fn rows(chat: &Chat, show_activity: bool) -> Vec<Row> {
+    let live = chat.live_step();
+    let mut rows = Vec::new();
+    let mut start = 0;
+    for group in chat
+        .messages
+        .chunk_by(|a, b| matches!(a.author, Author::Tool(_)) && matches!(b.author, Author::Tool(_)))
+    {
+        let len = group.len();
+        let shows = match &group[0].author {
+            Author::Activity(_) => show_activity && live == Some(start),
+            // Only running steps that are not live: the group draws nothing.
+            Author::Tool(_) => {
+                live.is_some_and(|step| (start..start + len).contains(&step))
+                    || group.iter().any(
+                        |message| matches!(&message.author, Author::Tool(call) if call.state != ToolState::Running),
+                    )
+            }
+            _ => true,
+        };
+        if shows {
+            rows.push(Row { start, len });
+        }
+        start += len;
+    }
+    rows
+}
+
+/// Where `new` differs from `old`: the old rows to replace and how many new
+/// rows take their place. `None` when nothing changed.
+fn changed_rows(old: &[Row], new: &[Row]) -> Option<(Range<usize>, usize)> {
+    let same_start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    if same_start == old.len() && same_start == new.len() {
+        return None;
+    }
+    let same_end = old[same_start..]
+        .iter()
+        .rev()
+        .zip(new[same_start..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    Some((same_start..old.len() - same_end, new.len() - same_start - same_end))
+}
+
+/// A chat's virtualised message list: GPUI only builds the rows in view. It
+/// follows new rows while the reader is at the newest message; scrolling up
+/// stops that, growing content never does.
+pub(crate) struct Transcript {
+    state: Entity<MessageScrollerState>,
+    rows: Vec<Row>,
+}
+
+impl Transcript {
+    fn update(&mut self, rows: Vec<Row>, cx: &mut gpui_kit::App) {
+        if let Some((old, count)) = changed_rows(&self.rows, &rows) {
+            self.state.update(cx, |state, cx| {
+                // Rows in view are measured on every draw anyway; this keeps
+                // the reading position when rows above it change.
+                let done = if old.len() == count {
+                    state.remeasure_items(old, cx)
+                } else {
+                    state.splice(old, count, cx)
+                };
+                if !done {
+                    state.reset(rows.len(), cx);
+                }
+            });
+        }
+        self.rows = rows;
     }
 }
 
@@ -302,7 +385,21 @@ fn message_row(id: SharedString, message: &Message, colors: &crate::theme::Palet
 
 #[cfg(test)]
 mod tests {
-    use super::is_web_link;
+    use super::{Row, changed_rows, is_web_link};
+
+    #[test]
+    fn only_changed_rows_are_replaced() {
+        let row = |start, len| Row { start, len };
+        let old = [row(0, 1), row(1, 3), row(4, 1)];
+        assert_eq!(changed_rows(&old, &old), None);
+        // A new message at the end, and the live line that leaves for it.
+        assert_eq!(
+            changed_rows(&old, &[row(0, 1), row(1, 3), row(4, 1), row(5, 1)]),
+            Some((3..3, 1))
+        );
+        assert_eq!(changed_rows(&old, &[row(0, 1), row(1, 4), row(5, 1)]), Some((1..3, 2)));
+        assert_eq!(changed_rows(&old, &[row(0, 1), row(1, 3)]), Some((2..3, 0)));
+    }
 
     #[test]
     fn only_web_links_are_opened() {

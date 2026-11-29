@@ -267,7 +267,7 @@ impl App {
             .clone();
         let show_actions = active || row_focus.contains_focused(window, cx);
         let hover_group = SharedString::from(format!("chat-row-{}", id.0));
-        let status = chat.status().map(status_mark);
+        let status = self.shown_status(chat).map(status_mark);
         let status_name = status.as_ref().map(|(_, name)| *name);
         let accessibility_label = match status_name {
             Some(status) => format!("{}, {status}", chat.title),
