@@ -33,6 +33,7 @@ use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 use crate::host::{ProjectCommandStore, ProjectStoreError};
 use crate::session::{RunId, RunTracker, SessionEvent};
+use crate::snapshot::PendingPrompt;
 
 /// How long an allowed command stays allowed (PLAN.md §12.6, §19).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -186,12 +187,41 @@ enum Settled {
 
 struct Pending {
     run: RunId,
+    call_id: String,
+    cwd: PathBuf,
     command: String,
     reply: oneshot::Sender<RunResolution>,
 }
 
+/// An approval restored from a snapshot. No tool waits on it; the session continues in a new run.
+struct Restored {
+    run: RunId,
+    call_id: String,
+    cwd: PathBuf,
+    command: String,
+    state: RestoredState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RestoredState {
+    Open,
+    Answered,
+    Cancelled,
+}
+
+/// The user's answer to a restored approval.
+pub(crate) struct RestoredReply {
+    pub(crate) run: RunId,
+    /// The command the model asked to run.
+    pub(crate) requested: String,
+    pub(crate) resolution: RunResolution,
+}
+
 #[derive(Default)]
 struct Inner {
+    restored: HashMap<ApprovalId, Restored>,
+    /// Commands allowed once by an answer to a restored approval; the next matching `run` consumes the entry.
+    once: Vec<String>,
     next: ApprovalId,
     /// The run whose tools may ask; `None` while idle or closed.
     run: Option<RunId>,
@@ -334,6 +364,144 @@ impl Approvals {
         Ok(removed || inner.auto.len() != before)
     }
 
+    /// Re-shows an approval that was open when the snapshot was taken and announces it again.
+    pub(crate) fn restore(&self, run: RunId, id: ApprovalId, call_id: String, command: String, cwd: PathBuf) {
+        let mut inner = self.lock();
+        inner.next = inner.next.max(id);
+        self.emit(SessionEvent::ApprovalRequested(ApprovalRequest {
+            id,
+            run,
+            call_id: call_id.clone(),
+            command: command.clone(),
+            cwd: cwd.clone(),
+        }));
+        inner.restored.insert(
+            id,
+            Restored {
+                run,
+                call_id,
+                cwd,
+                command,
+                state: RestoredState::Open,
+            },
+        );
+    }
+
+    /// Open approvals, live and restored, for the snapshot.
+    pub(crate) fn pending_prompts(&self) -> Vec<PendingPrompt> {
+        let inner = self.lock();
+        let mut found: Vec<(ApprovalId, PendingPrompt)> = inner
+            .pending
+            .iter()
+            .map(|(id, p)| {
+                (
+                    *id,
+                    PendingPrompt::Approval {
+                        run: p.run,
+                        id: *id,
+                        call_id: p.call_id.clone(),
+                        command: p.command.clone(),
+                        cwd: p.cwd.clone(),
+                    },
+                )
+            })
+            .chain(
+                inner
+                    .restored
+                    .iter()
+                    .filter(|(_, r)| r.state == RestoredState::Open)
+                    .map(|(id, r)| {
+                        (
+                            *id,
+                            PendingPrompt::Approval {
+                                run: r.run,
+                                id: *id,
+                                call_id: r.call_id.clone(),
+                                command: r.command.clone(),
+                                cwd: r.cwd.clone(),
+                            },
+                        )
+                    }),
+            )
+            .collect();
+        found.sort_by_key(|(id, _)| *id);
+        found.into_iter().map(|(_, prompt)| prompt).collect()
+    }
+
+    /// Answers a restored approval. `Ok(None)` when `id` is not a restored one (use [`respond`](Self::respond)).
+    /// An allow is remembered as asked, or granted once for the next identical `run` command.
+    pub(crate) fn respond_restored(
+        &self,
+        run: RunId,
+        id: ApprovalId,
+        reply: ApprovalReply,
+    ) -> Result<Option<RestoredReply>, ApprovalError> {
+        let requested = {
+            let inner = self.lock();
+            let Some(restored) = inner.restored.get(&id) else {
+                return Ok(None);
+            };
+            match restored.state {
+                RestoredState::Answered => return Err(ApprovalError::AlreadyAnswered),
+                RestoredState::Cancelled => return Err(ApprovalError::Stale),
+                RestoredState::Open if restored.run != run => return Err(ApprovalError::Stale),
+                RestoredState::Open => restored.command.clone(),
+            }
+        };
+        let prepared = self.prepare(&requested, reply)?;
+        let mut inner = self.lock();
+        let Some(restored) = inner.restored.get_mut(&id) else {
+            return Err(ApprovalError::Stale);
+        };
+        if restored.state != RestoredState::Open {
+            return Err(ApprovalError::Stale);
+        }
+        restored.state = RestoredState::Answered;
+        let outcome = match &prepared.resolution {
+            RunResolution::Allow { command, .. } => {
+                if prepared.remember {
+                    remember_exact(&mut inner.session, command);
+                    remember_exact(&mut inner.auto, command);
+                } else {
+                    inner.once.push(command.clone());
+                }
+                ApprovalOutcome::Allowed
+            }
+            RunResolution::Deny => ApprovalOutcome::Denied,
+        };
+        self.emit(SessionEvent::ApprovalResolved { run, id, outcome });
+        Ok(Some(RestoredReply {
+            run,
+            requested,
+            resolution: prepared.resolution,
+        }))
+    }
+
+    /// Cancels every still-open restored approval; returns the runs they belonged to.
+    pub(crate) fn cancel_restored(&self) -> Vec<RunId> {
+        let mut inner = self.lock();
+        let mut ids: Vec<ApprovalId> = inner
+            .restored
+            .iter()
+            .filter(|(_, r)| r.state == RestoredState::Open)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        let mut runs = Vec::new();
+        for id in ids {
+            if let Some(r) = inner.restored.get_mut(&id) {
+                r.state = RestoredState::Cancelled;
+                runs.push(r.run);
+                self.emit(SessionEvent::ApprovalResolved {
+                    run: r.run,
+                    id,
+                    outcome: ApprovalOutcome::Cancelled,
+                });
+            }
+        }
+        runs
+    }
+
     /// Applies the user's answer. The first valid reply wins.
     ///
     /// A blank edit, a missing project store, or a failed settings write leaves the request pending.
@@ -421,7 +589,12 @@ impl Approvals {
     }
 
     fn is_allowlisted(&self, command: &str) -> bool {
-        self.lock().auto.iter().any(|allowed| allowed == command)
+        let mut inner = self.lock();
+        if let Some(at) = inner.once.iter().position(|allowed| allowed == command) {
+            inner.once.remove(at);
+            return true;
+        }
+        inner.auto.iter().any(|allowed| allowed == command)
     }
 
     /// Registers the request and announces it. `None` when the session is closed, idle or unobserved.
@@ -449,6 +622,8 @@ impl Approvals {
             id,
             Pending {
                 run,
+                call_id: call_id.to_owned(),
+                cwd: cwd.to_path_buf(),
                 command: command.to_owned(),
                 reply,
             },

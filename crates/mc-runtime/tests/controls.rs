@@ -703,8 +703,10 @@ fn a_run_cut_off_mid_flight_comes_back_failed_with_its_prompt_queued_and_held() 
     first.approval();
     rt.block_on(first.session.flush_snapshots());
     // What a crash would leave behind: the snapshot written at run start (or at the approval).
-    let crashed = store.load_snapshot("chat-2").unwrap().unwrap();
+    let mut crashed = store.load_snapshot("chat-2").unwrap().unwrap();
     assert!(!crashed.runs.last().unwrap().state.is_terminal());
+    // A snapshot from before pending prompts were saved (restored prompts are tested in restore_prompts.rs).
+    crashed.pending_prompts.clear();
     assert_eq!(crashed.last_run, run);
     rt.block_on(first.session.shutdown());
 

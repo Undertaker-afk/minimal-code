@@ -90,8 +90,9 @@ pub use session::{
 };
 pub use settings::{CREDENTIAL_SERVICE, CredentialStatus, RuntimeSettings, RuntimeSettingsError};
 pub use snapshot::{
-    MemorySnapshotStore, QueueId, QueuedInput, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION,
-    SessionId, SessionSnapshot, SessionSnapshotStore, SnapshotError, TranscriptRecord, new_session_id,
+    MemorySnapshotStore, PendingPrompt, QueueId, QueuedInput, QueuedPrompt, ResumeError, RunRecord, RunState,
+    SNAPSHOT_VERSION, SessionId, SessionSnapshot, SessionSnapshotStore, SnapshotError, TranscriptRecord,
+    new_session_id,
 };
 pub use tasks::{
     MAX_BRIEF_CHARS, MAX_REPORT_CHARS, TaskBoard, TaskError, TaskEvent, TaskLimits, TaskStart, TaskSummary,

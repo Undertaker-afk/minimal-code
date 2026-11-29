@@ -27,6 +27,7 @@ use mc_tokens::Usage;
 use serde::{Deserialize, Serialize};
 
 use crate::checklist::ChecklistSnapshot;
+use crate::question::Question;
 use crate::session::{Mode, RunId};
 
 /// Format version of [`SessionSnapshot`]; resume refuses any other.
@@ -171,6 +172,37 @@ pub struct TranscriptRecord {
     pub entry: Entry,
 }
 
+/// A question or command approval that was open when the snapshot was taken. Resume shows it again
+/// (PLAN.md §22.1.2); answering it starts a new run (see [`Session::resume`](crate::Session::resume)).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PendingPrompt {
+    /// An `ask` call waiting for [`Session::answer_question`](crate::Session::answer_question).
+    Question {
+        run: RunId,
+        id: u64,
+        call_id: String,
+        questions: Vec<Question>,
+    },
+    /// A `run` command waiting for [`Session::respond_approval`](crate::Session::respond_approval).
+    Approval {
+        run: RunId,
+        id: u64,
+        call_id: String,
+        command: String,
+        cwd: PathBuf,
+    },
+}
+
+impl PendingPrompt {
+    /// The run that raised the prompt.
+    pub fn run(&self) -> RunId {
+        match self {
+            Self::Question { run, .. } | Self::Approval { run, .. } => *run,
+        }
+    }
+}
+
 /// Everything needed to resume a session. See the [module docs](self).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SessionSnapshot {
@@ -208,6 +240,9 @@ pub struct SessionSnapshot {
     /// Session task list. Older snapshots omit it and resume with an empty checklist.
     #[serde(default, skip_serializing_if = "ChecklistSnapshot::is_empty")]
     pub checklist: ChecklistSnapshot,
+    /// Questions and approvals open at save time. Older snapshots omit it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_prompts: Vec<PendingPrompt>,
 }
 
 impl SessionSnapshot {
@@ -484,6 +519,7 @@ mod tests {
             next_queue_id: 2,
             last_finish: Some(FinishReason::Done),
             checklist: ChecklistSnapshot::default(),
+            pending_prompts: Vec::new(),
         }
     }
 
@@ -641,5 +677,36 @@ mod tests {
         let b = new_session_id();
         assert_ne!(a, b);
         assert_eq!(a.len(), 32);
+    }
+
+    #[test]
+    fn a_snapshot_without_pending_prompts_loads_and_prompts_roundtrip() {
+        let mut value = serde_json::to_value(snapshot()).unwrap();
+        assert!(value.get("pending_prompts").is_none(), "empty list is not written");
+        value.as_object_mut().unwrap().remove("pending_prompts");
+        let old: SessionSnapshot = serde_json::from_value(value).unwrap();
+        assert!(old.pending_prompts.is_empty());
+
+        let mut with = snapshot();
+        with.pending_prompts = vec![
+            PendingPrompt::Question {
+                run: 2,
+                id: 1,
+                call_id: "a".into(),
+                questions: vec![Question {
+                    text: "q".into(),
+                    options: vec!["y".into()],
+                }],
+            },
+            PendingPrompt::Approval {
+                run: 2,
+                id: 4,
+                call_id: "b".into(),
+                command: "ls".into(),
+                cwd: PathBuf::from("/w"),
+            },
+        ];
+        let back: SessionSnapshot = serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+        assert_eq!(back, with);
     }
 }
