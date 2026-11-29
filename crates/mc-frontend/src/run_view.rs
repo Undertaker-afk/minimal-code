@@ -8,8 +8,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::activity::Activity;
-use crate::chat::ChatId;
-use crate::run::{FinishReason, ToolCall, ToolState, bounded};
+use crate::chat::{Author, Chat, ChatId, Message};
+use crate::run::{FinishReason, ToolCall, ToolKind, ToolState, bounded, work_summary};
 use crate::theme::{CODE_FONT_FAMILY, Palette, TOOL_OUTPUT_HEIGHT, control, palette, radius, space, text};
 use crate::{App, activity};
 
@@ -33,36 +33,98 @@ fn output(id: SharedString, value: &str, colors: &Palette) -> Stateful<Div> {
 }
 
 impl App {
-    pub(crate) fn tool_row(&self, chat_id: ChatId, call: &ToolCall, millis: f32, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn tool_group(
+        &self,
+        chat: &Chat,
+        messages: &[Message],
+        live_offset: Option<usize>,
+        millis: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let chat_id = chat.id();
+        let calls = messages.iter().map(|message| match &message.author {
+            Author::Tool(call) => call,
+            _ => unreachable!("tool group contains only tools"),
+        });
+        let first_id = &calls.clone().next()?.id;
+        let expanded = chat.expanded_tool_groups.contains(first_id);
+        let summary = work_summary(calls.clone()).map(|summary| {
+            let first_id = first_id.clone();
+            Button::new(SharedString::from(format!("tool-summary-{chat_id:?}-{first_id}")))
+                .ghost()
+                .w_full()
+                .min_h(px(control::ROW))
+                .accessibility_label(format!(
+                    "{summary}. {} tool calls",
+                    if expanded { "Hide" } else { "Show" }
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::S2))
+                        .w_full()
+                        .text_size(px(text::SM))
+                        .text_color(palette(cx).text_muted)
+                        .child(icon(disclosure(expanded)))
+                        .child(summary),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.chats.toggle_tool_group(chat_id, &first_id) {
+                        cx.notify();
+                    }
+                }))
+        });
+        let mut visible = calls
+            .enumerate()
+            .filter(|(offset, call)| match call.state {
+                ToolState::Running => live_offset == Some(*offset),
+                ToolState::Failed => true,
+                ToolState::Succeeded => expanded,
+            })
+            .peekable();
+        if summary.is_none() && visible.peek().is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .children(summary)
+                .children(visible.map(|(_, call)| self.tool_row(chat_id, call, millis, cx))),
+        )
+    }
+
+    fn tool_row(&self, chat_id: ChatId, call: &ToolCall, millis: f32, cx: &mut Context<Self>) -> Div {
         let colors = palette(cx);
         let call_id = call.id.clone();
         let id = format!("tool-{chat_id:?}-{}", call.id);
-        let (state_icon, label) = match call.state {
-            ToolState::Running => (IconName::Loader, "Running"),
-            ToolState::Succeeded => (IconName::Check, "Succeeded"),
-            ToolState::Failed => (IconName::CircleX, "Failed"),
-        };
-        let status = div().flex().items_center().gap(px(space::S2)).flex_shrink_0();
-        let status = if call.state == ToolState::Running {
-            let kind = match call.name.as_str() {
-                "edit" | "write" => Activity::Editing,
-                "read" | "search" => Activity::Searching,
-                _ => Activity::Thinking,
-            };
-            status.child(activity::indicator(kind, control::ICON, millis, colors.text))
+        let kind = ToolKind::from_name(&call.name);
+        let (running_label, activity_kind) = kind.running();
+        let verb = if call.state == ToolState::Running {
+            running_label
         } else {
-            status.child(icon(state_icon))
-        }
-        .child(label);
+            kind.label()
+        };
+        let description = if kind == ToolKind::Other {
+            format!("{} {}", call.name, call.summary)
+        } else {
+            call.summary.clone()
+        };
         let header = Button::new(SharedString::from(id.clone()))
             .ghost()
             .w_full()
             .min_h(px(control::ROW))
             .rounded(px(radius::SM))
             .accessibility_label(format!(
-                "{}: {}. {label}. {} details",
-                call.name,
-                call.summary,
+                "{verb} {description}. {}{} details",
+                if call.state == ToolState::Failed {
+                    "Failed. "
+                } else {
+                    ""
+                },
                 if call.expanded { "Collapse" } else { "Expand" }
             ))
             .child(
@@ -73,26 +135,32 @@ impl App {
                     .w_full()
                     .min_w_0()
                     .text_size(px(text::SM))
-                    .child(icon(if call.expanded {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    }))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(call.name.clone()),
-                    )
+                    .when(call.state == ToolState::Running, |this| {
+                        this.child(activity::indicator(activity_kind, control::ICON, millis, colors.text))
+                    })
+                    .when(call.state != ToolState::Running, |this| {
+                        this.child(icon(disclosure(call.expanded)))
+                    })
+                    .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).child(verb))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_color(colors.text_muted)
-                            .child(call.summary.clone()),
+                            .child(description),
                     )
-                    .child(status),
+                    .when(call.state == ToolState::Failed, |this| {
+                        this.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(space::S2))
+                                .flex_shrink_0()
+                                .child(icon(IconName::CircleX))
+                                .child("Failed"),
+                        )
+                    }),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.chats.toggle_tool(chat_id, &call_id) {
@@ -132,6 +200,26 @@ impl App {
     }
 }
 
+fn disclosure(expanded: bool) -> IconName {
+    if expanded {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronRight
+    }
+}
+
+pub(crate) fn activity_line(kind: Activity, label: String, millis: f32, colors: &Palette) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .min_h(px(control::ROW))
+        .text_size(px(text::SM))
+        .text_color(colors.text_muted)
+        .child(activity::indicator(kind, control::ICON, millis, colors.text))
+        .child(label)
+}
+
 pub(crate) fn outcome_row(id: SharedString, reason: &FinishReason, colors: &Palette) -> Div {
     let state_icon = match reason {
         FinishReason::Done => IconName::CircleCheck,
@@ -149,6 +237,9 @@ pub(crate) fn outcome_row(id: SharedString, reason: &FinishReason, colors: &Pale
         .flex()
         .flex_col()
         .gap(px(space::S2))
+        .border_t_1()
+        .border_color(colors.border)
+        .text_color(colors.text_muted)
         .text_size(px(text::SM))
         .child(
             div()

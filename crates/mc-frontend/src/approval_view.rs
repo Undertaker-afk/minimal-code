@@ -45,7 +45,7 @@ impl App {
         let colors = palette(cx);
         let id = format!("approval-{chat_id:?}-{message_index}");
         let label = match request.decision() {
-            None => "Approval required",
+            None => "Run this command?",
             Some(Decision::Allowed) => "Allowed once",
             Some(Decision::Denied) => "Denied",
             Some(Decision::Stopped) => "Not approved — run stopped",
@@ -70,7 +70,6 @@ impl App {
                     .child(Icon::new(IconName::CircleAlert).size(px(control::ICON)))
                     .child(label),
             )
-            .child("Tool: run · Run this command in the working folder below.")
             .child(detail(
                 format!("{id}-command").into(),
                 "Full command",
@@ -84,7 +83,7 @@ impl App {
                 colors,
             ))
             .when(request.decision().is_none(), |this| {
-                this.child("This request only.").child(
+                this.child(
                     div()
                         .flex()
                         .gap(px(space::S3))
@@ -105,7 +104,7 @@ impl App {
                                 .flex_1()
                                 .h(px(control::ROW))
                                 .icon(IconName::Check)
-                                .label("Allow")
+                                .label("Allow once")
                                 .tab_stop(false)
                                 .tooltip("Click to allow this command once")
                                 .on_click(cx.listener(move |this, event, _, cx| {

@@ -202,6 +202,7 @@ pub fn chats() -> Chats {
                 ),
                 Message::user("Thanks!"),
                 Message::user("Please add that straight to my files."),
+                Message::activity(Activity::Thinking, "Thinking …"),
                 Message::tool(ToolCall {
                     id: "parser-read".into(),
                     name: "read".into(),
@@ -222,10 +223,6 @@ pub fn chats() -> Chats {
                     state: ToolState::Succeeded,
                     expanded: false,
                 }),
-                Message::activity(Activity::Thinking, "Thinking …"),
-                Message::activity(Activity::Subagent, "Subagent is checking the tests …"),
-                Message::activity(Activity::Editing, "Editing src/parser.rs …"),
-                Message::activity(Activity::Searching, "Searching the web …"),
                 Message::tool(ToolCall {
                     id: "parser-edit".into(),
                     name: "edit".into(),

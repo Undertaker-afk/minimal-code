@@ -27,9 +27,9 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 | `chat.rs` | Chats und Nachrichten mit stabilen Chat-IDs und Entwürfen (nur im Speicher) |
 | `chat_management.rs` | Dialoge zum Umbenennen und Löschen |
 | `run.rs` | Lokale Werkzeugaufrufe und Abschlussgründe nach den Backend-Begriffen; begrenzte Ausgabe, keine Backend-Abhängigkeit |
-| `run_view.rs` | Aufklappbare Werkzeugzeilen, scrollbare Argumente/Ausgabe in JetBrains Mono, Exit-Code und Laufabschluss; Fortsetzen noch deaktiviert |
+| `run_view.rs` | Zusammengefasste Werkzeugschritte mit einer aktuellen Aktivitätszeile, scrollbaren Details, Exit-Code und Laufabschluss; Fortsetzen noch deaktiviert |
 | `approval.rs` | Lokale Befehlsfreigabe pro Anfrage; einmalige Entscheidung, Stopp bleibt nicht freigegeben |
-| `approval_view.rs` | Freigabekarte mit vollständigem Befehl und Arbeitsordner, horizontal scrollbar; Deny/Allow ohne Freigabe per Tastatur, nur Mock-Zustand |
+| `approval_view.rs` | Freigabekarte mit vollständigem Befehl und Arbeitsordner, horizontal scrollbar; „Allow once“ nur per Klick oder Tippen, nur Mock-Zustand |
 | `changes.rs` | Lokale Dateiänderungen mit vollständigen Zeilenzählern; begrenzte Patch-Vorschau und Test für Zeilen-/Byte-Limits |
 | `changes_view.rs` | Changes-Karte im Verlauf; virtualisierte Unified-Diff-Ansicht aus GPUI Component mit Zeilennummern, Graustufen, horizontalem Scrollen und deaktiviertem Undo |
 | `activity.rs` | Kleine Punkt-Animationen: Denken, Subagent, Bearbeiten, Suchen |
@@ -40,12 +40,13 @@ Mit `--mock` öffnet „Parser crash“ einen aktiven Lauf mit Werkzeugaufrufen;
 Stopp beendet ihn nur lokal. Der Build-Chat zeigt einen fehlgeschlagenen Befehl
 mit Exit-Code und einen gestoppten Lauf, der Rezept-Chat einen fertigen Lauf.
 Ohne `--mock` erzeugt Senden weiterhin nur die eigene Nachricht.
-Der Mock-Chat „Command approval“ zeigt eine offene Befehlsfreigabe. Deny/Allow
+Der Mock-Chat „Command approval“ zeigt eine offene Befehlsfreigabe. „Deny“ und „Allow once“
 ändern nur den lokalen Zustand; Stopp schließt die Anfrage ohne Freigabe.
 Es gibt keine dauerhafte Freigabe und keine Ausführung. Der vollständige Befehl
 und Arbeitsordner bleiben ohne Textbegrenzung lesbar, lange Zeilen sind scrollbar.
-Werkzeugdetails sind zunächst zugeklappt (Fehler dürfen offen sein); lange
-Ausgaben werden für die Anzeige begrenzt und als „truncated“ markiert.
+Aufeinanderfolgende Werkzeugschritte teilen sich eine aufklappbare Zusammenfassung.
+Fehlgeschlagene Schritte und offene Freigaben bleiben im Verlauf sichtbar.
+Lange Werkzeugausgaben werden für die Anzeige begrenzt und als „truncated“ markiert.
 
 Im Mock-Chat „Parser crash“ listet die Changes-Karte `src/parser.rs` und
 `tests/commands.rs` mit hinzugefügten/entfernten Zeilen. Ein Klick öffnet den
