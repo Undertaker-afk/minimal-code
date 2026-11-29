@@ -9,9 +9,10 @@ use mc_db::{
 };
 use mc_llm::OpaqueBlock;
 use mc_runtime::{
-    ArchiveFilter, CHATS_MODULE, CHATS_SCHEMA_OWNER, ChatListQuery, ChatStoreError, Mode, NewChat, QueuedPrompt,
-    RunRecord, RunState, SNAPSHOT_VERSION, SessionSnapshot, SessionSnapshotStore, SnapshotError, SqliteChatStore,
-    SqliteHistoryStore, TranscriptRecord, WorkspaceFilter, open_minimal_db,
+    ArchiveFilter, CHATS_MODULE, CHATS_SCHEMA_OWNER, ChatListQuery, ChatStoreError, ChecklistItemSnapshot,
+    ChecklistItemStatus, ChecklistSnapshot, Mode, NewChat, QueuedPrompt, RunRecord, RunState, SNAPSHOT_VERSION,
+    SessionSnapshot, SessionSnapshotStore, SnapshotError, SqliteChatStore, SqliteHistoryStore, TranscriptRecord,
+    WorkspaceFilter, open_minimal_db,
 };
 use mc_task_history::{
     AttemptId, Budget, Checks, Draft, EventKey, HistoryStore, Phase, Query, RecordKind, Role, Sandbox, SessionId,
@@ -341,14 +342,16 @@ fn chats_schema_versioning_and_incremental_owner_migration() {
     assert!(ledger.iter().any(|m| m.owner == "history" && m.version == 1));
     assert!(ledger.iter().any(|m| m.owner == CHATS_SCHEMA_OWNER && m.version == 1));
     assert!(ledger.iter().any(|m| m.owner == CHATS_SCHEMA_OWNER && m.version == 2));
+    assert!(ledger.iter().any(|m| m.owner == CHATS_SCHEMA_OWNER && m.version == 3));
     drop(db);
 
-    // Simulate a newer chats schema v3 written by a newer binary -> older binary must refuse.
+    // Simulate a newer chats schema v4 written by a newer binary -> older binary must refuse.
     const CHATS_V3: &[Migration] = &[
         CHATS_MODULE.migrations[0],
         CHATS_MODULE.migrations[1],
+        CHATS_MODULE.migrations[2],
         Migration {
-            version: 3,
+            version: 4,
             name: "add_pinned",
             sql: "ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
         },
@@ -362,8 +365,8 @@ fn chats_schema_versioning_and_incremental_owner_migration() {
             err,
             ChatStoreError::Db(DbError::SchemaTooNew {
                 ref owner,
-                found: 3,
-                supported: 2
+                found: 4,
+                supported: 3
             }) if owner == CHATS_SCHEMA_OWNER
         ),
         "{err:?}"
@@ -571,4 +574,118 @@ fn snapshot_store_reports_corruption_on_invalid_json_and_shrunk_transcript() {
         store.load_snapshot("sess-bad"),
         Err(SnapshotError::Corrupt(_))
     ));
+}
+
+fn checklist_snapshot() -> ChecklistSnapshot {
+    ChecklistSnapshot {
+        revision: 7,
+        next_id: 3,
+        items: vec![
+            ChecklistItemSnapshot {
+                id: 1,
+                title: "write code".into(),
+                status: ChecklistItemStatus::Done,
+                evidence: Some("tests pass".into()),
+                blocker: None,
+                task_ref: None,
+            },
+            ChecklistItemSnapshot {
+                id: 2,
+                title: "ship".into(),
+                status: ChecklistItemStatus::Blocked,
+                evidence: None,
+                blocker: Some("review".into()),
+                task_ref: None,
+            },
+        ],
+        pending_notes: vec!["user renamed row 2".into()],
+    }
+}
+
+#[test]
+fn checklist_roundtrips_with_its_revision_and_updates_on_later_saves() {
+    let store = SqliteChatStore::open_in_memory().unwrap();
+    let mut snap = sample_snapshot("sess-cl", PathBuf::from("/w"));
+    snap.checklist = checklist_snapshot();
+    store.save_snapshot(&snap).unwrap();
+    assert_eq!(
+        store.load_snapshot("sess-cl").unwrap().unwrap().checklist,
+        snap.checklist
+    );
+
+    snap.revision += 1;
+    snap.checklist.revision = 8;
+    snap.checklist.items.pop();
+    store.save_snapshot(&snap).unwrap();
+    let loaded = store.load_snapshot("sess-cl").unwrap().unwrap();
+    assert_eq!(loaded.checklist, snap.checklist);
+    assert_eq!(store.reopen("sess-cl").unwrap().unwrap().snapshot.checklist.revision, 8);
+
+    // Clearing the checklist clears the stored value.
+    snap.revision += 1;
+    snap.checklist = ChecklistSnapshot::default();
+    store.save_snapshot(&snap).unwrap();
+    assert!(store.load_snapshot("sess-cl").unwrap().unwrap().checklist.is_empty());
+}
+
+#[test]
+fn empty_checklist_loads_empty() {
+    let store = SqliteChatStore::open_in_memory().unwrap();
+    store
+        .save_snapshot(&sample_snapshot("sess-empty", PathBuf::from("/w")))
+        .unwrap();
+    assert!(store.load_snapshot("sess-empty").unwrap().unwrap().checklist.is_empty());
+}
+
+#[test]
+fn corrupt_stored_checklist_is_a_typed_error() {
+    let store = SqliteChatStore::open_in_memory().unwrap();
+    store
+        .save_snapshot(&sample_snapshot("sess-badcl", PathBuf::from("/w")))
+        .unwrap();
+    store
+        .database()
+        .lock()
+        .unwrap()
+        .connection()
+        .execute(
+            "UPDATE chats SET checklist_json = '{not json' WHERE chat_id = 'sess-badcl'",
+            [],
+        )
+        .unwrap();
+    assert!(matches!(
+        store.load_snapshot("sess-badcl"),
+        Err(SnapshotError::Corrupt(m)) if m.contains("checklist_json")
+    ));
+    assert!(matches!(store.reopen("sess-badcl"), Err(ChatStoreError::Corrupt(_))));
+}
+
+#[test]
+fn version_two_database_upgrades_and_keeps_its_chats() {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir);
+    {
+        let v2 = SchemaModule::new(CHATS_SCHEMA_OWNER, &CHATS_MODULE.migrations[..2]);
+        let mut db = Database::open(&path, &[v2]).unwrap();
+        db.transaction(|tx| -> Result<(), ChatStoreError> {
+            tx.execute_batch(
+                "INSERT INTO chats (chat_id, title, model, mode, created_at_ms, updated_at_ms)
+                 VALUES ('v2chat', 'Old chat', 'm', 'build', 1, 1);",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+    let store = SqliteChatStore::open(&path).unwrap();
+    let loaded = store.load_snapshot("v2chat").unwrap().unwrap();
+    assert!(loaded.checklist.is_empty());
+
+    let mut snap = sample_snapshot("v2chat", PathBuf::from("/w"));
+    snap.revision = 5;
+    snap.checklist = checklist_snapshot();
+    store.save_snapshot(&snap).unwrap();
+    assert_eq!(
+        store.load_snapshot("v2chat").unwrap().unwrap().checklist,
+        snap.checklist
+    );
 }
