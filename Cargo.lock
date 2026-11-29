@@ -4558,6 +4558,7 @@ dependencies = [
  "mc-core",
  "mc-db",
  "mc-edit",
+ "mc-exec",
  "mc-fs",
  "mc-llm",
  "mc-patch",

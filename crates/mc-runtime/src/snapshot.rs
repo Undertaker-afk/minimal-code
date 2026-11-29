@@ -248,6 +248,10 @@ pub struct SessionSnapshot {
     /// resume. Older snapshots omit it and resume with an empty log.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<ChangeRecord>,
+    /// The current or last goal (PLAN.md §21.6). Older snapshots omit it. A goal stored as running resumes
+    /// stopped with [`StopReason::Restart`](crate::goal::GoalStopReason::Restart) and is never restarted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<crate::goal::GoalStatus>,
 }
 
 impl SessionSnapshot {
@@ -547,6 +551,7 @@ mod tests {
             checklist: ChecklistSnapshot::default(),
             pending_prompts: Vec::new(),
             changes: Vec::new(),
+            goal: None,
         }
     }
 

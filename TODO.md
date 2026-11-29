@@ -85,7 +85,7 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 - [ ] Add context compaction, forgotten-seen handling and budget-aware pruning.
 - [ ] Persist session events and snapshots, rebuild transcript projections, and add session search and export.
 - [ ] Add storage quota enforcement, pruning and crash-safe blob reference accounting.
-- [ ] Add structured questions, plan artifacts, goal mode and fresh-context review.
+- [ ] Add structured questions, plan artifacts, goal mode and fresh-context review. *Partial:* goal mode is done in `mc-runtime` (`Session::start_goal` / `stop_goal`, `SessionEvent::GoalChanged`, `/goal`, snapshot + SQLite `goal_json`, reducer `ChatView.goal`; [goal](crates/mc-runtime/src/goal.rs), [tests](crates/mc-runtime/tests/goal.rs)); the final-summary turn after a pass, mid-run budget enforcement and the GPUI goal row are open.
 - [ ] Implement ACP over stdio and MCP client discovery and elicitation.
 
 ## Frontend and verification
