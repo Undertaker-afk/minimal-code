@@ -895,7 +895,8 @@ impl Agent {
     fn dispatch_denial(&self, name: &str) -> Option<String> {
         if self.plan_mode && !allowed_in_plan(name) {
             return Some(
-                "Plan mode permits only read, search and plan. Ask the user to switch to Build to make changes.".into(),
+                "Plan mode permits only read, search, plan and ask. Ask the user to switch to Build to make changes."
+                    .into(),
             );
         }
         if !self.allow_write && matches!(name, "edit" | "write") {
@@ -1008,9 +1009,9 @@ impl Agent {
 const INTERRUPTED: &str = "interrupted by user";
 const INTERRUPTED_NOT_RUN: &str = "interrupted by user; not run";
 
-/// Plan mode keeps read-only tools and the checklist. Mutations stay denied at dispatch.
+/// Plan mode keeps read-only tools, questions and the checklist. Mutations stay denied at dispatch.
 fn allowed_in_plan(name: &str) -> bool {
-    matches!(name, "read" | "search" | "plan")
+    matches!(name, "read" | "search" | "plan" | "ask")
 }
 
 fn emit(tx: &EventSink, event: AgentEvent) {

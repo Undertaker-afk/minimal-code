@@ -19,8 +19,8 @@ use mc_runtime::fixtures::{
     TURN_RUN, build_turn,
 };
 use mc_runtime::{
-    ApprovalDecision, ApprovalOutcome, HostConfig, MemorySnapshotStore, Mode, QueueId, QueuedPrompt, ResumeError,
-    RunState, SessionEvent, SessionOptions,
+    ApprovalDecision, ApprovalOutcome, HostConfig, MemorySnapshotStore, Mode, Question, QuestionId, QuestionOutcome,
+    QueueId, QueuedPrompt, ResumeError, RunState, SessionEvent, SessionOptions,
 };
 use mc_tokens::ModelRegistry;
 use tokio::runtime::Handle;
@@ -590,6 +590,74 @@ fn reducer_projects_the_fixture_and_the_other_session_events() {
     apply(&mut failed, &SessionEvent::Closed);
     assert!(failed.closed);
     assert_eq!(failed.active_run, None);
+}
+
+#[test]
+fn question_prompts_stay_attached_until_they_are_resolved() {
+    let mut view = ChatView::new("mock-a");
+    let questions = vec![
+        Question {
+            text: "Keep the wrapper?".into(),
+            options: vec!["yes".into(), "no".into()],
+        },
+        Question {
+            text: "New name?".into(),
+            options: Vec::new(),
+        },
+    ];
+    apply(
+        &mut view,
+        &SessionEvent::QuestionAsked {
+            run: 1,
+            id: QuestionId(7),
+            call_id: "c1".into(),
+            questions: questions.clone(),
+        },
+    );
+    apply(
+        &mut view,
+        &SessionEvent::RunState {
+            run: 1,
+            state: RunState::AwaitingInput,
+        },
+    );
+    let prompt = view.question(QuestionId(7)).unwrap();
+    assert_eq!(prompt.call_id, "c1");
+    assert_eq!(prompt.run, 1);
+    assert_eq!(prompt.questions, questions);
+    assert_eq!(prompt.outcome, None);
+    assert_eq!(view.questions_for_call("c1").count(), 1);
+    assert_eq!(view.run_state, Some(RunState::AwaitingInput));
+
+    apply(
+        &mut view,
+        &SessionEvent::Agent {
+            run: 1,
+            event: AgentEvent::UserMessage {
+                text: "keep going".into(),
+                kind: InjectKind::Steer,
+            },
+        },
+    );
+    assert_eq!(
+        view.question(QuestionId(7)).unwrap().outcome,
+        None,
+        "a steer leaves the question pending"
+    );
+
+    apply(
+        &mut view,
+        &SessionEvent::QuestionResolved {
+            run: 1,
+            id: QuestionId(7),
+            outcome: QuestionOutcome::Answered,
+        },
+    );
+    assert_eq!(
+        view.question(QuestionId(7)).unwrap().outcome,
+        Some(QuestionOutcome::Answered)
+    );
+    assert_eq!(view.question(QuestionId(7)).unwrap().call_id, "c1");
 }
 
 #[test]

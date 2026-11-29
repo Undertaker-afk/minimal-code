@@ -15,6 +15,7 @@ use crate::{
     capture,
     checklist::ChecklistBoard,
     provider::{ProviderFactory, default_provider_factory},
+    question::AskResponder,
     title::{ModelTitleGenerator, TitleGenerator},
     tools::{ToolGrants, Workspace},
 };
@@ -252,7 +253,20 @@ impl AgentHost {
 
     /// Like [`build_agent`](Self::build_agent) with an explicit `run` approval policy that replaces the
     /// `run_commands` allowlist (the policy is responsible for honouring it).
+    ///
+    /// `ask` stays unregistered. Sessions use [`build_agent_with_ask`](Self::build_agent_with_ask).
     pub fn build_agent_with(&self, approval: Option<Arc<dyn RunApproval>>) -> Result<Agent, String> {
+        self.build_agent_with_ask(approval, None)
+    }
+
+    /// Like [`build_agent_with`](Self::build_agent_with) and registers `ask` when `ask` is `Some`.
+    ///
+    /// `None` is the CLI and TUI path: the tool is absent, so a prompt cannot wait for a person.
+    pub(crate) fn build_agent_with_ask(
+        &self,
+        approval: Option<Arc<dyn RunApproval>>,
+        ask: Option<Arc<dyn AskResponder>>,
+    ) -> Result<Agent, String> {
         let provider = (self.providers)(self.spec())?;
         let mut cfg = AgentConfig::from_registry(&self.registry, &self.model, self.instructions.clone())
             .map_err(|e| e.to_string())?;
@@ -271,6 +285,7 @@ impl AgentHost {
                 Arc::clone(&self.changes),
                 Arc::clone(&self.checklist),
                 grants,
+                ask,
             )?,
             None => {
                 let approval = (!self.run_commands.is_empty()).then(|| {
@@ -282,6 +297,7 @@ impl AgentHost {
                     Arc::clone(&self.changes),
                     Arc::clone(&self.checklist),
                     grants,
+                    ask,
                 )?
             }
         }

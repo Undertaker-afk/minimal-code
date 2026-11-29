@@ -99,7 +99,7 @@ one to one.
 | Base URL that already ends in `/v1` | – | 🟡 `ApiRoot` appends `/v1/...` again | **BE**: normalize a trailing `/v1` or warn in the probe |
 | Token and cost meter (title bar $ / cache %, per turn, per tool) §12.5, §21.9 | ❌ | 🟡 per-turn `Usage` + usd; no per-tool tokens, no cache-miss cause | FE: session meter now; **BE**: tokens per `ToolResult`, cache-hit % and miss cause later |
 | Budget warnings, guard interventions | ❌ | ✅ `BudgetWarning`, `Guard` | FE |
-| `ask` questions as a modal (§21.2) | ❌ | ❌ no `ask` tool, no event | **BE**: `ask` tool + `QuestionAsked` / `answer_question`, blocking like approvals |
+| `ask` questions as a modal (§21.2) | ❌ | ✅ `ask`, `QuestionAsked`, `answer_question` | FE: modal from the question prompt; waiting state is `awaiting_input` |
 | `plan` checklist pinned in the header (§21.2.1) | ❌ | 🟡 `mc-checklist` exists but is not wired to the session | **BE**: plan tool + `ChecklistChanged{revision, items}` + edit APIs |
 | Subagents, live task history (§21.3) | ❌ mock row | 🟡 `mc-task-history`, `mc-task-mailbox` exist; no subagent runner | BE (large) then FE |
 | `/btw` side question (§21.5) | ❌ | ❌ | BE then FE |
@@ -136,7 +136,7 @@ one to one.
    `ProbeFailure` kind. A model dropdown from `Catalog` with unknown values shown as "–".
 9. **Mode and model** in the title bar: Plan/Build toggle and model switcher. Session $ and turns from
    `SessionInfo`. Toasts for budget warnings and guard interventions.
-10. Later, once the backend side exists: `/` and `@` pickers, the `ask` modal, the pinned checklist, subagent rows,
+10. Later: `/` and `@` pickers, the `ask` modal (`QuestionAsked` / `answer_question`), the pinned checklist (`ChecklistChanged`), subagent rows,
     the streaming edit preview, the cost panel, fork/rewind, and OS notifications.
 
 ## 6. What we (backend) are missing, in order
@@ -147,7 +147,7 @@ one to one.
 | B2 | Changes as events + real undo | `SessionEvent::ChangesUpdated{run, call_id, changes: Vec<UncommittedChange>}`; `Session::undo_call(call_id)` / `undo_path(call_id, path)` that restores files through `mc-undo` and returns `UndoReport` or a typed conflict. Today's `rollback_uncommitted` does not touch files, although TODO.md ticks Undo as done. *Implemented:* `ChangesUpdated.changes` is the full projection after each successful edit/write and after `undo_call` / `undo_path`. Conflicts and in-flight runs restore nothing and keep the record. | FE 6 |
 | B3 | Continue verb | `Session::continue_run()`: resumes after Interrupted/Budget/Truncated/NeedsUser/Error without new user text. *Implemented:* `continue_run()` while idle after those reasons (`NothingToContinue` otherwise, `Busy` while a run is active). Re-issues with `Agent::resume` when the transcript does not end on an assistant message; otherwise sends `"Continue."`. `last_finish` is on the snapshot (serde default) and on `RunRecord.finish` (SQLite keeps it in `runs_json`). A held queue stays held. `/continue` is in `composer::commands` (Plan+Build, not while running) and parses as `ParsedCommand::Continue`. FE: wire the Resume button. | Resume button |
 | B4 | Approval scope and edit | `respond_approval(run, id, ApprovalReply)` (`ApprovalDecision` still converts). *Implemented:* an edited command runs as that exact text (`CommandResult.executed`, one system note); `Remember::Once/Session/Project`; project grants live in the user `Settings.command_allowlists` and copy into `run_commands` only when `allow_shell`. | §12.6 |
-| B5 | `ask` tool + questions | `SessionEvent::QuestionAsked{id, run, call_id, questions}`, `Session::answer_question(id, answers)`; cancel and shutdown resolve it like approvals | §21.2, last §22.1.2 item |
+| B5 | `ask` tool + questions | `SessionEvent::QuestionAsked{id, run, call_id, questions}`, `Session::answer_question(id, answers)`; cancel and shutdown resolve it like approvals. *Implemented:* `ask` takes `{"q":[{"text","options?"}]}` (at most 4; options omitted means free text) and returns `1: yes · 2: keep wrapper`; `QuestionResolved` reports answered or cancelled; the run waits in `AwaitingInput`; Plan mode allows `ask`; headless registries omit the tool. | §21.2, last §22.1.2 item |
 | B6 | `plan` tool + checklist | Wire `mc-checklist` into the session: `ChecklistChanged{revision, items}`, `checklist()`, `edit_checklist(op, expected_revision)`; persisted in the snapshot. *Implemented:* delta `plan` tool returns `plan: 1✓ 2▶ 3·` (blocked `✗`); `ChecklistChanged` is UI-only; `edit_checklist` is revision-checked and the next request gets one changed-row system note; snapshot field `checklist` uses serde default; `/tasks` shows the list. | §21.2.1 |
 | B7 | Shared composer metadata | Move slash command metadata and `@` workspace file completion from `mc-tui` into `mc-runtime` (`commands()`, `complete_path(prefix)` under the `mc-fs` policy)<br>*Implemented:* `mc_runtime::composer` exports `commands`, `filter_commands`, `parse_command`, `complete_path`, `parse_mentions`, `prompt_inputs` and typed metadata/errors, with tests | §12.7 in GPUI and TUI |
 | B8 | Chat search and titles | `SqliteChatStore::search(query)` (FTS5); title model role + `ChatTitled{chat_id, title}` | Ctrl+K over stored chats, sidebar titles. *Implemented:* `search(&ChatSearchQuery)` -> `Vec<ChatSearchHit>` (FTS5 v2 migration, trigger sync, backfill, safe escaping); `[roles] title` + `HostConfig::title_model`; detached `TitleGenerator` with prompt-line fallback and `ChatTitled{chat_id, title}`. FE: wire Ctrl+K and the event. |
@@ -170,13 +170,13 @@ one to one.
 ## 8. Contract notes for the frontend maintainer
 
 - **Threading:** `Session` is a handle around an `Arc`. Its control methods (`prompt`, `submit`, `steer`, `cancel`,
-  `queue*`, `respond_approval`, `set_mode`) are synchronous and return immediately. `undo_call` and `undo_path`
+  `queue*`, `respond_approval`, `answer_question`, `set_mode`) are synchronous and return immediately. `undo_call` and `undo_path`
   are synchronous too, but they perform workspace file IO on the caller thread and hold the session lock until
   they return; call them off the UI thread. `open`, `resume*`, `set_model`, `flush_snapshots` and `shutdown`
   are async and need the tokio runtime; do not block the UI on them.
 - **IDs:** a chat's identity is `ChatRecord.chat_id` (String). Keep `ChatId(usize)` only as a view key, or replace
-  it. A tool row is keyed by the tool call id. Approvals are keyed by `ApprovalId` and attach to the row through
-  `call_id`.
+  it. A tool row is keyed by the tool call id. Approvals are keyed by `ApprovalId` and questions by `QuestionId`;
+  both attach to the row through `call_id`.
 - **Order:** `RunStarted` → `RunState(Running)` → agent events → terminal `RunState` → `Finished`. A queued
   follow-up announces itself with `QueuedPromptStarted` before its `RunStarted`.
 - **Display limits** stay in the UI (`run::bounded`, `changes::bounded_patch`). The backend already bounds diffs.

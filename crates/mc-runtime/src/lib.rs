@@ -10,7 +10,7 @@
 //! * [`catalog`] / [`probe`]: explicit provider-kind to protocol-adapter mapping, a Models.dev catalog with
 //!   local overrides, and a user-triggered connection probe.
 //! * [`Session`]: a UI-safe facade for GPUI: open a workspace, nonblocking live events, one prompt in flight,
-//!   explicit run state, steer, follow-up queue, cancel, mode and model controls, clean shutdown.
+//!   explicit run state, steer, follow-up queue, cancel, questions (`ask`), mode and model controls, clean shutdown.
 //! * [`desktop`]: one Tokio runtime for UI executors that are not Tokio, plus a reference event reducer.
 //! * [`fixtures`]: a recorded Build turn for reducer tests, with no model provider.
 //! * [`snapshot`]: serializable session snapshots, the [`SessionSnapshotStore`] trait and resume.
@@ -28,6 +28,7 @@ pub mod history_store;
 pub mod host;
 pub mod probe;
 pub mod provider;
+pub mod question;
 pub mod session;
 pub mod settings;
 pub mod snapshot;
@@ -55,6 +56,7 @@ pub use mc_attach::{
     AttachmentError, AttachmentLimits, Capability, FileRefError, ImageAttachment, MediaCaps, UserInput, ValidatedTurn,
     validate, validate_turn,
 };
+pub use question::{Question, QuestionError, QuestionId, QuestionOutcome};
 mod capture;
 
 pub use chat_store::{
@@ -65,8 +67,8 @@ pub use chat_store::{
 pub use history_store::SqliteHistoryStore;
 
 pub use desktop::{
-    ApprovalPrompt, BridgeFuture, ChatView, DesktopRuntime, DisplayRow, ResumeNotice, SessionHandle, ToolRow,
-    ToolRowState, UserKind, apply, apply_all,
+    ApprovalPrompt, BridgeFuture, ChatView, DesktopRuntime, DisplayRow, QuestionPrompt, ResumeNotice, SessionHandle,
+    ToolRow, ToolRowState, UserKind, apply, apply_all,
 };
 pub use host::{AgentHost, HostConfig, ModelSwitch, ProjectCommandStore, ProjectStoreError, load_registry};
 pub use mc_changes::{

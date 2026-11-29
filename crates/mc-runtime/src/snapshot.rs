@@ -43,7 +43,9 @@ pub type QueueId = u64;
 ///
 /// ```text
 /// Running ⇄ AwaitingApproval
-///    ↓ ↘        ↓ ↘
+///    ↕              ↕
+/// AwaitingInput    |
+///    ↓ ↘           ↓ ↘
 /// Cancelling → Finished | Cancelled | Failed
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -53,6 +55,8 @@ pub enum RunState {
     Running,
     /// A tool is blocked on [`Session::respond_approval`](crate::Session::respond_approval).
     AwaitingApproval,
+    /// A tool is blocked on [`Session::answer_question`](crate::Session::answer_question).
+    AwaitingInput,
     /// A cancel was requested; the run is unwinding.
     Cancelling,
     /// The model finished without further tool calls.
@@ -72,8 +76,19 @@ impl RunState {
     pub fn can_become(self, to: RunState) -> bool {
         use RunState::*;
         match self {
-            Running => matches!(to, AwaitingApproval | Cancelling | Finished | Cancelled | Failed),
-            AwaitingApproval => matches!(to, Running | Cancelling | Finished | Cancelled | Failed),
+            Running => matches!(
+                to,
+                AwaitingApproval | AwaitingInput | Cancelling | Finished | Cancelled | Failed
+            ),
+            AwaitingApproval => {
+                matches!(to, Running | AwaitingInput | Cancelling | Finished | Cancelled | Failed)
+            }
+            AwaitingInput => {
+                matches!(
+                    to,
+                    Running | AwaitingApproval | Cancelling | Finished | Cancelled | Failed
+                )
+            }
             Cancelling => to.is_terminal(),
             Finished | Cancelled | Failed => false,
         }
@@ -83,6 +98,7 @@ impl RunState {
         match self {
             Self::Running => "running",
             Self::AwaitingApproval => "awaiting_approval",
+            Self::AwaitingInput => "awaiting_input",
             Self::Cancelling => "cancelling",
             Self::Finished => "finished",
             Self::Cancelled => "cancelled",
@@ -474,15 +490,29 @@ mod tests {
     #[test]
     fn transitions_follow_the_diagram() {
         use RunState::*;
-        let all = [Running, AwaitingApproval, Cancelling, Finished, Cancelled, Failed];
+        let all = [
+            Running,
+            AwaitingApproval,
+            AwaitingInput,
+            Cancelling,
+            Finished,
+            Cancelled,
+            Failed,
+        ];
         let legal: Vec<(RunState, RunState)> = all
             .iter()
             .flat_map(|&a| all.iter().map(move |&b| (a, b)))
             .filter(|&(a, b)| a.can_become(b))
             .collect();
-        assert_eq!(legal.len(), 13);
+        assert_eq!(legal.len(), 21);
         assert!(Running.can_become(AwaitingApproval) && AwaitingApproval.can_become(Running));
+        assert!(Running.can_become(AwaitingInput) && AwaitingInput.can_become(Running));
+        assert!(AwaitingApproval.can_become(AwaitingInput) && AwaitingInput.can_become(AwaitingApproval));
         assert!(!Cancelling.can_become(Running) && !Cancelling.can_become(AwaitingApproval));
+        assert!(!Cancelling.can_become(AwaitingInput));
+        let waiting = serde_json::to_string(&AwaitingInput).unwrap();
+        assert_eq!(waiting, "\"awaiting_input\"");
+        assert_eq!(serde_json::from_str::<RunState>(&waiting).unwrap(), AwaitingInput);
         assert!(all.iter().all(|s| !s.can_become(*s)));
         assert!(
             all.iter()
