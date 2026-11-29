@@ -465,12 +465,43 @@ fn reducer_projects_the_fixture_and_the_other_session_events() {
             items: vec![QueuedPrompt {
                 id: 3,
                 text: "later".into(),
+                inputs: Vec::new(),
             }],
             held: true,
         },
     );
     assert!(view.queue_held);
     assert_eq!(view.queue.len(), 1);
+    assert!(
+        view.queue[0].inputs.is_empty(),
+        "text-only queue rows carry no attachments"
+    );
+    apply(
+        &mut view,
+        &SessionEvent::QueueChanged {
+            items: vec![QueuedPrompt {
+                id: 4,
+                text: "[file: note.txt]".into(),
+                inputs: vec![mc_runtime::QueuedInput::File {
+                    path: "note.txt".into(),
+                }],
+            }],
+            held: true,
+        },
+    );
+    assert_eq!(view.queue.len(), 1);
+    assert!(matches!(
+        &view.queue[0].inputs[..],
+        [mc_runtime::QueuedInput::File { path }] if path == "note.txt"
+    ));
+    apply(
+        &mut view,
+        &SessionEvent::QueueRejected {
+            id: 4,
+            message: "invalid attachment: gone".into(),
+        },
+    );
+    assert_eq!(view.queue_rejected, vec![(4, "invalid attachment: gone".into())]);
     apply(&mut view, &SessionEvent::QueuedPromptStarted { id: 3, run: 2 });
     assert_eq!(view.queue_started, Some((3 as QueueId, 2)));
     apply(&mut view, &SessionEvent::ModeChanged(Mode::Plan));

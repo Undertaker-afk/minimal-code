@@ -327,6 +327,11 @@ impl HostConfig {
     /// * `model` is the effective model and must be in `registry`.
     /// * `allow_shell` turns on the approval-gated `run` tool ([`approve_commands`](HostConfig::approve_commands));
     ///   it never auto-approves. Without the grant `run` is not registered.
+    /// * `allow_write` is copied onto [`HostConfig::allow_write`]. The default user document denies it.
+    ///   `edit` and `write` stay registered; dispatch refuses them. [`HostConfig::new`] (CLI, TUI, tests)
+    ///   leaves writes on so that path does not pick up this default.
+    /// * `allow_network` is copied onto [`HostConfig::allow_network`]. No network tool exists, so the
+    ///   registry is unchanged either way. Project `.mc/config.toml` cannot set either grant.
     /// * The provider factory reads each provider's `base_url` and resolved API key from settings and the
     ///   credential store, falling back to the environment and OpenCode config for anything unset.
     ///
@@ -345,6 +350,8 @@ impl HostConfig {
             .clone();
         let mut config = Self::new(root, registry, effective.model.clone());
         config.approve_commands = effective.permissions.allow_shell;
+        config.allow_write = effective.permissions.allow_write;
+        config.allow_network = effective.permissions.allow_network;
         config.title_model = effective.roles.title.clone();
         config.providers = settings_provider_factory(
             effective.providers.clone(),
@@ -496,6 +503,17 @@ mod tests {
     }
 
     #[test]
+    fn local_host_keeps_writes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = HostConfig::new(dir.path(), registry(), "m1");
+        assert!(
+            config.allow_write,
+            "CLI, TUI and tests edit unless settings say otherwise"
+        );
+        assert!(!config.allow_network, "no network tool is offered by default");
+    }
+
+    #[test]
     fn settings_map_to_host_config() {
         let dir = tempfile::tempdir().unwrap();
         let runtime = runtime(dir.path(), store_with_env(&[]));
@@ -509,11 +527,36 @@ mod tests {
             "allow_shell enables the approval-gated run tool"
         );
         assert!(config.run_commands.is_empty(), "settings never auto-allow commands");
+        assert!(!config.allow_write, "allow_write stays denied until the user grants it");
+        assert!(
+            !config.allow_network,
+            "allow_network stays denied until the user grants it"
+        );
         assert!(!config.bare);
+
+        runtime
+            .update(1, |s| {
+                s.permissions.allow_write = true;
+                s.permissions.allow_network = true;
+                Ok(())
+            })
+            .unwrap();
+        let granted = runtime
+            .host_config(dir.path(), registry(), &SessionOverrides::default())
+            .unwrap();
+        assert!(granted.allow_write);
+        assert!(granted.allow_network);
+        runtime
+            .update(2, |s| {
+                s.permissions.allow_write = false;
+                s.permissions.allow_network = false;
+                Ok(())
+            })
+            .unwrap();
 
         // Without the grant, `run` stays unregistered.
         runtime
-            .update(1, |s| {
+            .update(3, |s| {
                 s.permissions.allow_shell = false;
                 Ok(())
             })
@@ -541,6 +584,8 @@ mod tests {
             .host_config(&project, registry(), &SessionOverrides::default())
             .unwrap();
         assert_eq!(from_project.model, "m2", "project layer overrides user");
+        assert!(!from_project.allow_write, "a project file cannot grant writes");
+        assert!(!from_project.allow_network, "a project file cannot grant network");
 
         let session = SessionOverrides {
             model: Some("m1".into()),
@@ -564,7 +609,7 @@ mod tests {
         fs::create_dir_all(project.join(".mc")).unwrap();
         fs::write(
             ProjectDefaults::path_for(&project),
-            "[permissions]\nallow_write = true\n",
+            "[permissions]\nallow_write = true\nallow_network = true\n",
         )
         .unwrap();
         let err = runtime

@@ -11,6 +11,8 @@
 //! Drop sessions before the runtime. One runtime serves every chat. `CommandResult.executed` (B4) and the per-call
 //! `ToolTokens` (B10) are copied onto the tool row. [`SessionEvent::ChatTitled`] can arrive after `Finished`; an empty
 //! title is ignored. [`SessionEvent::ChangesUpdated`] replaces the change list with the full projection.
+//! Queue rows are the full [`QueuedPrompt`], including attachment inputs. A follow-up that cannot be
+//! submitted when it starts is recorded on [`ChatView::queue_rejected`].
 
 use std::future::Future;
 use std::io;
@@ -198,6 +200,9 @@ impl SessionHandle {
     ///
     /// The open task starts immediately. Poll the future to receive the handle. The runtime must
     /// stay alive until the future completes and until the session is shut down.
+    /// [`HostConfig::new`](crate::HostConfig::new) leaves workspace writes on. A host built with
+    /// [`HostConfig::from_settings`](crate::HostConfig::from_settings) copies the user grant, which
+    /// defaults to denied.
     pub fn open(
         runtime: &DesktopRuntime,
         config: HostConfig,
@@ -342,8 +347,11 @@ pub struct ChatView {
     /// Tool call that landed or was undone.
     pub changes_call: Option<String>,
     pub rows: Vec<DisplayRow>,
+    /// Follow-ups in start order. `text` is the label; `inputs` are attachments (empty for text-only queue).
     pub queue: Vec<QueuedPrompt>,
     pub queue_held: bool,
+    /// Queued prompts dropped at start because attachment validation failed, oldest first.
+    pub queue_rejected: Vec<(QueueId, String)>,
     pub queue_started: Option<(QueueId, RunId)>,
     pub active_run: Option<RunId>,
     pub run_state: Option<RunState>,
@@ -372,6 +380,7 @@ impl ChatView {
             rows: Vec::new(),
             queue: Vec::new(),
             queue_held: false,
+            queue_rejected: Vec::new(),
             queue_started: None,
             active_run: None,
             run_state: None,
@@ -449,6 +458,7 @@ pub fn apply(view: &mut ChatView, event: &SessionEvent) {
             view.queue_held = *held;
         }
         SessionEvent::QueuedPromptStarted { id, run } => view.queue_started = Some((*id, *run)),
+        SessionEvent::QueueRejected { id, message } => view.queue_rejected.push((*id, message.clone())),
         SessionEvent::SteerUndelivered { text, .. } => {
             if !text.is_empty() {
                 view.undelivered.push(text.clone());

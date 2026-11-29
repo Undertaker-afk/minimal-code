@@ -15,7 +15,7 @@ use crate::{
     capture,
     provider::{ProviderFactory, default_provider_factory},
     title::{ModelTitleGenerator, TitleGenerator},
-    tools::Workspace,
+    tools::{ToolGrants, Workspace},
 };
 
 /// Failure while persisting a project command grant (PLAN.md §19, §23.3).
@@ -72,6 +72,15 @@ pub struct HostConfig {
     pub providers: ProviderFactory,
     /// When set, `Remember::Project` writes exact commands here. Absent for allowlist-only hosts.
     pub project_grants: Option<Arc<dyn ProjectCommandStore>>,
+    /// Workspace edits. [`HostConfig::new`] leaves this on so the CLI, the TUI and tests keep
+    /// editing files. [`HostConfig::from_settings`] copies the user `allow_write` grant, which
+    /// defaults to denied. The tools stay registered either way; dispatch refuses them when this
+    /// is false (see [`mc_agent::WRITE_DENIED`]).
+    pub allow_write: bool,
+    /// Network tools. None are registered today ([`crate::tools::NETWORK_TOOLS`] is empty), so
+    /// this grant does not change the tool list. A future network tool is omitted when this is
+    /// false. `run` is not a network tool.
+    pub allow_network: bool,
 }
 
 impl HostConfig {
@@ -87,6 +96,10 @@ impl HostConfig {
             title_model: None,
             providers: default_provider_factory(),
             project_grants: None,
+            // Explicit: a settings-built host copies PermissionSettings, whose default is denied.
+            // Local hosts (CLI, TUI, desktop callers of `new`, tests) keep edits on.
+            allow_write: true,
+            allow_network: false,
         }
     }
 
@@ -121,6 +134,8 @@ pub struct AgentHost {
     instructions: Option<String>,
     max_usd: Option<f64>,
     run_commands: Vec<String>,
+    allow_write: bool,
+    allow_network: bool,
     providers: ProviderFactory,
     /// Built once here (off the UI thread in the session constructors). `None` means local fallback titles.
     title_generator: Option<Arc<dyn TitleGenerator>>,
@@ -155,6 +170,8 @@ impl AgentHost {
             instructions,
             max_usd: config.max_usd,
             run_commands: config.run_commands,
+            allow_write: config.allow_write,
+            allow_network: config.allow_network,
             providers: config.providers,
             title_generator,
             changes: Arc::new(Mutex::new(ChangeLog::new())),
@@ -236,12 +253,23 @@ impl AgentHost {
             max_usd: self.max_usd,
             ..Budget::default()
         };
+        let grants = ToolGrants {
+            allow_write: self.allow_write,
+            allow_network: self.allow_network,
+        };
         let tools = match approval {
-            Some(approval) => Workspace::with_approval_log(&self.root, Some(approval), Arc::clone(&self.changes))?,
-            None => Workspace::with_log(&self.root, self.run_commands.clone(), Arc::clone(&self.changes))?,
+            Some(approval) => Workspace::with_grants(&self.root, Some(approval), Arc::clone(&self.changes), grants)?,
+            None => {
+                let approval = (!self.run_commands.is_empty()).then(|| {
+                    Arc::new(crate::tools::ApprovedCommands(self.run_commands.clone())) as Arc<dyn RunApproval>
+                });
+                Workspace::with_grants(&self.root, approval, Arc::clone(&self.changes), grants)?
+            }
         }
         .into_registry();
-        Agent::new(provider, tools, cfg, Arc::new(NullLedger)).map_err(|e| e.to_string())
+        let mut agent = Agent::new(provider, tools, cfg, Arc::new(NullLedger)).map_err(|e| e.to_string())?;
+        agent.set_allow_write(self.allow_write);
+        Ok(agent)
     }
 
     /// First half of a model switch: resolves the spec and builds the provider. Blocking; safe to run on any

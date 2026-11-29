@@ -156,6 +156,9 @@ async fn run(args: Args) -> Result<u8, String> {
     config.bare = args.bare;
     config.max_usd = args.max_usd;
     config.run_commands = args.run_commands;
+    // Not loaded from settings. PermissionSettings::allow_write defaults to denied;
+    // this host keeps edits on. from_settings is what copies the user grant.
+    config.allow_write = true;
     let host = AgentHost::new(config)?;
     let mut agent = host.build_agent()?;
     let switch_model = |agent: &mut Agent, id: &str| host.switch_model(agent, id);

@@ -96,11 +96,34 @@ impl fmt::Display for RunState {
     }
 }
 
+/// One piece of a queued follow-up, stored without provider encoding.
+///
+/// File and image paths are workspace-relative references. They are read again, through the same
+/// validator as [`Session::submit`](crate::Session::submit), when the item starts. [`QueuedInput::ImageBytes`]
+/// stores the raw bytes that passed the attachment limits (at most `max_file_bytes` per image), not
+/// base64. Text-only [`Session::queue`](crate::Session::queue) leaves [`QueuedPrompt::inputs`] empty.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum QueuedInput {
+    /// Plain prompt text.
+    Text { text: String },
+    /// Workspace file path. The snapshot does not contain the file bytes.
+    File { path: String },
+    /// Workspace image path. The snapshot does not contain the image bytes.
+    Image { path: String },
+    /// Pasted image. `bytes` is the raw file that passed validation, never a base64 string.
+    ImageBytes { name: String, bytes: Vec<u8> },
+}
+
 /// A follow-up prompt waiting for the current run to end.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueuedPrompt {
     pub id: QueueId,
     pub text: String,
+    /// Attachments queued with the prompt. Empty for text-only [`Session::queue`](crate::Session::queue).
+    /// Absent on snapshots written before this field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<QueuedInput>,
 }
 
 /// One run of the session.
@@ -435,6 +458,7 @@ mod tests {
             queue: vec![QueuedPrompt {
                 id: 2,
                 text: "q".into(),
+                inputs: Vec::new(),
             }],
             queue_held: false,
             next_queue_id: 2,
@@ -474,6 +498,50 @@ mod tests {
     }
 
     #[test]
+    fn queued_prompt_without_inputs_loads_as_text_only() {
+        let prompt: QueuedPrompt = serde_json::from_str(r#"{"id":1,"text":"later"}"#).unwrap();
+        assert_eq!(prompt.id, 1);
+        assert_eq!(prompt.text, "later");
+        assert!(prompt.inputs.is_empty());
+
+        let mut json = serde_json::to_value(snapshot()).unwrap();
+        for item in json["queue"].as_array_mut().unwrap() {
+            item.as_object_mut().unwrap().remove("inputs");
+        }
+        let back: SessionSnapshot = serde_json::from_value(json).unwrap();
+        assert!(back.queue.iter().all(|item| item.inputs.is_empty()));
+        assert_eq!(back.validate(), Ok(()));
+    }
+
+    #[test]
+    fn queued_image_bytes_round_trip_as_raw_bytes_not_base64() {
+        let png = vec![0x89, b'P', b'N', b'G', 1, 2, 3];
+        let prompt = QueuedPrompt {
+            id: 4,
+            text: "[image: shot.png]".into(),
+            inputs: vec![
+                QueuedInput::File {
+                    path: "note.txt".into(),
+                },
+                QueuedInput::ImageBytes {
+                    name: "shot.png".into(),
+                    bytes: png.clone(),
+                },
+            ],
+        };
+        let json = serde_json::to_string(&prompt).unwrap();
+        assert!(
+            json.contains("\"bytes\":[137,80,78,71,1,2,3]"),
+            "ImageBytes are a JSON array of raw bytes, not a base64 string: {json}"
+        );
+        assert!(json.contains("note.txt"));
+        assert!(!json.contains("data:image"));
+        assert!(!json.contains("iVBOR"), "the png's base64 form is not stored");
+        let back: QueuedPrompt = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, prompt);
+    }
+
+    #[test]
     fn snapshot_without_finish_fields_deserializes() {
         let s = snapshot();
         let mut json = serde_json::to_value(&s).unwrap();
@@ -506,7 +574,8 @@ mod tests {
         assert!(invalid(check(|s| s.runs[0].state = RunState::Cancelling)));
         assert!(invalid(check(|s| s.queue.push(QueuedPrompt {
             id: 2,
-            text: "x".into()
+            text: "x".into(),
+            inputs: Vec::new(),
         }))));
         assert!(invalid(check(|s| s.queue[0].id = 9)));
         assert!(invalid(check(|s| s.session_id.clear())));

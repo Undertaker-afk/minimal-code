@@ -9,7 +9,7 @@ use std::{
 };
 
 use mc_agent::{
-    AgentEvent, FinishReason, ResultOrigin,
+    AgentEvent, FinishReason, ResultOrigin, WRITE_DENIED,
     testing::{Script, ScriptedProvider},
 };
 use mc_llm::{Event, Message, StopReason};
@@ -235,6 +235,47 @@ fn cancel_after_tool_results_keeps_them() {
         tool_results(&events).iter().all(|r| r.2 == ResultOrigin::Tool),
         "the finished read keeps its real result"
     );
+    h.rt.block_on(h.session.shutdown());
+}
+
+#[test]
+fn allow_write_off_refuses_edit_and_write_but_still_reads() {
+    let mut h = harness_with(
+        vec![
+            Script::new()
+                .call("w1", "write", r#"{"path":"new.txt","content":"hi\n"}"#)
+                .stop(StopReason::ToolUse),
+            Script::new().text("no write").stop(StopReason::EndTurn),
+            Script::new()
+                .call("e1", "edit", r#"{"input":"dummy"}"#)
+                .stop(StopReason::ToolUse),
+            Script::new().text("no edit").stop(StopReason::EndTurn),
+            Script::new()
+                .call("r1", "read", r#"{"path":"one.txt"}"#)
+                .stop(StopReason::ToolUse),
+            Script::new().text("read ok").stop(StopReason::EndTurn),
+        ],
+        |config| config.allow_write = false,
+    );
+
+    h.session.prompt("write a file").unwrap();
+    let (events, _) = h.finish();
+    let results = tool_results(&events);
+    assert!(results[0].1 && results[0].0.contains(WRITE_DENIED), "{results:?}");
+    assert_eq!(results[0].2, ResultOrigin::Rejected);
+    assert!(!results[0].0.contains("unknown tool"), "edit and write stay registered");
+    assert!(!h.dir.path().join("new.txt").exists());
+
+    h.session.prompt("edit a file").unwrap();
+    let (events, _) = h.finish();
+    let results = tool_results(&events);
+    assert!(results[0].1 && results[0].0.contains(WRITE_DENIED), "{results:?}");
+    assert_eq!(results[0].2, ResultOrigin::Rejected);
+
+    h.session.prompt("read one.txt").unwrap();
+    let (events, _) = h.finish();
+    let results = tool_results(&events);
+    assert!(!results[0].1 && results[0].0.contains("first file text"), "{results:?}");
     h.rt.block_on(h.session.shutdown());
 }
 

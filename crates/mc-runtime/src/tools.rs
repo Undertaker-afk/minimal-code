@@ -1,4 +1,13 @@
 //! The production workspace tool set: `read`, `search`, `edit`, `write` and the opt-in `run` tool.
+//!
+//! `edit` and `write` stay registered whether or not [`ToolGrants::allow_write`] is set. The
+//! prompt-cache fingerprint is the serialized definitions, so dropping them would miss the cache
+//! on every grant change. Dispatch refuses them instead, with the same [`mc_agent::WRITE_DENIED`]
+//! text the agent loop returns before the tool runs (Plan mode's deny path).
+//!
+//! No tool here performs network IO. [`ToolGrants::allow_network`] is the only place a future
+//! network tool may be registered; while [`NETWORK_TOOLS`] is empty the grant changes nothing.
+//! `run` is a shell, gated by its approval policy, not by `allow_network`.
 
 use std::{
     path::Path,
@@ -19,6 +28,37 @@ use serde_json::{Value, json};
 
 use crate::capture;
 
+/// Network-capable tools. Empty: the registry has `read`, `search`, `edit`, `write` and optional `run`.
+///
+/// A name added here is registered only when [`ToolGrants::allow_network`] is set, and registration
+/// fails until that tool exists. `run` is intentionally not in this list.
+pub const NETWORK_TOOLS: &[&str] = &[];
+
+/// User grants that change what the registry will run. They do not change tool definitions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolGrants {
+    /// When false, `edit` and `write` refuse at dispatch and do not touch the workspace.
+    pub allow_write: bool,
+    /// When false, [`NETWORK_TOOLS`] are not registered. None exist today.
+    pub allow_network: bool,
+}
+
+impl ToolGrants {
+    /// CLI, TUI and [`crate::HostConfig::new`]: edits on, network off.
+    pub const fn local() -> Self {
+        Self {
+            allow_write: true,
+            allow_network: false,
+        }
+    }
+}
+
+impl Default for ToolGrants {
+    fn default() -> Self {
+        Self::local()
+    }
+}
+
 /// Exact shell commands the user approved up front. Anything else is refused.
 pub struct ApprovedCommands(pub Vec<String>);
 
@@ -35,6 +75,7 @@ pub struct WorkspaceTool {
     ctx: Arc<Mutex<ToolContext>>,
     next_call: Arc<AtomicU64>,
     changes: Arc<Mutex<ChangeLog>>,
+    allow_write: bool,
 }
 
 impl WorkspaceTool {
@@ -43,12 +84,14 @@ impl WorkspaceTool {
         ctx: Arc<Mutex<ToolContext>>,
         next_call: Arc<AtomicU64>,
         changes: Arc<Mutex<ChangeLog>>,
+        allow_write: bool,
     ) -> Self {
         Self {
             name,
             ctx,
             next_call,
             changes,
+            allow_write,
         }
     }
 }
@@ -71,10 +114,24 @@ impl Workspace {
     }
 
     /// Explicit approval policy for `run`; `None` leaves the tool unregistered.
+    /// Writes stay allowed ([`ToolGrants::local`]).
     pub fn with_approval_log(
         root: &Path,
         approval: Option<Arc<dyn RunApproval>>,
         changes: Arc<Mutex<ChangeLog>>,
+    ) -> Result<Self, String> {
+        Self::with_grants(root, approval, changes, ToolGrants::local())
+    }
+
+    /// Like [`with_approval_log`](Self::with_approval_log) with explicit write and network grants.
+    ///
+    /// `edit` and `write` are always registered. Network tools are registered only when
+    /// `grants.allow_network` is set; [`NETWORK_TOOLS`] is empty, so that branch adds nothing.
+    pub fn with_grants(
+        root: &Path,
+        approval: Option<Arc<dyn RunApproval>>,
+        changes: Arc<Mutex<ChangeLog>>,
+        grants: ToolGrants,
     ) -> Result<Self, String> {
         let fs = WorkspaceFs::new(root).map_err(|error| error.to_string())?;
         let mut tools_ctx = ToolContext::new(fs, Store::default());
@@ -96,8 +153,14 @@ impl Workspace {
                     tools_ctx.clone(),
                     next_call.clone(),
                     Arc::clone(&changes),
+                    grants.allow_write,
                 )))
                 .map_err(|error| error.to_string())?;
+        }
+        if grants.allow_network
+            && let Some(name) = NETWORK_TOOLS.first()
+        {
+            return Err(format!("network tool `{name}` is not implemented"));
         }
         Ok(Self {
             registry: tools,
@@ -152,6 +215,11 @@ impl Tool for WorkspaceTool {
         self.name == "read" || self.name == "search"
     }
     async fn execute(&self, args: Value, call: ToolCtx) -> ToolResult {
+        // The agent loop refuses these first (Plan mode's deny path). This is the same
+        // typed error if a caller reaches the tool without that check.
+        if !self.allow_write && matches!(self.name, "edit" | "write") {
+            return ToolResult::error(mc_agent::WRITE_DENIED);
+        }
         let Ok(mut ctx) = self.ctx.lock() else {
             return ToolResult::error("workspace tool lock poisoned");
         };
@@ -228,5 +296,37 @@ mod tests {
         assert!(approved.approve("cargo test", Path::new(".")));
         assert!(!approved.approve("cargo test --all", Path::new(".")));
         assert!(!approved.approve("rm -rf /", Path::new(".")));
+    }
+
+    #[test]
+    fn write_and_network_grants_keep_the_same_tool_definitions() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = |grants: ToolGrants| {
+            Workspace::with_grants(dir.path(), None, Arc::new(Mutex::new(ChangeLog::new())), grants)
+                .unwrap()
+                .into_registry()
+        };
+        let writes_on = open(ToolGrants {
+            allow_write: true,
+            allow_network: false,
+        });
+        let writes_off = open(ToolGrants {
+            allow_write: false,
+            allow_network: false,
+        });
+        let network_on = open(ToolGrants {
+            allow_write: true,
+            allow_network: true,
+        });
+        assert_eq!(writes_on.fingerprint(), writes_off.fingerprint());
+        assert_eq!(writes_on.fingerprint(), network_on.fingerprint());
+        let names: Vec<&str> = writes_on.names().collect();
+        assert!(names.contains(&"read") && names.contains(&"search"));
+        assert!(names.contains(&"edit") && names.contains(&"write"));
+        assert!(
+            NETWORK_TOOLS.is_empty(),
+            "a network tool must be registered only inside the allow_network branch"
+        );
+        assert!(NETWORK_TOOLS.iter().all(|name| !names.contains(name)));
     }
 }
