@@ -58,6 +58,8 @@ struct App {
     messages_max_offset: Rc<Cell<Pixels>>,
     dot_field: Entity<dot_matrix::DotField>,
     sidebar_size: SidebarSize,
+    /// The dragged width of the changes panel; half the page until then.
+    changes_width: Option<f32>,
     /// The input field's last measured height; the messages leave room for it.
     composer_height: Rc<Cell<f32>>,
     /// Drives the activity animations of the open chat.
@@ -93,6 +95,7 @@ impl App {
             messages_max_offset: Rc::default(),
             dot_field: cx.new(|cx| dot_matrix::DotField::new(window, cx)),
             sidebar_size: SidebarSize::default(),
+            changes_width: None,
             composer_height: Rc::new(Cell::new(120.)),
             started: Instant::now(),
             next_frame: None,
@@ -396,6 +399,14 @@ impl Render for App {
                 );
                 cx.notify();
             }))
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<changes_view::ChangesEdge>, window, cx| {
+                    // The panel ends where the page does, one gap before the window's right side.
+                    let right = f32::from(window.viewport_size().width) - space::S2;
+                    this.changes_width = Some(right - f32::from(event.event.position.x));
+                    cx.notify();
+                }),
+            )
             .bg(colors.surface)
             .font_family(cx.theme().font_family.clone())
             .text_size(px(text::BASE))

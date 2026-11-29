@@ -53,6 +53,8 @@ Lange Werkzeugausgaben werden für die Anzeige begrenzt und als „truncated“ 
 Im Mock-Chat „Parser crash“ zeigt die Changes-Karte die Gesamtzahlen und
 „Review changes“. Das öffnet rechts ein Panel; reicht die Seite nicht für Chat
 und Panel (z. B. beim kleinsten Fenster 760×480), füllt es die ganze Seite.
+Neben dem Chat lässt sich seine Breite am linken Rand ziehen (mindestens 340,
+der Chat behält 320). Die Seitenleiste reicht von 200 bis 640.
 X und Esc schließen es. Es gehört zu seinem Chat: Beim Wechseln bleibt es dort,
 beim Löschen verschwindet es. Jede Datei lässt sich einklappen; die Form des
 Icons unterscheidet neu, geändert, gelöscht und umbenannt. Der Diff hat

@@ -156,8 +156,8 @@ pub const SETTINGS_STACK_BELOW: f32 = 560.;
 
 /// The changes panel sits beside the chat only while both keep these widths;
 /// otherwise it takes the whole page.
-pub const CHANGES_CHAT_MIN_WIDTH: f32 = 420.;
-pub const CHANGES_PANEL_MIN_WIDTH: f32 = 440.;
+pub const CHANGES_CHAT_MIN_WIDTH: f32 = 320.;
+pub const CHANGES_PANEL_MIN_WIDTH: f32 = 340.;
 /// The fill behind changed words, over the tinted line.
 pub const DIFF_WORD_OPACITY: f32 = 0.22;
 

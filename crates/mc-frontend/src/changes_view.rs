@@ -24,6 +24,9 @@ use crate::theme::{
 
 actions!(minimal_code, [CloseChanges]);
 
+/// Marks the drag on the panel's left edge; `App::render` follows it.
+pub struct ChangesEdge;
+
 /// Without a context, so a focused field, menu or dialog handles Esc first.
 pub fn bind_keys(cx: &mut gpui_kit::App) {
     cx.bind_keys([KeyBinding::new("escape", CloseChanges, None)]);
@@ -55,11 +58,15 @@ fn status_icon(status: DiffFileStatus) -> (&'static [u8], &'static str) {
     }
 }
 
-/// The panel's width beside the chat, or `None` when the page is too narrow
-/// for both and the panel takes all of it.
-fn panel_width(page_width: f32) -> Option<f32> {
+/// The panel's width beside the chat: the `chosen` one, or half the page.
+/// `None` when the page is too narrow for both and the panel takes all of it.
+fn panel_width(page_width: f32, chosen: Option<f32>) -> Option<f32> {
     let largest = page_width - CHANGES_CHAT_MIN_WIDTH;
-    (largest >= CHANGES_PANEL_MIN_WIDTH).then(|| (page_width / 2.).clamp(CHANGES_PANEL_MIN_WIDTH, largest))
+    (largest >= CHANGES_PANEL_MIN_WIDTH).then(|| {
+        chosen
+            .unwrap_or(page_width / 2.)
+            .clamp(CHANGES_PANEL_MIN_WIDTH, largest)
+    })
 }
 
 fn counts(added: usize, removed: usize, colors: &Palette) -> Div {
@@ -158,7 +165,7 @@ impl App {
             return self.chat_page(chat, window, cx);
         };
         let page_width = f32::from(window.viewport_size().width) - self.sidebar_width(window) - space::S2;
-        let width = panel_width(page_width);
+        let width = panel_width(page_width, self.changes_width);
         // Switching chats or shrinking the window can hide the focused field.
         if width.is_none() && self.prompt.read(cx).focus_handle(cx).is_focused(window) {
             let focus = panel.diff.read(cx).focus_handle(cx);
@@ -182,7 +189,22 @@ impl App {
                     .border_color(palette(cx).border),
                 None => this.w_full(),
             })
-            .child(self.changes_panel(chat, panel, cx));
+            .child(self.changes_panel(chat, panel, cx))
+            .when(width.is_some(), |this| {
+                this.relative().child(
+                    div()
+                        .id("changes-edge")
+                        .absolute()
+                        .top_0()
+                        .left(px(-3.))
+                        .h_full()
+                        .w(px(6.))
+                        .occlude()
+                        .cursor_col_resize()
+                        .hover(|style| style.bg(palette(cx).border_strong))
+                        .on_drag(ChangesEdge, |_, _, _, cx| cx.new(|_| Empty)),
+                )
+            });
         div().flex().size_full().children(chat_page).child(side)
     }
 
@@ -379,10 +401,18 @@ mod tests {
     #[test]
     fn panel_sits_beside_the_chat_only_when_both_fit() {
         let both = CHANGES_CHAT_MIN_WIDTH + CHANGES_PANEL_MIN_WIDTH;
-        assert_eq!(panel_width(both - 1.), None);
-        assert_eq!(panel_width(both), Some(CHANGES_PANEL_MIN_WIDTH));
-        assert_eq!(panel_width(1600.), Some(800.));
-        // The smallest window leaves no room for both, even without a sidebar.
-        assert_eq!(panel_width(crate::MIN_WINDOW.0), None);
+        assert_eq!(panel_width(both - 1., None), None);
+        assert_eq!(panel_width(both, None), Some(CHANGES_PANEL_MIN_WIDTH));
+        assert_eq!(panel_width(1600., None), Some(800.));
+        // The smallest window with the default sidebar has no room for both.
+        let page = crate::MIN_WINDOW.0 - crate::sidebar_size::DEFAULT_WIDTH;
+        assert_eq!(panel_width(page, None), None);
+    }
+
+    #[test]
+    fn a_dragged_width_stays_between_the_panels_and_the_chats_minimum() {
+        assert_eq!(panel_width(1600., Some(1000.)), Some(1000.));
+        assert_eq!(panel_width(1600., Some(10.)), Some(CHANGES_PANEL_MIN_WIDTH));
+        assert_eq!(panel_width(1600., Some(5000.)), Some(1600. - CHANGES_CHAT_MIN_WIDTH));
     }
 }
