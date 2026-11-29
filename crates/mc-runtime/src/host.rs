@@ -143,6 +143,8 @@ pub struct AgentHost {
     title_generator: Option<Arc<dyn TitleGenerator>>,
     changes: Arc<Mutex<ChangeLog>>,
     checklist: Arc<ChecklistBoard>,
+    /// Store of the most recently built agent, read by the edit-preview resolver.
+    preview_ctx: Mutex<Option<Arc<Mutex<mc_tools::ToolContext>>>>,
 }
 
 impl AgentHost {
@@ -179,7 +181,12 @@ impl AgentHost {
             title_generator,
             changes: Arc::new(Mutex::new(ChangeLog::new())),
             checklist: Arc::new(ChecklistBoard::new()),
+            preview_ctx: Mutex::new(None),
         })
+    }
+
+    pub(crate) fn preview_context(&self) -> Option<Arc<Mutex<mc_tools::ToolContext>>> {
+        self.preview_ctx.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub(crate) fn checklist(&self) -> &Arc<ChecklistBoard> {
@@ -278,7 +285,7 @@ impl AgentHost {
             allow_write: self.allow_write,
             allow_network: self.allow_network,
         };
-        let tools = match approval {
+        let workspace = match approval {
             Some(approval) => Workspace::with_grants(
                 &self.root,
                 Some(approval),
@@ -300,8 +307,9 @@ impl AgentHost {
                     ask,
                 )?
             }
-        }
-        .into_registry();
+        };
+        *self.preview_ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(workspace.context());
+        let tools = workspace.into_registry();
         let mut agent = Agent::new(provider, tools, cfg, Arc::new(NullLedger)).map_err(|e| e.to_string())?;
         agent.set_allow_write(self.allow_write);
         Ok(agent)
