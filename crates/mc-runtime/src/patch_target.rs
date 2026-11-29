@@ -70,8 +70,19 @@ pub enum LineTarget {
     Gap { after: u32 },
     /// The op names lines past the end of the file.
     OutOfRange { line_count: u32 },
-    /// Block locations, or no retained text: nothing to show before execution.
+    /// No retained text for this version: nothing to show before execution.
     Unavailable,
+    /// A `Block`/`AfterBlock` opener that does not resolve (no syntax support, parse failure, no block on that line).
+    BlockUnresolved { reason: BlockUnresolvedReason },
+}
+
+/// Why a block location could not be resolved before execution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockUnresolvedReason {
+    /// The opener line is `0` or past the end of the file.
+    OutOfRange,
+    /// No block opens on that line, the file has no syntax support, or it does not parse.
+    NoBlock,
 }
 
 /// One resolved record: the section, plus the lines of one op when `lines` is set.
@@ -273,8 +284,24 @@ fn line_target(resolved: &Resolved, loc: Loc) -> LineTarget {
             }
         }
         Loc::Eof => LineTarget::Gap { after: count },
-        Loc::Block(_) | Loc::AfterBlock(_) => LineTarget::Unavailable,
+        Loc::Block(o) => match block_end(resolved, snap, o) {
+            Ok(end) => line_target(resolved, Loc::Range(o, end)),
+            Err(reason) => LineTarget::BlockUnresolved { reason },
+        },
+        Loc::AfterBlock(o) => match block_end(resolved, snap, o) {
+            Ok(end) => LineTarget::Gap { after: end },
+            Err(reason) => LineTarget::BlockUnresolved { reason },
+        },
     }
+}
+
+/// Block end via the edit engine's own locator, over the cached snapshot text.
+fn block_end(resolved: &Resolved, snap: &Snapshot, opener: u32) -> Result<u32, BlockUnresolvedReason> {
+    let path = resolved.target.key.as_deref().unwrap_or(&resolved.target.path);
+    mc_edit::block_extent(path, &snap.text, snap.line_count, opener).map_err(|failure| match failure {
+        mc_edit::BlockFailure::OutOfRange => BlockUnresolvedReason::OutOfRange,
+        mc_edit::BlockFailure::NoBlock => BlockUnresolvedReason::NoBlock,
+    })
 }
 
 #[cfg(test)]
@@ -361,8 +388,76 @@ mod tests {
         assert_eq!(before.lines, Some(LineTarget::Gap { after: 0 }));
         let (_, past) = resolver.observe(&op(Loc::Range(3, 9))).unwrap();
         assert_eq!(past.lines, Some(LineTarget::OutOfRange { line_count: 4 }));
+        // `.txt` has no syntax support: typed, not guessed.
         let (_, block) = resolver.observe(&op(Loc::Block(1))).unwrap();
-        assert_eq!(block.lines, Some(LineTarget::Unavailable));
+        assert_eq!(
+            block.lines,
+            Some(LineTarget::BlockUnresolved {
+                reason: BlockUnresolvedReason::NoBlock
+            })
+        );
+    }
+
+    const RS: &str = "fn a() {\n    1;\n}\n\nfn b() {\n    2;\n}\n";
+
+    #[test]
+    fn block_and_after_block_resolve_with_the_engine_locator() {
+        let f = fixture();
+        let tag = record(&f, "m.rs", RS);
+        let mut resolver = PatchResolver::new(Some(Arc::clone(&f.ctx)));
+        resolver.observe(&section("m.rs", TagRef::Hex(tag))).unwrap();
+        let (_, block) = resolver.observe(&op(Loc::Block(5))).unwrap();
+        assert_eq!(
+            block.lines,
+            Some(LineTarget::Range {
+                start: 5,
+                end: 7,
+                text: vec!["fn b() {".into(), "    2;".into(), "}".into()],
+                truncated: false,
+            })
+        );
+        let (_, after) = resolver.observe(&op(Loc::AfterBlock(1))).unwrap();
+        assert_eq!(after.lines, Some(LineTarget::Gap { after: 3 }));
+    }
+
+    #[test]
+    fn unresolved_block_anchors_are_typed() {
+        let f = fixture();
+        let tag = record(&f, "m.rs", RS);
+        let mut resolver = PatchResolver::new(Some(Arc::clone(&f.ctx)));
+        resolver.observe(&section("m.rs", TagRef::Hex(tag))).unwrap();
+        let (_, past) = resolver.observe(&op(Loc::Block(99))).unwrap();
+        assert_eq!(
+            past.lines,
+            Some(LineTarget::BlockUnresolved {
+                reason: BlockUnresolvedReason::OutOfRange
+            })
+        );
+        let (_, zero) = resolver.observe(&op(Loc::AfterBlock(0))).unwrap();
+        assert_eq!(
+            zero.lines,
+            Some(LineTarget::BlockUnresolved {
+                reason: BlockUnresolvedReason::OutOfRange
+            })
+        );
+    }
+
+    #[test]
+    fn partial_stream_inside_a_block_header_emits_no_op_record() {
+        let f = fixture();
+        let tag = record(&f, "m.rs", RS);
+        let full = format!("[m.rs#{tag}]\nPUT 5*:\n+x\n");
+        let cut = full.find("PUT 5").unwrap() + "PUT 5".len();
+        let json = serde_json::json!({ "input": &full[..cut] }).to_string();
+        let json = json.trim_end_matches(['}', '"']).to_owned();
+        let mut resolver = PatchResolver::new(Some(Arc::clone(&f.ctx)));
+        let mut stream = JsonPatchStream::new();
+        let mut records = Vec::new();
+        for event in stream.feed(&json).unwrap() {
+            records.extend(resolver.observe(&preview(event)));
+        }
+        assert_eq!(records.len(), 1, "only the section record: {records:?}");
+        assert_eq!(records[0].1.lines, None);
     }
 
     #[test]
