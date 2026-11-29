@@ -1,14 +1,23 @@
 //! UI-only file changes. Paths and before/after hunks can later come from
 //! edit results and retained store snapshots; no backend is connected here.
 
+use std::ops::Range;
+
 use gpui_kit::component::diff::{DiffFile, DiffLinePosition, DiffParseOptions, DiffSide};
+use similar::{ChangeTag, TextDiff};
 
 const MAX_PATCH_LINES: usize = 400;
 const MAX_PATCH_BYTES: usize = 48_000;
+/// Longer lines, in bytes, and pairs sharing less than this are not compared
+/// word by word: marking nearly everything says nothing.
+const MAX_WORD_DIFF_BYTES: usize = 1000;
+const MIN_WORD_SIMILARITY: f32 = 0.3;
 
 pub struct ChangedFile {
     pub preview: DiffFile,
     pub changed_lines: Vec<DiffLinePosition>,
+    /// Changed words within paired lines, as byte ranges of the line.
+    pub changed_words: Vec<(DiffLinePosition, Range<usize>)>,
     /// Totals cover the complete patch, including rows omitted from the preview.
     pub added: usize,
     pub removed: usize,
@@ -36,10 +45,11 @@ impl ChangedFile {
         // Callers supply one file, so its header is retained even when every
         // source row is too large to display.
         let preview = files.remove(0);
-        let changed_lines = changed_lines(shown, &preview);
+        let (changed_lines, changed_words) = changed_lines(shown, &preview);
         Ok(Self {
             preview,
             changed_lines,
+            changed_words,
             added,
             removed,
             truncated,
@@ -47,12 +57,19 @@ impl ChangedFile {
     }
 }
 
+type ChangedLines = (Vec<DiffLinePosition>, Vec<(DiffLinePosition, Range<usize>)>);
+
 /// Read the line positions from the same bounded, validated patch as the preview.
-fn changed_lines(patch: &str, preview: &DiffFile) -> Vec<DiffLinePosition> {
-    let mut positions = Vec::new();
+/// Within a run of changes, the n-th removed line is compared with the n-th
+/// added one. The library's own word emphasis would follow the theme's danger
+/// color, neutral here, so the view paints these in green and red itself.
+fn changed_lines(patch: &str, preview: &DiffFile) -> ChangedLines {
+    let (mut positions, mut words) = (Vec::new(), Vec::new());
+    let (mut removed, mut added) = (Vec::new(), Vec::new());
     let mut source_lines = None;
     for row in patch.lines() {
         if let Some(header) = row.strip_prefix("@@ ") {
+            pair_words(&mut removed, &mut added, &mut words);
             let mut ranges = header.split_whitespace();
             let start = |range: &str| range.get(1..)?.split(',').next()?.parse::<usize>().ok();
             source_lines = ranges.next().and_then(start).zip(ranges.next().and_then(start));
@@ -61,20 +78,86 @@ fn changed_lines(patch: &str, preview: &DiffFile) -> Vec<DiffLinePosition> {
         let Some((original, modified)) = &mut source_lines else {
             continue;
         };
-        let (side, line) = match row.as_bytes().first() {
-            Some(b'-') => (DiffSide::Original, original),
-            Some(b'+') => (DiffSide::Modified, modified),
+        let (side, line, run) = match row.as_bytes().first() {
+            Some(b'-') => (DiffSide::Original, original, &mut removed),
+            Some(b'+') => (DiffSide::Modified, modified, &mut added),
             Some(b' ') | None => {
                 *original += 1;
                 *modified += 1;
+                pair_words(&mut removed, &mut added, &mut words);
                 continue;
             }
             _ => continue,
         };
-        positions.push(DiffLinePosition::new(preview.path().clone(), side, *line));
+        let position = DiffLinePosition::new(preview.path().clone(), side, *line);
+        run.push((position.clone(), &row[1..]));
+        positions.push(position);
         *line += 1;
     }
-    positions
+    pair_words(&mut removed, &mut added, &mut words);
+    (positions, words)
+}
+
+/// Compares and forgets the removed and added lines of one run of changes.
+fn pair_words(
+    removed: &mut Vec<(DiffLinePosition, &str)>,
+    added: &mut Vec<(DiffLinePosition, &str)>,
+    words: &mut Vec<(DiffLinePosition, Range<usize>)>,
+) {
+    for ((old_position, old), (new_position, new)) in removed.drain(..).zip(added.drain(..)) {
+        let (old_words, new_words) = word_changes(old, new);
+        words.extend(old_words.into_iter().map(|range| (old_position.clone(), range)));
+        words.extend(new_words.into_iter().map(|range| (new_position.clone(), range)));
+    }
+}
+
+/// The byte ranges that differ between two lines, on each side.
+fn word_changes(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+    let (mut old_runs, mut new_runs) = (Vec::new(), Vec::new());
+    if old.len() > MAX_WORD_DIFF_BYTES || new.len() > MAX_WORD_DIFF_BYTES {
+        return (old_runs, new_runs);
+    }
+    let diff = TextDiff::from_unicode_words(old, new);
+    // Spaces and punctuation are shared by unrelated lines too, so only words
+    // say whether two lines belong together.
+    let (mut shared, mut total) = (0, 0);
+    for change in diff.iter_all_changes() {
+        if change.value().chars().any(char::is_alphanumeric) {
+            // A shared word counts for both lines.
+            let both = change.tag() == ChangeTag::Equal;
+            shared += if both { 2 } else { 0 };
+            total += if both { 2 } else { 1 };
+        }
+    }
+    if (shared as f32) < MIN_WORD_SIMILARITY * total as f32 || total == 0 {
+        return (old_runs, new_runs);
+    }
+    let (mut old_end, mut new_end) = (0, 0);
+    for change in diff.iter_all_changes() {
+        let len = change.value().len();
+        match change.tag() {
+            ChangeTag::Equal => {
+                old_end += len;
+                new_end += len;
+            }
+            ChangeTag::Delete => {
+                push_run(&mut old_runs, old_end..old_end + len);
+                old_end += len;
+            }
+            ChangeTag::Insert => {
+                push_run(&mut new_runs, new_end..new_end + len);
+                new_end += len;
+            }
+        }
+    }
+    (old_runs, new_runs)
+}
+
+fn push_run(runs: &mut Vec<Range<usize>>, range: Range<usize>) {
+    match runs.last_mut() {
+        Some(last) if last.end == range.start => last.end = range.end,
+        _ => runs.push(range),
+    }
 }
 
 /// Stop at complete lines, so the component never receives a partial UTF-8
@@ -92,7 +175,29 @@ fn bounded_patch(patch: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChangedFile, DiffSide, MAX_PATCH_BYTES, MAX_PATCH_LINES, bounded_patch};
+    use super::{ChangedFile, DiffSide, MAX_PATCH_BYTES, MAX_PATCH_LINES, bounded_patch, word_changes};
+
+    #[test]
+    fn word_emphasis_marks_only_what_differs_in_paired_lines() {
+        let (old, new) = word_changes("if a && é {", "if b && é {");
+        assert!(old.iter().eq([&(3..4)]) && new.iter().eq([&(3..4)]));
+        assert_eq!(word_changes("alpha", "zzzzzzzzz"), (vec![], vec![]));
+        let unrelated = word_changes("    let mut words = line.split_whitespace();", "pub enum ParseError {");
+        assert_eq!(unrelated, (vec![], vec![]));
+
+        let apart = "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-total = price\n context\n+total = cost\n";
+        assert!(ChangedFile::from_patch(apart).unwrap().changed_words.is_empty());
+        let paired = "--- a/a.txt\n+++ b/a.txt\n@@ -4 +4,2 @@\n-total = price\n+total = cost\n+added\n";
+        assert_eq!(
+            ChangedFile::from_patch(paired)
+                .unwrap()
+                .changed_words
+                .iter()
+                .map(|(line, range)| (line.side(), line.line(), range.clone()))
+                .collect::<Vec<_>>(),
+            [(DiffSide::Original, 4, 8..13), (DiffSide::Modified, 4, 8..12)],
+        );
+    }
 
     #[test]
     fn highlight_positions_follow_hunk_line_numbers_and_skip_context() {

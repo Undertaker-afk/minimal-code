@@ -1,7 +1,5 @@
 //! Dot-matrix drawing: the animated background and the logo.
 
-use std::cell::Cell;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
@@ -21,14 +19,10 @@ const FREQUENCY: f32 = 0.085;
 const SPEED: f32 = 0.22;
 /// The time between two frames: 20 per second.
 const FRAME: Duration = Duration::from_millis(50);
-/// How strongly the dots are blurred behind frosted glass.
-const FROST_BLUR: f32 = 7.;
-/// Blurred dots stay this far inside the glass, away from its rounded corners.
-const FROST_INSET: f32 = 10.;
 
 /// One picture of the animation.
-#[derive(Clone, Copy, Default)]
-pub struct Frame {
+#[derive(Clone, Copy)]
+struct Frame {
     bounds: Bounds<Pixels>,
     depth: f32,
 }
@@ -49,26 +43,6 @@ fn grid(frame: Frame) -> impl Iterator<Item = (Bounds<Pixels>, f32)> {
     (0..rows).flat_map(move |row| (0..columns).map(move |column| dot_at(frame, column, row)))
 }
 
-/// Draws the background dots that lie behind a pane of frosted glass, blurred.
-/// Call it after the pane's own fill. GPUI cannot blur what lies behind an
-/// element, but its shadows are true blurred shapes.
-pub fn paint_frost(window: &mut Window, pane: Bounds<Pixels>, frame: Frame, ink: Hsla) {
-    let inside = pane.dilate(px(-FROST_INSET));
-    for (dot, level) in grid(frame) {
-        if !inside.contains(&dot.center()) {
-            continue;
-        }
-        let blurred = BoxShadow {
-            color: ink.opacity(0.05 + 0.28 * level * level),
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(FROST_BLUR),
-            spread_radius: px(1.),
-            inset: false,
-        };
-        window.paint_drop_shadows(dot, Corners::all(dot.size.width / 2.), &[blurred]);
-    }
-}
-
 /// The animated background of the start page: flowing Perlin noise sets the size
 /// and brightness of every dot. Own implementation, modelled on the description
 /// of https://www.originkit.dev/components/dotmatrix (no code taken from there).
@@ -78,9 +52,6 @@ pub fn paint_frost(window: &mut Window, pane: Bounds<Pixels>, frame: Frame, ink:
 pub struct DotField {
     started: Instant,
     next_frame: Option<Task<()>>,
-    /// Where the dots are and how far the pattern has moved, for [`paint_frost`].
-    /// Written during layout, so it is current when anything gets painted.
-    pub frame: Rc<Cell<Frame>>,
 }
 
 impl DotField {
@@ -90,7 +61,6 @@ impl DotField {
         Self {
             started: Instant::now(),
             next_frame: None,
-            frame: Rc::default(),
         }
     }
 }
@@ -109,14 +79,9 @@ impl Render for DotField {
         }
 
         let depth = self.started.elapsed().as_secs_f32() * SPEED;
-        let shared = self.frame.clone();
         let ink = palette(cx).text;
         canvas(
-            move |bounds, _, _| {
-                let frame = Frame { bounds, depth };
-                shared.set(frame);
-                frame
-            },
+            move |bounds, _, _| Frame { bounds, depth },
             move |_, frame, window, _| {
                 for (dot, level) in grid(frame) {
                     paint_dot(

@@ -23,6 +23,15 @@ Most coding agents spend their tokens on mechanics, not on thinking. They re-quo
 
 **minimal code** treats tokens, round trips and seconds as the product. Every tool, prompt and result format is designed — and measured — to cost as little as possible without giving up reliability.
 
+## Desktop frontend
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/frontend-dark.png">
+  <img alt="Desktop chat with the review panel for file changes beside it" src="assets/frontend-light.png">
+</picture>
+
+The screenshots show the sample chat available with `--mock`.
+
 ## The idea in one screen
 
 The model reads a file. One tag per file names the version it saw; every line gets a bare number.

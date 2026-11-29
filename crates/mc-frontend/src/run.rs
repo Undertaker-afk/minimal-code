@@ -1,5 +1,7 @@
 //! UI-only counterparts of agent tool events and finish reasons. No backend is connected.
 
+use crate::activity::Activity;
+
 #[derive(Debug, PartialEq)]
 pub enum ToolState {
     Running,
@@ -18,6 +20,85 @@ pub struct ToolCall {
     pub exit_code: Option<i32>,
     pub state: ToolState,
     pub expanded: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ToolKind {
+    Read,
+    Run,
+    Edit,
+    Search,
+    Delegate,
+    Other,
+}
+
+impl ToolKind {
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "read" => Self::Read,
+            "run" => Self::Run,
+            "edit" | "write" => Self::Edit,
+            "search" => Self::Search,
+            "delegate" => Self::Delegate,
+            _ => Self::Other,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Read => "Read",
+            Self::Run => "Ran",
+            Self::Edit => "Edited",
+            Self::Search => "Searched",
+            Self::Delegate => "Delegated",
+            Self::Other => "Used",
+        }
+    }
+
+    pub fn running(self) -> (&'static str, Activity) {
+        match self {
+            Self::Read => ("Reading", Activity::Searching),
+            Self::Run => ("Running", Activity::Thinking),
+            Self::Edit => ("Editing", Activity::Editing),
+            Self::Search => ("Searching", Activity::Searching),
+            Self::Delegate => ("Delegating", Activity::Subagent),
+            Self::Other => ("Working with", Activity::Thinking),
+        }
+    }
+
+    fn summary_words(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Read => ("read", "path"),
+            Self::Run => ("ran", "command"),
+            Self::Edit => ("made", "edit"),
+            Self::Search => ("ran", "search"),
+            Self::Delegate => ("delegated", "task"),
+            Self::Other => ("used", "tool call"),
+        }
+    }
+}
+
+pub fn work_summary<'a>(calls: impl Iterator<Item = &'a ToolCall>) -> Option<String> {
+    let mut counts = std::collections::BTreeMap::new();
+    for call in calls.filter(|call| call.state == ToolState::Succeeded) {
+        *counts.entry(ToolKind::from_name(&call.name)).or_insert(0) += 1;
+    }
+    if counts.is_empty() {
+        return None;
+    }
+    let parts: Vec<_> = counts
+        .into_iter()
+        .map(|(kind, count)| {
+            let (verb, noun) = kind.summary_words();
+            let plural = match (kind, count) {
+                (_, 1) => "",
+                (ToolKind::Search, _) => "es",
+                _ => "s",
+            };
+            format!("{verb} {count} {noun}{plural}")
+        })
+        .collect();
+    Some(format!("Worked: {}", parts.join(", ")))
 }
 
 // Keep the real backend's vocabulary, including outcomes not yet in the mock chats.

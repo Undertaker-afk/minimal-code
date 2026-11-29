@@ -3161,8 +3161,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre-windows"
 version = "0.3.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8badbaa4129a88e4d2fdaa1615fc61b2a59d4ebb2ac36e5de51f75598f0dd992"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -4495,6 +4493,9 @@ name = "mc-frontend"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "reqwest",
+ "serde_json",
+ "similar",
  "winresource",
 ]
 
@@ -6423,6 +6424,7 @@ checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "futures-channel",
  "futures-core",
  "futures-util",
  "http",

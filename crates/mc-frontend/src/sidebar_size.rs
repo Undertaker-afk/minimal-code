@@ -2,11 +2,11 @@
 
 pub const DEFAULT_WIDTH: f32 = 255.;
 const MIN_WIDTH: f32 = 200.;
-const MAX_WIDTH: f32 = 420.;
+const MAX_WIDTH: f32 = 640.;
 /// Dragging the edge further left than this hides the sidebar.
 const HIDE_BELOW: f32 = 140.;
 /// The page next to the sidebar keeps at least this width.
-const MIN_PAGE_WIDTH: f32 = 480.;
+const MIN_PAGE_WIDTH: f32 = 400.;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SidebarSize {
@@ -63,7 +63,7 @@ mod tests {
         size.drag_to(320., 1500.);
         assert_eq!(size.visible_width(1500.), 320.);
         size.drag_to(900., 1500.);
-        assert_eq!(size.visible_width(1500.), 420.);
+        assert_eq!(size.visible_width(1500.), 640.);
         size.drag_to(160., 1500.);
         assert_eq!(size.visible_width(1500.), 200.);
     }
@@ -87,7 +87,7 @@ mod tests {
     fn a_small_window_limits_the_width_without_forgetting_it() {
         let mut size = SidebarSize::default();
         size.drag_to(400., 1500.);
-        assert_eq!(size.visible_width(760.), 280.);
+        assert_eq!(size.visible_width(760.), 360.);
         assert_eq!(size.visible_width(1500.), 400.);
         assert_eq!(SidebarSize::default().visible_width(760.), DEFAULT_WIDTH);
     }

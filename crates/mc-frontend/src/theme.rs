@@ -65,7 +65,7 @@ const LIGHT: Palette = Palette {
     text_muted: gray(0.34, 1.),
     border: gray(0., 0.12),
     border_strong: gray(0., 0.43),
-    shadow: gray(0., 0.24),
+    shadow: gray(0., 0.12),
     selection: gray(0., 0.16),
     overlay: gray(0., 0.42),
     diff_added: hsla(0.40, 0.70, 0.23, 1.),
@@ -124,6 +124,8 @@ pub mod text {
     pub const XS: f32 = 12.;
     pub const SM: f32 = 13.;
     pub const BASE: f32 = 14.;
+    /// What you type into the message field.
+    pub const INPUT: f32 = 16.;
     pub const SECTION: f32 = 18.;
     /// The start page headline grows with the page, within these sizes.
     pub const HEADLINE: (f32, f32) = (36., 68.);
@@ -137,8 +139,9 @@ const FONT_DATA: &[u8] = include_bytes!("../assets/fonts/DMSans.ttf");
 pub const CODE_FONT_FAMILY: &str = "JetBrains Mono";
 const CODE_FONT_DATA: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono.ttf");
 
-/// How see-through the input field is over the start page's dots.
-pub const FROST_OPACITY: f32 = 0.80;
+/// How opaque the input field's tint is, on the start page and in a chat. Over
+/// a blurred backdrop it can be lighter; without a blur it must hide what is behind.
+pub const FROST_OPACITY: f32 = if crate::backdrop::SUPPORTED { 0.7 } else { 0.94 };
 
 /// Tool arguments and output scroll within this height in the transcript.
 pub const TOOL_OUTPUT_HEIGHT: f32 = 240.;
@@ -151,9 +154,12 @@ pub const SETTINGS_CONTENT_WIDTH: f32 = 760.;
 pub const SETTINGS_FIELD_WIDTH: f32 = 252.;
 pub const SETTINGS_STACK_BELOW: f32 = 560.;
 
-/// The diff dialog fits within the minimum window, including its title/close row.
-pub const DIFF_DIALOG_MAX_WIDTH: f32 = 1100.;
-pub const DIFF_DIALOG_HEIGHT: f32 = 0.60;
+/// The changes panel sits beside the chat only while both keep these widths;
+/// otherwise it takes the whole page.
+pub const CHANGES_CHAT_MIN_WIDTH: f32 = 320.;
+pub const CHANGES_PANEL_MIN_WIDTH: f32 = 340.;
+/// The fill behind changed words, over the tinted line.
+pub const DIFF_WORD_OPACITY: f32 = 0.22;
 
 /// The shadow of floating panes: one wide and soft, one close and darker.
 pub fn float_shadow(cx: &App) -> Vec<BoxShadow> {
@@ -291,6 +297,17 @@ mod tests {
         let foreground = luminance(foreground, background);
         let background = luminance(background, background);
         (foreground.max(background) + 0.05) / (foreground.min(background) + 0.05)
+    }
+
+    #[test]
+    fn field_edges_can_be_found_in_both_palettes() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let p = Palette::for_mode(mode);
+            for under in [p.background, p.raised] {
+                let ratio = contrast(p.border_strong, under);
+                assert!(ratio >= 2.5, "{mode:?}: edge on {under:?} has contrast {ratio:.2}:1");
+            }
+        }
     }
 
     #[test]

@@ -1,19 +1,24 @@
 //! The sidebar: logo, the two main actions and chats grouped by project.
 
+use std::time::SystemTime;
+
 use gpui_kit::component::{
     Icon, IconName,
-    button::{Button, ButtonVariants},
-    kbd::Kbd,
+    button::{Button, ButtonCustomVariant, ButtonVariants},
     menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
     scroll::ScrollableElement,
     sidebar::{SidebarItem, SidebarMenu, SidebarMenuItem},
+    tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::chat::{Chat, ChatId, ProjectGroup};
+use crate::chat::{Chat, ChatId, ChatStatus, ProjectGroup};
 use crate::theme::{control, palette, radius, space, text};
-use crate::{App, attachments, dot_matrix};
+use crate::{App, attachments, dot_matrix, shortcuts};
+
+/// Lucide's folder-plus; the component library's default icons do not have it.
+const FOLDER_PLUS: &[u8] = include_bytes!("../assets/icons/folder-plus.svg");
 
 pub const LOGO_TEXT: &str = "minimal code_";
 /// The logo always has this size. Its 67 dot columns are exactly 2 apart, so
@@ -24,8 +29,49 @@ pub const LOGO_WIDTH: f32 = 134.;
 pub struct SidebarEdge;
 
 /// A keyboard shortcut shown at the end of a row.
-fn shortcut(keys: &'static str) -> impl Fn(&mut Window, &mut gpui_kit::App) -> Kbd {
-    move |_, _| Kbd::new(Keystroke::parse(keys).expect("valid shortcut")).appearance(false)
+fn shortcut(keys: &'static str) -> impl Fn(&mut Window, &mut gpui_kit::App) -> AnyElement {
+    move |_, _| shortcuts::hint(keys).into_any_element()
+}
+
+/// A shortcut that lines up with the one of "New chat", which shares its line
+/// with the "New project" button.
+fn aligned_shortcut(keys: &'static str) -> impl Fn(&mut Window, &mut gpui_kit::App) -> AnyElement {
+    move |_, _| {
+        div()
+            .pr(px(control::ROW + space::S1))
+            .child(shortcuts::hint(keys))
+            .into_any_element()
+    }
+}
+
+/// How long ago, in the largest unit that fits.
+fn age_label(then: SystemTime, now: SystemTime) -> String {
+    // A clock that was set back counts as "now".
+    let minutes = now.duration_since(then).unwrap_or_default().as_secs() / 60;
+    match minutes {
+        0 => "now".into(),
+        1..60 => format!("{minutes}m"),
+        60..1440 => format!("{}h", minutes / 60),
+        _ => format!("{}d", minutes / 1440),
+    }
+}
+
+/// Each status has its own shape, since the app has no status colors.
+fn status_mark(status: ChatStatus) -> (IconName, &'static str) {
+    match status {
+        ChatStatus::WaitingForApproval => (IconName::Pause, "Waiting for approval"),
+        ChatStatus::Running => (IconName::LoaderCircle, "Running"),
+        ChatStatus::Failed => (IconName::TriangleAlert, "Failed"),
+    }
+}
+
+/// The full title only if the row cut it, followed by the status.
+fn tooltip_text(title: &str, shown: &str, status: Option<&str>) -> Option<String> {
+    match (shown != title, status) {
+        (true, Some(status)) => Some(format!("{title} — {status}")),
+        (true, None) => Some(title.to_owned()),
+        (false, status) => status.map(str::to_owned),
+    }
 }
 
 fn icon(name: IconName) -> Icon {
@@ -47,33 +93,60 @@ impl App {
             .pb(px(space::S1))
             .child(dot_matrix::logo(LOGO_TEXT, LOGO_WIDTH, palette(cx).text));
 
-        let actions = SidebarMenu::new()
+        let new_chat = SidebarMenu::new()
             .child(row(SidebarMenuItem::new("New chat")
                 .icon(icon(IconName::Plus))
-                .suffix(shortcut("ctrl-n"))
+                .suffix(shortcut(shortcuts::NEW_CHAT))
                 .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx)))))
+            .render("sidebar-new-chat", window, cx)
+            .into_any_element();
+        let new_project = Button::new("new-project")
+            .ghost()
+            .size(px(control::ROW))
+            .icon(Icon::default().data(FOLDER_PLUS).size(px(control::ICON)))
+            .accessibility_label("New project")
+            .tooltip("New project")
+            .on_click(cx.listener(|this, _, window, cx| this.new_project(window, cx)));
+        let search = SidebarMenu::new()
             .child(row(SidebarMenuItem::new("Search")
                 .icon(icon(IconName::Search))
-                .suffix(shortcut("ctrl-k"))
+                .suffix(aligned_shortcut(shortcuts::SEARCH))
                 .on_click(
                     cx.listener(|this, _, window, cx| this.open_palette(window, cx)),
-                )));
-
-        let actions = actions
-            .flex_shrink_0()
-            .render("sidebar-actions", window, cx)
+                )))
+            .render("sidebar-search", window, cx)
             .into_any_element();
+        let actions = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            // The gap the menu puts between its own rows.
+            .gap(px(space::S2))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S1))
+                    .child(div().flex_1().min_w_0().child(new_chat))
+                    .child(new_project),
+            )
+            .child(search);
         // Pinned to the bottom, outside the scrolling chat list.
         let settings = SidebarMenu::new()
             .child(row(SidebarMenuItem::new("Settings")
                 .icon(icon(IconName::Settings))
-                .suffix(shortcut("ctrl-,"))
+                .suffix(aligned_shortcut(shortcuts::SETTINGS))
                 .on_click(
                     cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
                 )))
             .flex_shrink_0()
             .render("sidebar-footer", window, cx)
             .into_any_element();
+        let now = SystemTime::now();
+        let mut groups = Vec::new();
+        for group in self.chats.project_groups() {
+            groups.push(self.project_group(group, now, window, cx));
+        }
         div()
             .w(px(width))
             .h_full()
@@ -93,22 +166,33 @@ impl App {
                     .gap(px(space::S3))
                     .pb(px(space::S3))
                     .child(actions)
-                    .children(
-                        self.chats
-                            .project_groups()
-                            .into_iter()
-                            .map(|group| self.project_group(group, cx)),
-                    )
+                    .children(groups)
                     .overflow_y_scrollbar(),
             )
             .child(div().flex_shrink_0().pb(px(space::S3)).child(settings))
     }
 
-    fn project_group(&self, group: ProjectGroup<'_>, cx: &mut Context<Self>) -> Div {
+    /// A folder from the system dialog becomes a project, ready for its first chat.
+    fn new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        attachments::pick_folder("New project", window, cx, |this, folder, window, cx| {
+            this.chats.add_project(folder.clone());
+            this.new_chat_in_project(folder, window, cx);
+        });
+    }
+
+    fn project_group(
+        &self,
+        group: ProjectGroup<'_>,
+        now: SystemTime,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let label = group.folder.map_or_else(|| "No project".into(), attachments::file_name);
         let path = group.folder.map(|path| path.to_string_lossy().into_owned());
         let folder = group.folder.map(ToOwned::to_owned);
         let group_id = SharedString::from(format!("project-{folder:?}"));
+        let row_id = SharedString::from(format!("{group_id}-row"));
+        let colors = palette(cx);
         let new_chat = folder.clone().map(|folder| {
             Button::new(SharedString::from(format!("{group_id}-new")))
                 .ghost()
@@ -121,7 +205,11 @@ impl App {
                 }))
         });
         let toggle = Button::new(group_id)
-            .ghost()
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .hover(transparent_black())
+                    .active(transparent_black()),
+            )
             .h(px(control::ROW))
             .flex_1()
             .min_w_0()
@@ -138,6 +226,7 @@ impl App {
                     .gap(px(space::S2))
                     .w_full()
                     .min_w_0()
+                    .text_size(px(text::BASE))
                     .child(icon(if group.collapsed {
                         IconName::ChevronRight
                     } else {
@@ -151,58 +240,142 @@ impl App {
                 cx.notify();
             }));
 
+        let mut rows = Vec::new();
+        if !group.collapsed {
+            for chat in group.chats {
+                rows.push(self.chat_row(chat, now, window, cx));
+            }
+        }
+
         div()
             .flex()
             .flex_col()
             .flex_shrink_0()
             .min_w_0()
-            .child(div().flex().items_center().child(toggle).children(new_chat))
-            .when(!group.collapsed, |this| {
-                this.children(group.chats.into_iter().map(|chat| self.chat_row(chat, cx)))
-            })
+            .child(
+                div()
+                    .id(row_id)
+                    .flex()
+                    .items_center()
+                    .rounded(px(radius::SM))
+                    .hover(|style| style.bg(colors.hover))
+                    .child(toggle)
+                    .children(new_chat),
+            )
+            .children(rows)
     }
 
-    fn chat_row(&self, chat: &Chat, cx: &mut Context<Self>) -> AnyElement {
+    fn chat_row(&self, chat: &Chat, now: SystemTime, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = palette(cx);
         let id = chat.id();
         let active = self.chats.active_id() == Some(id);
         let app = cx.entity();
         let context_owner = app.clone();
+        // Not a tab stop; it only tells whether the focus is inside the row.
+        let row_focus = window
+            .use_keyed_state(("chat-row-focus", id.0), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let show_actions = active || row_focus.contains_focused(window, cx);
+        let hover_group = SharedString::from(format!("chat-row-{}", id.0));
+        let status = self.shown_status(chat).map(status_mark);
+        let status_name = status.as_ref().map(|(_, name)| *name);
+        let accessibility_label = match status_name {
+            Some(status) => format!("{}, {status}", chat.title),
+            None => chat.title.clone(),
+        };
+        let title = StyledText::new(chat.sidebar_title());
+        let shown_title = title.layout().clone();
+        let full_title = chat.title.clone();
         div()
             .id(("chat-row", id.0))
+            .track_focus(&row_focus)
+            .group(hover_group.clone())
             .flex()
             .min_w_0()
             .items_center()
-            .pl(px(space::S3))
             .rounded(px(radius::SM))
+            // The row highlights as a whole, on hover as large as the open chat.
+            .hover(|style| style.bg(colors.hover))
             .when(active, |this| this.bg(colors.hover))
             .child(
-                Button::new(("open-chat", id.0))
-                    .ghost()
-                    .h(px(control::ROW))
+                div()
+                    .id(("chat-title", id.0))
+                    .flex()
                     .flex_1()
                     .min_w_0()
-                    .px(px(space::S2))
-                    .accessibility_label(chat.title.clone())
-                    .tooltip(chat.title.clone())
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(if active { colors.text } else { colors.text_muted })
-                            .child(chat.sidebar_title()),
+                    // Built on hover, when the title has its layout. An empty
+                    // view shows no tooltip.
+                    .tooltip(
+                        move |window, cx| match tooltip_text(&full_title, &shown_title.text(), status_name) {
+                            Some(text) => Tooltip::new(text).build(window, cx),
+                            None => cx.new(|_| Empty).into(),
+                        },
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_chat(id, window, cx))),
+                    .child(
+                        Button::new(("open-chat", id.0))
+                            // No highlight of its own, which would be smaller than the row.
+                            .custom(
+                                ButtonCustomVariant::new(cx)
+                                    .hover(transparent_black())
+                                    .active(transparent_black()),
+                            )
+                            .h(px(control::ROW))
+                            .flex_1()
+                            .min_w_0()
+                            // The title starts under the project's folder icon; the
+                            // status sits in the space before it.
+                            .px(px(space::S2))
+                            .accessibility_label(accessibility_label)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(space::S2))
+                                    .w_full()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .size(px(control::ICON))
+                                            .children(status.map(|(name, _)| icon(name).text_color(colors.text))),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(text::BASE))
+                                            .text_color(if active { colors.text } else { colors.text_muted })
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(px(text::XS))
+                                            .text_color(colors.text_muted)
+                                            .child(age_label(chat.updated, now)),
+                                    ),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_chat(id, window, cx))),
+                    ),
             )
+            // Hidden by opacity, so its space stays and nothing moves.
             .child(
-                Button::new(("chat-actions", id.0))
-                    .ghost()
-                    .size(px(control::ROW))
-                    .icon(IconName::Ellipsis)
-                    .accessibility_label(format!("Actions for {}", chat.title))
-                    .tooltip("Chat actions")
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| chat_menu(menu, id, &app)),
+                div()
+                    .flex_shrink_0()
+                    .when(!show_actions, |this| {
+                        this.opacity(0.).group_hover(hover_group, |style| style.opacity(1.))
+                    })
+                    .child(
+                        Button::new(("chat-actions", id.0))
+                            .ghost()
+                            .size(px(control::ROW))
+                            .icon(IconName::Ellipsis)
+                            .accessibility_label(format!("Actions for {}", chat.title))
+                            .tooltip("Chat actions")
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| chat_menu(menu, id, &app)),
+                    ),
             )
             .context_menu(move |menu, _, _| chat_menu(menu, id, &context_owner))
             .into_any_element()
@@ -260,4 +433,45 @@ fn chat_menu(menu: PopupMenu, id: ChatId, owner: &Entity<App>) -> PopupMenu {
             },
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{age_label, tooltip_text};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn ages_use_the_largest_whole_unit() {
+        let then = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        for (seconds, label) in [
+            (0, "now"),
+            (59, "now"),
+            (60, "1m"),
+            (3_599, "59m"),
+            (3_600, "1h"),
+            (86_399, "23h"),
+            (86_400, "1d"),
+            (3 * 86_400, "3d"),
+        ] {
+            assert_eq!(age_label(then, then + Duration::from_secs(seconds)), label);
+        }
+        assert_eq!(age_label(then, UNIX_EPOCH), "now");
+    }
+
+    #[test]
+    fn the_title_is_only_repeated_when_it_was_cut() {
+        assert_eq!(tooltip_text("Short", "Short", None), None);
+        assert_eq!(
+            tooltip_text("A long title", "A long…", None).as_deref(),
+            Some("A long title")
+        );
+        assert_eq!(
+            tooltip_text("Short", "Short", Some("Failed")).as_deref(),
+            Some("Failed")
+        );
+        assert_eq!(
+            tooltip_text("A long title", "A long…", Some("Running")).as_deref(),
+            Some("A long title — Running")
+        );
+    }
 }
