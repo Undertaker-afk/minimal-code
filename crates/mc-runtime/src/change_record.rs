@@ -182,9 +182,9 @@ fn from_hex(text: &str) -> Option<Vec<u8>> {
         b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
     };
-    bytes
-        .chunks_exact(2)
-        .map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?))
+    (0..bytes.len())
+        .step_by(2)
+        .map(|index| Some(digit(bytes[index])? << 4 | digit(bytes[index + 1])?))
         .collect()
 }
 
