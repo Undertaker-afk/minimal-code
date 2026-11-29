@@ -1,7 +1,7 @@
 //! Files attached to the message being written. Only their paths are kept;
 //! nothing is read or sent until a backend is connected.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::component::{
     Icon, IconName, Sizable,
@@ -25,6 +25,36 @@ pub fn file_name(path: &Path) -> String {
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
         .into_owned()
+}
+
+/// Opens the system's folder dialog. Cancelling it does nothing.
+pub fn pick_folder(
+    prompt: &'static str,
+    window: &mut Window,
+    cx: &mut Context<App>,
+    chosen: impl FnOnce(&mut App, PathBuf, &mut Window, &mut Context<App>) + 'static,
+) {
+    let picked = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some(prompt.into()),
+    });
+    cx.spawn_in(window, async move |this, cx| {
+        let folder = match picked.await {
+            Ok(Ok(Some(paths))) => paths.into_iter().next(),
+            Ok(Err(error)) => {
+                eprintln!("folder dialog failed: {error}");
+                return;
+            }
+            _ => None,
+        };
+        if let Some(folder) = folder {
+            // Fails only when the window is gone.
+            let _ = this.update_in(cx, |this, window, cx| chosen(this, folder, window, cx));
+        }
+    })
+    .detach();
 }
 
 /// A box with a file's name, as shown in the input field and in messages.
@@ -79,29 +109,10 @@ impl App {
 
     /// The start page's folder choice is reused for subsequent new chats.
     pub(crate) fn pick_project_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Choose project folder".into()),
+        pick_folder("Choose project folder", window, cx, |this, folder, _, cx| {
+            this.chats.new_project_folder = Some(folder);
+            cx.notify();
         });
-        cx.spawn_in(window, async move |this, cx| {
-            let folder = match picked.await {
-                Ok(Ok(Some(paths))) => paths.into_iter().next(),
-                Ok(Err(error)) => {
-                    eprintln!("folder dialog failed: {error}");
-                    return;
-                }
-                _ => None,
-            };
-            if let Some(folder) = folder {
-                let _ = this.update_in(cx, |this, _, cx| {
-                    this.chats.new_project_folder = Some(folder);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
     }
 
     /// The attached files above the input, each with a button to remove it.

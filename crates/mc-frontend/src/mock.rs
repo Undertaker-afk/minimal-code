@@ -10,6 +10,14 @@ use crate::run::{FinishReason, ToolCall, ToolState};
 pub fn chats() -> Chats {
     Chats::with(vec![
         chat(
+            "Release notes",
+            None,
+            vec![
+                Message::user("Draft release notes from the last commits."),
+                Message::finished(FinishReason::Error("The provider did not answer.".into())),
+            ],
+        ),
+        chat(
             "Recipe app ideas",
             None,
             vec![
@@ -26,7 +34,7 @@ pub fn chats() -> Chats {
         ),
         chat(
             "Why does my Rust project build so slowly even though it is small?",
-            Some(r"D:\Projects\rust-sandbox"),
+            Some("projects/rust-sandbox"),
             vec![
                 Message::user(
                     "Why does my Rust project build so slowly even though it is small? \
@@ -85,18 +93,18 @@ pub fn chats() -> Chats {
         ),
         chat(
             "Command approval",
-            Some(r"D:\Projects\parser"),
+            Some("projects/parser"),
             vec![
                 Message::user("Please run the command parser tests."),
                 Message::approval(Approval::new(
                     "cargo test --test commands -- --nocapture",
-                    r"D:\Projects\parser",
+                    "projects/parser",
                 )),
             ],
         ),
         chat(
             "Parser crash",
-            Some(r"D:\Projects\parser"),
+            Some("projects/parser"),
             vec![
                 Message::user("My parser crashes on empty input. Can you help?"),
                 Message::assistant(
@@ -241,6 +249,15 @@ pub fn chats() -> Chats {
 fn chat(title: &str, folder: Option<&str>, messages: Vec<Message>) -> Chat {
     let mut chat = Chat::titled(title, messages);
     chat.project_folder = folder.map(Into::into);
+    // Made-up ages, so the sidebar shows every kind of time.
+    let minutes = match title {
+        "Release notes" => 3 * 24 * 60,
+        "Recipe app ideas" => 26 * 60,
+        "Command approval" => 5,
+        "Parser crash" => 0,
+        _ => 2 * 60,
+    };
+    chat.updated -= std::time::Duration::from_secs(minutes * 60);
     if matches!(title, "Parser crash" | "Command approval") {
         chat.active_run = chat
             .messages
