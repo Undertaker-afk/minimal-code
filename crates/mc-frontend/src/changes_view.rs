@@ -2,6 +2,7 @@
 //! built on the component library's virtualized diff viewer.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::rc::Rc;
 
 use gpui_kit::component::{
@@ -15,12 +16,16 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::App;
 use crate::changes::ChangedFile;
 use crate::chat::{Chat, ChatId};
 use crate::theme::{
-    CHANGES_CHAT_MIN_WIDTH, CHANGES_PANEL_MIN_WIDTH, DIFF_WORD_OPACITY, Palette, control, palette, radius, space, text,
+    CHANGES_CHAT_MIN_WIDTH, CHANGES_PANEL_MIN_WIDTH, DIFF_WORD_OPACITY, FILE_CHIP_NAME_WIDTH, FILE_ROW_MAX_HEIGHT,
+    Palette, control, palette, radius, space, text,
 };
+use crate::{App, attachments};
+
+/// The card in the chat stays short; the panel has a chip for every file.
+const CARD_FILE_CHIPS: usize = 6;
 
 actions!(minimal_code, [CloseChanges]);
 
@@ -90,6 +95,27 @@ impl App {
     pub(crate) fn changes_card(&self, chat_id: ChatId, files: &[ChangedFile], cx: &mut Context<Self>) -> Div {
         let colors = palette(cx);
         let noun = if files.len() == 1 { "file" } else { "files" };
+        let (shown, left) = card_chips(files.len());
+        let chips = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(space::S1))
+            .min_w_0()
+            .children(files.iter().take(shown).enumerate().map(|(index, file)| {
+                let path = file.preview.path().clone();
+                let id = SharedString::from(format!("card-file-{chat_id:?}-{index}"));
+                file_chip(id, file, colors).on_click(
+                    cx.listener(move |this, _, window, cx| this.open_changed_file(chat_id, &path, window, cx)),
+                )
+            }))
+            // The panel lists every file.
+            .children((left > 0).then(|| {
+                Button::new(SharedString::from(format!("card-more-{chat_id:?}")))
+                    .ghost()
+                    .h(px(control::ROW))
+                    .label(format!("{left} more"))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_changes(chat_id, window, cx)))
+            }));
         div()
             .w_full()
             .min_w_0()
@@ -114,6 +140,7 @@ impl App {
                     )
                     .child(totals(files, colors)),
             )
+            .child(chips)
             .child(
                 Button::new(SharedString::from(format!("review-changes-{chat_id:?}")))
                     .outline()
@@ -143,6 +170,22 @@ impl App {
         let focus = panel.diff.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         cx.notify();
+    }
+
+    /// Opens the panel at this file, unfolded.
+    fn open_changed_file(&mut self, chat_id: ChatId, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_changes(chat_id, window, cx);
+        if let Some(panel) = self
+            .chats
+            .active()
+            .filter(|chat| chat.id() == chat_id)
+            .and_then(|chat| chat.changes_panel.as_ref())
+        {
+            panel.diff.update(cx, |diff, cx| {
+                diff.set_file_collapsed(path, false, cx);
+                diff.scroll_to_file(path, cx);
+            });
+        }
     }
 
     pub(crate) fn close_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -271,12 +314,36 @@ impl App {
                     .on_click(cx.listener(|this, _, window, cx| this.close_changes(window, cx))),
             );
 
+        // With one file there is nowhere to jump. Many files scroll here, so
+        // the diff keeps its room.
+        let file_row = (chat.changes.len() > 1).then(|| {
+            div()
+                .id("changes-files")
+                .flex()
+                .flex_wrap()
+                .flex_shrink_0()
+                .gap(px(space::S1))
+                .max_h(px(FILE_ROW_MAX_HEIGHT))
+                .overflow_y_scroll()
+                .px(px(space::S3))
+                .py(px(space::S2))
+                .border_b_1()
+                .border_color(colors.border)
+                .children(chat.changes.iter().enumerate().map(|(index, file)| {
+                    let path = file.preview.path().clone();
+                    file_chip(("panel-file", index), file, colors).on_click(
+                        cx.listener(move |this, _, window, cx| this.open_changed_file(chat_id, &path, window, cx)),
+                    )
+                }))
+        });
+
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(colors.background)
             .child(header)
+            .children(file_row)
             .when(chat.changes.iter().any(|file| file.truncated), |this| {
                 this.child(
                     div()
@@ -349,6 +416,47 @@ fn diff_view(chat: &Chat, panel: &ChangesPanel, colors: &'static Palette) -> Dif
         .border_0()
 }
 
+/// A renamed file shows both paths.
+fn display_path(file: &DiffFile) -> SharedString {
+    match (file.original_path(), file.modified_path()) {
+        (Some(old), Some(new)) if old != new => format!("{old} → {new}").into(),
+        _ => file.path().clone(),
+    }
+}
+
+/// How many files get a chip in the card, and how many are left for "N more".
+fn card_chips(files: usize) -> (usize, usize) {
+    let shown = files.min(CARD_FILE_CHIPS);
+    (shown, files - shown)
+}
+
+/// A changed file as a button: its name and counts, the path in the tooltip.
+fn file_chip(id: impl Into<ElementId>, file: &ChangedFile, colors: &Palette) -> Button {
+    let path = display_path(&file.preview);
+    Button::new(id)
+        .outline()
+        .h(px(control::ROW))
+        .max_w_full()
+        .accessibility_label(format!("Show {path}, {} added, {} removed", file.added, file.removed))
+        .tooltip(path)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
+                .min_w_0()
+                .text_size(px(text::SM))
+                .child(
+                    div()
+                        .min_w_0()
+                        .max_w(px(FILE_CHIP_NAME_WIDTH))
+                        .truncate()
+                        .child(attachments::file_name(Path::new(file.preview.path().as_ref()))),
+                )
+                .child(counts(file.added, file.removed, colors)),
+        )
+}
+
 /// A file's row beside the library's chevron; all of it folds the file.
 fn file_header(
     file: &DiffFile,
@@ -357,10 +465,7 @@ fn file_header(
     colors: &Palette,
 ) -> Button {
     let path = file.path().clone();
-    let name: SharedString = match (file.original_path(), file.modified_path()) {
-        (Some(old), Some(new)) if old != new => format!("{old} → {new}").into(),
-        _ => path.clone(),
-    };
+    let name = display_path(file);
     let (icon, status) = status_icon(file.status());
     Button::new("toggle-file")
         .ghost()
@@ -396,7 +501,14 @@ fn file_header(
 
 #[cfg(test)]
 mod tests {
-    use super::{CHANGES_CHAT_MIN_WIDTH, CHANGES_PANEL_MIN_WIDTH, panel_width};
+    use super::{CARD_FILE_CHIPS, CHANGES_CHAT_MIN_WIDTH, CHANGES_PANEL_MIN_WIDTH, card_chips, panel_width};
+
+    #[test]
+    fn the_card_counts_the_files_without_a_chip() {
+        assert_eq!(card_chips(1), (1, 0));
+        assert_eq!(card_chips(CARD_FILE_CHIPS), (CARD_FILE_CHIPS, 0));
+        assert_eq!(card_chips(CARD_FILE_CHIPS + 3), (CARD_FILE_CHIPS, 3));
+    }
 
     #[test]
     fn panel_sits_beside_the_chat_only_when_both_fit() {

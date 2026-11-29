@@ -1,5 +1,6 @@
 //! The sidebar: logo, the two main actions and chats grouped by project.
 
+use std::path::PathBuf;
 use std::time::SystemTime;
 
 use gpui_kit::component::{
@@ -13,7 +14,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::chat::{Chat, ChatId, ChatStatus, ProjectGroup};
+use crate::chat::{Chat, ChatId, ChatStatus, PROJECT_CHAT_LIMIT, ProjectGroup};
 use crate::theme::{control, palette, radius, space, text};
 use crate::{App, attachments, dot_matrix, shortcuts};
 
@@ -145,6 +146,7 @@ impl App {
             .into_any_element();
         let now = SystemTime::now();
         let mut groups = Vec::new();
+        groups.extend(self.pinned_group(now, window, cx));
         for group in self.chats.project_groups() {
             groups.push(self.project_group(group, now, window, cx));
         }
@@ -179,6 +181,32 @@ impl App {
             this.chats.add_project(folder.clone());
             this.new_chat_in_project(folder, window, cx);
         });
+    }
+
+    /// The pinned chats on top, absent while there are none.
+    fn pinned_group(&self, now: SystemTime, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let rows: Vec<_> = self
+            .chats
+            .pinned()
+            .map(|chat| self.chat_row(chat, now, window, cx))
+            .collect();
+        (!rows.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(px(control::ROW))
+                        .px(px(space::S2))
+                        .text_size(px(text::BASE))
+                        .child("Pinned"),
+                )
+                .children(rows)
+        })
     }
 
     fn project_group(
@@ -242,9 +270,13 @@ impl App {
             }));
 
         let mut rows = Vec::new();
+        let mut more = None;
         if !group.collapsed {
-            for chat in group.chats {
+            for chat in group.shown(self.chats.active_id()) {
                 rows.push(self.chat_row(chat, now, window, cx));
+            }
+            if group.chats.len() > PROJECT_CHAT_LIMIT {
+                more = Some(show_more_row(group.folder.map(ToOwned::to_owned), group.show_all, cx));
             }
         }
 
@@ -264,11 +296,13 @@ impl App {
                     .children(new_chat),
             )
             .children(rows)
+            .children(more)
     }
 
     fn chat_row(&self, chat: &Chat, now: SystemTime, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = palette(cx);
         let id = chat.id();
+        let pinned = chat.pinned;
         let active = self.chats.active_id() == Some(id);
         let app = cx.entity();
         let context_owner = app.clone();
@@ -369,10 +403,12 @@ impl App {
                             .icon(IconName::Ellipsis)
                             .accessibility_label(format!("Actions for {}", chat.title))
                             .tooltip("Chat actions")
-                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| chat_menu(menu, id, &app)),
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                chat_menu(menu, id, pinned, &app)
+                            }),
                     ),
             )
-            .context_menu(move |menu, _, _| chat_menu(menu, id, &context_owner))
+            .context_menu(move |menu, _, _| chat_menu(menu, id, pinned, &context_owner))
             .into_any_element()
     }
 
@@ -405,10 +441,51 @@ impl App {
     }
 }
 
-fn chat_menu(menu: PopupMenu, id: ChatId, owner: &Entity<App>) -> PopupMenu {
+/// "Show more" below a long project's chats, then "Show less".
+fn show_more_row(folder: Option<PathBuf>, show_all: bool, cx: &mut Context<App>) -> Button {
+    let label = if show_all { "Show less" } else { "Show more" };
+    Button::new(SharedString::from(format!("project-more-{folder:?}")))
+        .ghost()
+        .w_full()
+        .h(px(control::ROW))
+        .px(px(space::S2))
+        .accessibility_label(label)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
+                .w_full()
+                .text_size(px(text::BASE))
+                .text_color(palette(cx).text_muted)
+                // In line with the titles above.
+                .child(div().flex_shrink_0().size(px(control::ICON)))
+                .child(label),
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.chats.toggle_full_project(folder.clone());
+            cx.notify();
+        }))
+}
+
+fn chat_menu(menu: PopupMenu, id: ChatId, pinned: bool, owner: &Entity<App>) -> PopupMenu {
+    let pin_owner = owner.clone();
     let app = owner.clone();
     let delete_owner = owner.clone();
+    let pin_label = if pinned { "Unpin" } else { "Pin" };
     menu.item(
+        PopupMenuItem::element(move |_, _| div().min_h(px(control::ROW)).flex().items_center().child(pin_label))
+            .on_click(move |_, window, cx| {
+                let app = pin_owner.clone();
+                window.defer(cx, move |_, cx| {
+                    app.update(cx, |this, cx| {
+                        this.chats.toggle_pin(id);
+                        cx.notify();
+                    });
+                });
+            }),
+    )
+    .item(
         PopupMenuItem::element(|_, _| div().min_h(px(control::ROW)).flex().items_center().child("Rename")).on_click(
             move |_, window, cx| {
                 let app = app.clone();
