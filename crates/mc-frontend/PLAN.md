@@ -85,9 +85,9 @@ doppelt angelegt und behält seinen Platz. Abbrechen ändert nichts. Alles nur
 im Speicher.
 
 Jede Chat-Zeile zeigt das Alter der letzten Nachricht („now“, „5m“, „2h“,
-„3d“) und vor dem Titel den Status mit eigener Form und eigenem Namen:
-Pause = Waiting for approval, Ladekreis = Running, Warndreieck = Failed
-(letzter Lauf endete mit Fehler). Rangfolge in dieser Reihenfolge. Der
+„3d“). Status-Symbole sind vorerst entfernt; der Status steht nur im Tooltip
+und im Screenreader-Namen: Waiting for approval, Running oder Failed (letzter
+Lauf endete mit Fehler). Rangfolge in dieser Reihenfolge. Der
 „…“-Knopf erscheint nur bei Hover, Fokus in der Zeile oder beim offenen Chat.
 Der Titel-Tooltip erscheint nur, wenn der Titel gekürzt ist.
 

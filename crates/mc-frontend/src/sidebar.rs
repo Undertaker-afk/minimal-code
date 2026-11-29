@@ -56,12 +56,13 @@ fn age_label(then: SystemTime, now: SystemTime) -> String {
     }
 }
 
-/// Each status has its own shape, since the app has no status colors.
-fn status_mark(status: ChatStatus) -> (IconName, &'static str) {
+/// What the row's tooltip and accessible name say about a chat. The rows show
+/// no status icon for now.
+fn status_name(status: ChatStatus) -> &'static str {
     match status {
-        ChatStatus::WaitingForApproval => (IconName::Pause, "Waiting for approval"),
-        ChatStatus::Running => (IconName::LoaderCircle, "Running"),
-        ChatStatus::Failed => (IconName::TriangleAlert, "Failed"),
+        ChatStatus::WaitingForApproval => "Waiting for approval",
+        ChatStatus::Running => "Running",
+        ChatStatus::Failed => "Failed",
     }
 }
 
@@ -278,8 +279,7 @@ impl App {
             .clone();
         let show_actions = active || row_focus.contains_focused(window, cx);
         let hover_group = SharedString::from(format!("chat-row-{}", id.0));
-        let status = self.shown_status(chat).map(status_mark);
-        let status_name = status.as_ref().map(|(_, name)| *name);
+        let status_name = self.shown_status(chat).map(status_name);
         let accessibility_label = match status_name {
             Some(status) => format!("{}, {status}", chat.title),
             None => chat.title.clone(),
@@ -323,8 +323,7 @@ impl App {
                             .h(px(control::ROW))
                             .flex_1()
                             .min_w_0()
-                            // The title starts under the project's folder icon; the
-                            // status sits in the space before it.
+                            // The title starts under the project's name.
                             .px(px(space::S2))
                             .accessibility_label(accessibility_label)
                             .child(
@@ -334,12 +333,8 @@ impl App {
                                     .gap(px(space::S2))
                                     .w_full()
                                     .min_w_0()
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .size(px(control::ICON))
-                                            .children(status.map(|(name, _)| icon(name).text_color(colors.text))),
-                                    )
+                                    // Empty, as wide as the folder icon above.
+                                    .child(div().flex_shrink_0().size(px(control::ICON)))
                                     .child(
                                         div()
                                             .flex_1()
