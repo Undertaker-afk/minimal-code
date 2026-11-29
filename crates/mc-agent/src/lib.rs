@@ -20,16 +20,20 @@ pub mod testing;
 pub mod tool;
 pub mod transcript;
 
-pub use agent::{Agent, AgentConfig, AgentError};
+pub use agent::{Agent, AgentConfig, AgentError, RestoredTotals, WRITE_DENIED};
 pub use budget::{Budget, BudgetKind, BudgetState};
 pub use control::AgentHandle;
-pub use event::{AgentEvent, EventSink, FinishReason, InjectKind, ResultOrigin, RunSummary};
+pub use event::{
+    AgentEvent, EXPENSIVE_RESULT_TOKENS, EventSink, FinishReason, InjectKind, PREVIEW_BYTE_CAP, ResultOrigin,
+    RunSummary, TokenCount, ToolTokens,
+};
 pub use guard::{
     MAX_CALLS_PER_MESSAGE, RepeatGuard, RepetitionConfig, RepetitionWatchdog, StreamKind, StreamWatchdog,
     WatchdogFactory,
 };
 pub use ledger::{FileLedger, LedgerSink, MemoryLedger, NullLedger};
+pub use mc_patch::{PatchEvent, TagRef};
 pub use prompt::{PromptParts, PromptVariant, build_system_prompt};
 pub use registry::{DefinitionOptions, RegistryError, ToolRegistry, canonical, canonical_string};
-pub use tool::{Effect, LedgerInfo, Tool, ToolCtx, ToolResult, WritePaths, classify};
+pub use tool::{CommandResult, CommandState, Effect, LedgerInfo, Tool, ToolCtx, ToolResult, WritePaths, classify};
 pub use transcript::{AssistantBlock, CallRecord, CallResult, Entry, Transcript, WireFormat};

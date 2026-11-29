@@ -1,0 +1,17 @@
+[package]
+name = "mc-db"
+description = "SQLite state database: explicit-path open, versioned transactional migrations with per-owner schema modules, atomic transactions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+thiserror = "2.0.21"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

@@ -9,11 +9,15 @@ use std::{
 };
 
 use mc_agent::{
-    AgentEvent, FinishReason, ResultOrigin,
+    AgentEvent, FinishReason, ResultOrigin, WRITE_DENIED,
     testing::{Script, ScriptedProvider},
 };
-use mc_llm::{Event, StopReason};
-use mc_runtime::{HostConfig, Mode, Session, SessionError, SessionEvent, SessionEvents};
+use mc_llm::{Event, Message, StopReason};
+use mc_runtime::{
+    ApprovalDecision, ApprovalError, ApprovalOutcome, ApprovalReply, ApprovalRequest, HostConfig, Mode, Remember,
+    RuntimeSettings, Session, SessionError, SessionEvent, SessionEvents,
+};
+use mc_settings::{CredentialStore, MemoryCredentialBackend, Paths, ProjectDefaults, SessionOverrides, Settings};
 use mc_tokens::ModelRegistry;
 use tokio::{runtime::Runtime, sync::mpsc::error::TryRecvError};
 
@@ -30,6 +34,10 @@ struct Harness {
 }
 
 fn harness(scripts: Vec<Script>) -> Harness {
+    harness_with(scripts, |_| {})
+}
+
+fn harness_with(scripts: Vec<Script>, tweak: impl FnOnce(&mut HostConfig)) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("one.txt"), "first file text\n").unwrap();
     std::fs::write(dir.path().join("two.txt"), "second file text\n").unwrap();
@@ -37,6 +45,7 @@ fn harness(scripts: Vec<Script>) -> Harness {
     let built_for = Arc::new(Mutex::new(Vec::new()));
     let mut config = HostConfig::new(dir.path(), ModelRegistry::from_toml_str(REGISTRY).unwrap(), "mock-a");
     config.bare = true;
+    tweak(&mut config);
     let (scripted, log) = (provider.clone(), built_for.clone());
     config.providers = Arc::new(move |spec| {
         log.lock().unwrap().push(spec.provider.clone());
@@ -230,6 +239,47 @@ fn cancel_after_tool_results_keeps_them() {
 }
 
 #[test]
+fn allow_write_off_refuses_edit_and_write_but_still_reads() {
+    let mut h = harness_with(
+        vec![
+            Script::new()
+                .call("w1", "write", r#"{"path":"new.txt","content":"hi\n"}"#)
+                .stop(StopReason::ToolUse),
+            Script::new().text("no write").stop(StopReason::EndTurn),
+            Script::new()
+                .call("e1", "edit", r#"{"input":"dummy"}"#)
+                .stop(StopReason::ToolUse),
+            Script::new().text("no edit").stop(StopReason::EndTurn),
+            Script::new()
+                .call("r1", "read", r#"{"path":"one.txt"}"#)
+                .stop(StopReason::ToolUse),
+            Script::new().text("read ok").stop(StopReason::EndTurn),
+        ],
+        |config| config.allow_write = false,
+    );
+
+    h.session.prompt("write a file").unwrap();
+    let (events, _) = h.finish();
+    let results = tool_results(&events);
+    assert!(results[0].1 && results[0].0.contains(WRITE_DENIED), "{results:?}");
+    assert_eq!(results[0].2, ResultOrigin::Rejected);
+    assert!(!results[0].0.contains("unknown tool"), "edit and write stay registered");
+    assert!(!h.dir.path().join("new.txt").exists());
+
+    h.session.prompt("edit a file").unwrap();
+    let (events, _) = h.finish();
+    let results = tool_results(&events);
+    assert!(results[0].1 && results[0].0.contains(WRITE_DENIED), "{results:?}");
+    assert_eq!(results[0].2, ResultOrigin::Rejected);
+
+    h.session.prompt("read one.txt").unwrap();
+    let (events, _) = h.finish();
+    let results = tool_results(&events);
+    assert!(!results[0].1 && results[0].0.contains("first file text"), "{results:?}");
+    h.rt.block_on(h.session.shutdown());
+}
+
+#[test]
 fn plan_mode_blocks_writes_and_build_mode_allows_them() {
     let write = |id: &str| {
         Script::new()
@@ -246,7 +296,10 @@ fn plan_mode_blocks_writes_and_build_mode_allows_them() {
     let (events, _) = h.finish();
     let results = tool_results(&events);
     assert!(
-        results[0].1 && results[0].0.contains("Plan mode permits only read and search"),
+        results[0].1
+            && results[0]
+                .0
+                .contains("Plan mode permits only read, search, plan and ask"),
         "{results:?}"
     );
     assert!(!h.dir.path().join("new.txt").exists());
@@ -403,4 +456,742 @@ fn open_reports_configuration_errors() {
         rt.block_on(Session::open(config, rt.handle().clone())).err().as_deref(),
         Some("no key")
     );
+}
+
+// ---- Asynchronous command approval (PLAN.md §22.1.2) ----
+
+fn run_call(id: &str, cmd: &str) -> Script {
+    Script::new()
+        .call(id, "run", &format!(r#"{{"cmd":"{cmd}"}}"#))
+        .stop(StopReason::ToolUse)
+}
+
+fn approving(scripts: Vec<Script>) -> Harness {
+    harness_with(scripts, |config| config.approve_commands = true)
+}
+
+fn marker_command(file: &str) -> String {
+    if cfg!(windows) {
+        format!("Set-Content -Path {file} -Value marker")
+    } else {
+        format!("touch {file}")
+    }
+}
+
+fn request_of(events: &[SessionEvent]) -> ApprovalRequest {
+    events
+        .iter()
+        .find_map(|e| match e {
+            SessionEvent::ApprovalRequested(request) => Some(request.clone()),
+            _ => None,
+        })
+        .expect("an approval request")
+}
+
+fn resolutions(events: &[SessionEvent]) -> Vec<ApprovalOutcome> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            SessionEvent::ApprovalResolved { outcome, .. } => Some(*outcome),
+            _ => None,
+        })
+        .collect()
+}
+
+fn wait_for_request(h: &mut Harness) -> ApprovalRequest {
+    request_of(&h.until(|e| matches!(e, SessionEvent::ApprovalRequested(_))))
+}
+
+fn no_requests(events: &[SessionEvent]) -> bool {
+    events.iter().all(|e| !matches!(e, SessionEvent::ApprovalRequested(_)))
+}
+
+#[test]
+fn approved_command_runs_once_with_full_request_identity() {
+    let mut h = approving(vec![
+        run_call("r1", &marker_command("approved.txt")),
+        Script::new().text("done").stop(StopReason::EndTurn),
+    ]);
+    let run = h.session.prompt("run it").unwrap();
+    let request = wait_for_request(&mut h);
+    assert_eq!(request.run, run);
+    assert_eq!(request.call_id, "r1");
+    assert_eq!(request.command, marker_command("approved.txt"));
+    assert!(
+        !h.dir.path().join("approved.txt").exists(),
+        "nothing runs before the answer"
+    );
+    assert_eq!(
+        std::fs::canonicalize(&request.cwd).unwrap(),
+        std::fs::canonicalize(h.dir.path()).unwrap()
+    );
+    assert_eq!(
+        h.session.respond_approval(run, request.id, ApprovalDecision::Allow),
+        Ok(())
+    );
+
+    let (events, reason) = h.finish();
+    assert_eq!(reason, FinishReason::Done);
+    assert_eq!(resolutions(&events), [ApprovalOutcome::Allowed]);
+    let results = tool_results(&events);
+    assert!(!results[0].1, "{results:?}");
+    assert!(h.dir.path().join("approved.txt").exists(), "the approved command ran");
+
+    // The answer is final: repeating it, even with the opposite decision, is rejected.
+    assert_eq!(
+        h.session.respond_approval(run, request.id, ApprovalDecision::Deny),
+        Err(ApprovalError::AlreadyAnswered)
+    );
+    h.rt.block_on(h.session.shutdown());
+}
+
+#[test]
+fn denied_command_never_runs_and_the_model_sees_a_denial() {
+    let command = marker_command("denied.txt");
+    let mut h = approving(vec![
+        run_call("r1", &command),
+        Script::new().text("ok").stop(StopReason::EndTurn),
+    ]);
+    let run = h.session.prompt("run it").unwrap();
+    let request = wait_for_request(&mut h);
+    assert_eq!(request.command, command);
+    h.session
+        .respond_approval(run, request.id, ApprovalDecision::Deny)
+        .unwrap();
+
+    let (events, reason) = h.finish();
+    assert_eq!(reason, FinishReason::Done);
+    assert_eq!(resolutions(&events), [ApprovalOutcome::Denied]);
+    let results = tool_results(&events);
+    assert!(
+        results[0].1 && results[0].0.contains("needs user approval"),
+        "{results:?}"
+    );
+    assert!(!h.dir.path().join("denied.txt").exists());
+    h.rt.block_on(h.session.shutdown());
+}
+
+#[test]
+fn cancel_denies_the_pending_command_and_rejects_the_late_reply() {
+    let mut h = approving(vec![run_call("r1", &marker_command("cancelled.txt"))]);
+    let run = h.session.prompt("run it").unwrap();
+    let request = wait_for_request(&mut h);
+    assert!(h.session.cancel());
+
+    let (events, reason) = h.finish();
+    assert_eq!(reason, FinishReason::Interrupted);
+    assert_eq!(resolutions(&events), [ApprovalOutcome::Cancelled]);
+    let resolved_at = events
+        .iter()
+        .position(|e| matches!(e, SessionEvent::ApprovalResolved { .. }));
+    assert!(resolved_at.is_some() && resolved_at < Some(events.len() - 1));
+    assert_eq!(
+        h.session.respond_approval(run, request.id, ApprovalDecision::Allow),
+        Err(ApprovalError::Stale)
+    );
+    assert!(!h.dir.path().join("cancelled.txt").exists());
+    assert_eq!(h.session.info().running, None);
+    h.rt.block_on(h.session.shutdown());
+}
+
+#[test]
+fn shutdown_denies_the_pending_command() {
+    let mut h = approving(vec![run_call("r1", &marker_command("shut.txt"))]);
+    let run = h.session.prompt("run it").unwrap();
+    let request = wait_for_request(&mut h);
+    h.rt.block_on(h.session.shutdown());
+
+    let tail = h.events.drain();
+    assert_eq!(resolutions(&tail), [ApprovalOutcome::Cancelled]);
+    assert_eq!(tail.last(), Some(&SessionEvent::Closed));
+    assert_eq!(
+        h.session.respond_approval(run, request.id, ApprovalDecision::Allow),
+        Err(ApprovalError::Stale)
+    );
+    assert!(!h.dir.path().join("shut.txt").exists());
+}
+
+#[test]
+fn dropping_the_session_denies_the_pending_command() {
+    let mut h = approving(vec![run_call("r1", &marker_command("dropped.txt"))]);
+    h.session.prompt("run it").unwrap();
+    wait_for_request(&mut h);
+    let Harness {
+        rt,
+        session,
+        mut events,
+        dir,
+        ..
+    } = h;
+    drop(session);
+    let deadline = Instant::now() + WAIT;
+    let mut outcomes = Vec::new();
+    loop {
+        match events.try_recv() {
+            Ok(SessionEvent::ApprovalResolved { outcome, .. }) => outcomes.push(outcome),
+            Ok(_) => {}
+            Err(TryRecvError::Disconnected) => break,
+            Err(TryRecvError::Empty) => {
+                assert!(Instant::now() < deadline, "stream never ended");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+    assert_eq!(outcomes, [ApprovalOutcome::Cancelled]);
+    assert!(!dir.path().join("dropped.txt").exists());
+    drop(rt);
+}
+
+#[test]
+fn replies_for_unknown_or_other_runs_are_rejected_and_leave_the_request_pending() {
+    let mut h = approving(vec![
+        run_call("r1", &marker_command("pending.txt")),
+        Script::new().text("done").stop(StopReason::EndTurn),
+    ]);
+    let run = h.session.prompt("run it").unwrap();
+    let request = wait_for_request(&mut h);
+    assert_eq!(
+        h.session.respond_approval(run, request.id + 1, ApprovalDecision::Allow),
+        Err(ApprovalError::Unknown)
+    );
+    assert_eq!(
+        h.session.respond_approval(run, 0, ApprovalDecision::Allow),
+        Err(ApprovalError::Unknown)
+    );
+    assert_eq!(
+        h.session.respond_approval(run + 1, request.id, ApprovalDecision::Allow),
+        Err(ApprovalError::Stale)
+    );
+    assert!(
+        h.events
+            .drain()
+            .iter()
+            .all(|e| !matches!(e, SessionEvent::ApprovalResolved { .. }))
+    );
+    // The genuine reply still works afterwards.
+    h.session
+        .respond_approval(run, request.id, ApprovalDecision::Allow)
+        .unwrap();
+    let (events, reason) = h.finish();
+    assert_eq!(reason, FinishReason::Done);
+    assert!(!tool_results(&events)[0].1);
+    assert!(h.dir.path().join("pending.txt").exists());
+    h.rt.block_on(h.session.shutdown());
+}
+
+#[test]
+fn an_old_approval_never_authorises_a_later_run() {
+    let mut h = approving(vec![
+        run_call("r1", "echo once"),
+        Script::new().text("done").stop(StopReason::EndTurn),
+        run_call("r2", "echo twice"),
+        Script::new().text("done").stop(StopReason::EndTurn),
+    ]);
+    let first = h.session.prompt("run it").unwrap();
+    let old = wait_for_request(&mut h);
+    h.session
+        .respond_approval(first, old.id, ApprovalDecision::Allow)
+        .unwrap();
+    h.finish();
+
+    let second = h.session.prompt("again").unwrap();
+    let fresh = wait_for_request(&mut h);
+    assert_ne!(fresh.id, old.id);
+    assert_eq!(fresh.run, second);
+    assert_eq!(
+        h.session.respond_approval(second, old.id, ApprovalDecision::Allow),
+        Err(ApprovalError::AlreadyAnswered)
+    );
+    assert_eq!(
+        h.session.respond_approval(first, fresh.id, ApprovalDecision::Allow),
+        Err(ApprovalError::Stale)
+    );
+    h.session.cancel();
+    let (events, reason) = h.finish();
+    assert_eq!(reason, FinishReason::Interrupted);
+    assert_eq!(resolutions(&events), [ApprovalOutcome::Cancelled]);
+    h.rt.block_on(h.session.shutdown());
+}
+
+#[test]
+fn allowlisted_commands_run_without_a_prompt() {
+    let mut h = harness_with(
+        vec![
+            run_call("r1", &marker_command("listed.txt")),
+            Script::new().text("done").stop(StopReason::EndTurn),
+        ],
+        |config| {
+            config.approve_commands = true;
+            config.run_commands = vec![marker_command("listed.txt")];
+        },
+    );
+    h.session.prompt("run it").unwrap();
+    let (events, reason) = h.finish();
+    assert_eq!(reason, FinishReason::Done);
+    assert!(no_requests(&events));
+    assert!(!tool_results(&events)[0].1);
+    assert!(h.dir.path().join("listed.txt").exists());
+    h.rt.block_on(h.session.shutdown());
+}
+
+#[test]
+fn a_command_that_is_not_the_exact_allowlisted_string_still_asks() {
+    let mut h = harness_with(
+        vec![
+            run_call("r1", "echo listed again"),
+            Script::new().text("x").stop(StopReason::EndTurn),
+        ],
+        |config| {
+            config.approve_commands = true;
+            config.run_commands = vec!["echo listed".into()];
+        },
+    );
+    let run = h.session.prompt("run it").unwrap();
+    let request = wait_for_request(&mut h);
+    assert_eq!(request.command, "echo listed again");
+    h.session
+        .respond_approval(run, request.id, ApprovalDecision::Deny)
+        .unwrap();
+    let (events, _) = h.finish();
+    assert!(tool_results(&events)[0].1);
+    h.rt.block_on(h.session.shutdown());
+}
+
+#[test]
+fn plan_mode_refuses_run_before_any_approval_is_requested() {
+    let mut h = approving(vec![
+        run_call("r1", "echo nope"),
+        Script::new().text("ok").stop(StopReason::EndTurn),
+    ]);
+    h.session.set_mode(Mode::Plan).unwrap();
+    h.session.prompt("run it").unwrap();
+    let (events, reason) = h.finish();
+    assert_eq!(reason, FinishReason::Done);
+    assert!(no_requests(&events));
+    let results = tool_results(&events);
+    assert!(
+        results[0].1
+            && results[0]
+                .0
+                .contains("Plan mode permits only read, search, plan and ask"),
+        "{results:?}"
+    );
+    h.rt.block_on(h.session.shutdown());
+}
+
+#[test]
+fn without_opt_in_unlisted_commands_keep_the_cli_behaviour() {
+    let mut h = harness_with(
+        vec![
+            run_call("r1", "echo hi"),
+            Script::new().text("ok").stop(StopReason::EndTurn),
+        ],
+        |config| config.run_commands = vec!["echo other".into()],
+    );
+    h.session.prompt("run it").unwrap();
+    let (events, _) = h.finish();
+    assert!(no_requests(&events));
+    assert!(tool_results(&events)[0].0.contains("needs user approval"));
+    h.rt.block_on(h.session.shutdown());
+}
+
+fn executed_commands(events: &[SessionEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::Agent {
+                event: AgentEvent::ToolResult { command, .. },
+                ..
+            } => command.as_ref().and_then(|command| command.executed.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn system_notes(provider: &ScriptedProvider) -> Vec<String> {
+    provider
+        .requests()
+        .iter()
+        .flat_map(|request| request.messages.iter())
+        .filter_map(|message| match message {
+            Message::System { content } => Some(content.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn poll_until(events: &mut SessionEvents, mut pred: impl FnMut(&SessionEvent) -> bool) -> Vec<SessionEvent> {
+    let deadline = Instant::now() + WAIT;
+    let mut seen = Vec::new();
+    loop {
+        match events.try_recv() {
+            Ok(event) => {
+                let hit = pred(&event);
+                seen.push(event);
+                if hit {
+                    return seen;
+                }
+            }
+            Err(TryRecvError::Empty) => {
+                assert!(Instant::now() < deadline, "timed out; saw {seen:#?}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(TryRecvError::Disconnected) => panic!("event stream closed; saw {seen:#?}"),
+        }
+    }
+}
+
+fn poll_finish(events: &mut SessionEvents) -> (Vec<SessionEvent>, FinishReason) {
+    let seen = poll_until(events, |event| {
+        matches!(
+            event,
+            SessionEvent::Agent {
+                event: AgentEvent::Finished(_),
+                ..
+            }
+        )
+    });
+    let Some(SessionEvent::Agent {
+        event: AgentEvent::Finished(summary),
+        ..
+    }) = seen.last().cloned()
+    else {
+        unreachable!()
+    };
+    (seen, summary.reason)
+}
+
+struct Opened {
+    rt: Runtime,
+    session: Session,
+    events: SessionEvents,
+}
+
+fn shell_runtime(home: &std::path::Path) -> RuntimeSettings {
+    let runtime = RuntimeSettings::new(
+        Paths::app_dirs(home.join("data"), home.join("config")),
+        CredentialStore::new(Arc::new(MemoryCredentialBackend::default())),
+    );
+    let mut settings = Settings::default();
+    settings.general.default_model = Some("mock-a".into());
+    settings.permissions.allow_shell = true;
+    runtime.save(&settings, 0).unwrap();
+    runtime
+}
+
+fn open_saved(runtime: &RuntimeSettings, workspace: &std::path::Path, scripts: Vec<Script>) -> Opened {
+    let provider = ScriptedProvider::new(scripts.into_iter().map(Script::build).collect());
+    let mut config = runtime
+        .host_config(
+            workspace,
+            ModelRegistry::from_toml_str(REGISTRY).unwrap(),
+            &SessionOverrides::default(),
+        )
+        .unwrap();
+    config.bare = true;
+    let scripted = provider.clone();
+    config.providers = Arc::new(move |_| Ok(scripted.clone()));
+    let rt = Runtime::new().unwrap();
+    let (session, events) = rt.block_on(Session::open(config, rt.handle().clone())).unwrap();
+    Opened { rt, session, events }
+}
+
+#[test]
+fn an_edited_command_runs_the_edited_text_and_the_model_sees_one_note() {
+    let original = marker_command("original.txt");
+    let edited = marker_command("edited.txt");
+    let mut h = approving(vec![
+        run_call("r1", &original),
+        Script::new().text("done").stop(StopReason::EndTurn),
+    ]);
+    let run = h.session.prompt("run it").unwrap();
+    let request = wait_for_request(&mut h);
+    h.session
+        .respond_approval(
+            run,
+            request.id,
+            ApprovalReply::Allow {
+                command: Some(edited.clone()),
+                remember: Remember::Session,
+            },
+        )
+        .unwrap();
+
+    let (events, reason) = h.finish();
+    assert_eq!(reason, FinishReason::Done);
+    assert!(h.dir.path().join("edited.txt").exists(), "the edited command ran");
+    assert!(
+        !h.dir.path().join("original.txt").exists(),
+        "the original command did not run"
+    );
+    assert_eq!(executed_commands(&events), vec![edited.clone()]);
+    let notes = system_notes(&h.provider);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains(&edited), "{notes:?}");
+    assert!(!notes[0].contains("original.txt"), "{notes:?}");
+    assert!(!notes[0].contains('\n') && !notes[0].contains("diff"), "{notes:?}");
+    assert_eq!(h.session.session_allowlist(), vec![edited]);
+    h.rt.block_on(h.session.shutdown());
+}
+
+#[test]
+fn session_scope_auto_allows_the_next_identical_call_until_it_is_removed() {
+    let command = marker_command("session.txt");
+    let mut h = approving(vec![
+        run_call("r1", &command),
+        run_call("r2", &command),
+        Script::new().text("done").stop(StopReason::EndTurn),
+        run_call("r3", &command),
+        Script::new().text("done").stop(StopReason::EndTurn),
+    ]);
+    let run = h.session.prompt("run it").unwrap();
+    let request = wait_for_request(&mut h);
+    h.session
+        .respond_approval(
+            run,
+            request.id,
+            ApprovalReply::Allow {
+                command: None,
+                remember: Remember::Session,
+            },
+        )
+        .unwrap();
+
+    let (events, reason) = h.finish();
+    assert_eq!(reason, FinishReason::Done);
+    assert!(
+        no_requests(&events),
+        "the second identical call must not ask: {events:#?}"
+    );
+    assert_eq!(executed_commands(&events), vec![command.clone(), command.clone()]);
+    assert_eq!(h.session.session_allowlist(), vec![command.clone()]);
+    assert!(h.session.remove_session_allowance(&command));
+    assert!(h.session.session_allowlist().is_empty());
+    assert!(!h.session.remove_session_allowance(&command));
+
+    let run = h.session.prompt("again").unwrap();
+    let request = wait_for_request(&mut h);
+    assert_eq!(request.command, command);
+    h.session
+        .respond_approval(run, request.id, ApprovalDecision::Deny)
+        .unwrap();
+    let (events, _) = h.finish();
+    assert_eq!(resolutions(&events), [ApprovalOutcome::Denied]);
+    h.rt.block_on(h.session.shutdown());
+}
+
+#[test]
+fn a_blank_edit_is_rejected_and_a_later_denial_still_runs_nothing() {
+    let mut h = approving(vec![
+        run_call("r1", &marker_command("blank.txt")),
+        Script::new().text("done").stop(StopReason::EndTurn),
+    ]);
+    let run = h.session.prompt("run it").unwrap();
+    let request = wait_for_request(&mut h);
+    assert_eq!(
+        h.session.respond_approval(
+            run,
+            request.id,
+            ApprovalReply::Allow {
+                command: Some("   ".into()),
+                remember: Remember::Session,
+            },
+        ),
+        Err(ApprovalError::EmptyCommand)
+    );
+    assert!(
+        h.events
+            .drain()
+            .iter()
+            .all(|event| !matches!(event, SessionEvent::ApprovalResolved { .. }))
+    );
+    assert!(h.session.session_allowlist().is_empty());
+    assert!(!h.dir.path().join("blank.txt").exists());
+
+    h.session
+        .respond_approval(run, request.id, ApprovalDecision::Deny)
+        .unwrap();
+    let (events, reason) = h.finish();
+    assert_eq!(reason, FinishReason::Done);
+    assert_eq!(resolutions(&events), [ApprovalOutcome::Denied]);
+    assert!(!h.dir.path().join("blank.txt").exists());
+    assert!(h.session.session_allowlist().is_empty());
+    h.rt.block_on(h.session.shutdown());
+}
+
+#[test]
+fn project_remember_without_a_settings_store_stays_pending() {
+    let mut h = approving(vec![
+        run_call("r1", &marker_command("nostore.txt")),
+        Script::new().text("done").stop(StopReason::EndTurn),
+    ]);
+    let run = h.session.prompt("run it").unwrap();
+    let request = wait_for_request(&mut h);
+    assert_eq!(
+        h.session.respond_approval(
+            run,
+            request.id,
+            ApprovalReply::Allow {
+                command: None,
+                remember: Remember::Project,
+            },
+        ),
+        Err(ApprovalError::NotPersisted)
+    );
+    assert_eq!(
+        h.session.forget_project_command("echo nowhere"),
+        Err(ApprovalError::NotPersisted)
+    );
+    assert!(h.session.session_allowlist().is_empty());
+    h.session
+        .respond_approval(run, request.id, ApprovalDecision::Allow)
+        .unwrap();
+    let (_, reason) = h.finish();
+    assert_eq!(reason, FinishReason::Done);
+    assert!(h.dir.path().join("nostore.txt").exists());
+    h.rt.block_on(h.session.shutdown());
+}
+
+#[test]
+fn project_scope_persists_and_a_new_session_auto_allows_the_same_command() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = home.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let runtime = shell_runtime(home.path());
+    let command = marker_command("project.txt");
+
+    let mut first = open_saved(
+        &runtime,
+        &workspace,
+        vec![
+            run_call("r1", &command),
+            Script::new().text("done").stop(StopReason::EndTurn),
+        ],
+    );
+    let run = first.session.prompt("run it").unwrap();
+    let request = request_of(&poll_until(&mut first.events, |event| {
+        matches!(event, SessionEvent::ApprovalRequested(_))
+    }));
+    first
+        .session
+        .respond_approval(
+            run,
+            request.id,
+            ApprovalReply::Allow {
+                command: None,
+                remember: Remember::Project,
+            },
+        )
+        .unwrap();
+    let (_, reason) = poll_finish(&mut first.events);
+    assert_eq!(reason, FinishReason::Done);
+    assert!(workspace.join("project.txt").exists());
+    assert_eq!(runtime.load().unwrap().commands_for(&workspace), vec![command.clone()]);
+    let user_file = std::fs::read_to_string(runtime.paths().config_file()).unwrap();
+    assert!(user_file.contains(&command), "{user_file}");
+    assert!(!ProjectDefaults::path_for(&workspace).exists());
+    first.rt.block_on(first.session.shutdown());
+
+    let mut second = open_saved(
+        &runtime,
+        &workspace,
+        vec![
+            run_call("r2", &command),
+            Script::new().text("done").stop(StopReason::EndTurn),
+            run_call("r3", &command),
+            Script::new().text("done").stop(StopReason::EndTurn),
+        ],
+    );
+    second.session.prompt("again").unwrap();
+    let (events, reason) = poll_finish(&mut second.events);
+    assert_eq!(reason, FinishReason::Done);
+    assert!(
+        no_requests(&events),
+        "a remembered project command must not ask: {events:#?}"
+    );
+    assert!(second.session.session_allowlist().is_empty());
+    assert!(
+        second.session.forget_project_command(&command).unwrap(),
+        "the persisted grant is removed"
+    );
+    assert!(runtime.load().unwrap().commands_for(&workspace).is_empty());
+
+    let run = second.session.prompt("once more").unwrap();
+    let request = request_of(&poll_until(&mut second.events, |event| {
+        matches!(event, SessionEvent::ApprovalRequested(_))
+    }));
+    assert_eq!(request.command, command);
+    second
+        .session
+        .respond_approval(run, request.id, ApprovalDecision::Deny)
+        .unwrap();
+    let (events, _) = poll_finish(&mut second.events);
+    assert_eq!(resolutions(&events), [ApprovalOutcome::Denied]);
+    second.rt.block_on(second.session.shutdown());
+}
+
+#[test]
+fn a_stale_project_revision_leaves_the_approval_pending_until_retried() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = home.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let runtime = shell_runtime(home.path());
+    let command = marker_command("stale.txt");
+    let mut opened = open_saved(
+        &runtime,
+        &workspace,
+        vec![
+            run_call("r1", &command),
+            Script::new().text("done").stop(StopReason::EndTurn),
+        ],
+    );
+    let run = opened.session.prompt("run it").unwrap();
+    let request = request_of(&poll_until(&mut opened.events, |event| {
+        matches!(event, SessionEvent::ApprovalRequested(_))
+    }));
+
+    let mut current = runtime.load().unwrap();
+    assert_eq!(current.revision, 1);
+    current.general.locale = Some("en".into());
+    runtime.save(&current, current.revision).unwrap();
+
+    assert_eq!(
+        opened.session.respond_approval(
+            run,
+            request.id,
+            ApprovalReply::Allow {
+                command: None,
+                remember: Remember::Project,
+            },
+        ),
+        Err(ApprovalError::RevisionConflict { expected: 1, actual: 2 })
+    );
+    assert!(!workspace.join("stale.txt").exists());
+    assert!(runtime.load().unwrap().commands_for(&workspace).is_empty());
+    assert!(
+        opened
+            .events
+            .drain()
+            .iter()
+            .all(|event| !matches!(event, SessionEvent::ApprovalResolved { .. }))
+    );
+
+    opened
+        .session
+        .respond_approval(
+            run,
+            request.id,
+            ApprovalReply::Allow {
+                command: None,
+                remember: Remember::Project,
+            },
+        )
+        .unwrap();
+    let (events, reason) = poll_finish(&mut opened.events);
+    assert_eq!(reason, FinishReason::Done);
+    assert_eq!(resolutions(&events), [ApprovalOutcome::Allowed]);
+    assert!(workspace.join("stale.txt").exists());
+    assert_eq!(runtime.load().unwrap().commands_for(&workspace), vec![command]);
+    assert!(!ProjectDefaults::path_for(&workspace).exists());
+    opened.rt.block_on(opened.session.shutdown());
 }

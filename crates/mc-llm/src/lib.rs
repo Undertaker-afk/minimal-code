@@ -1,4 +1,8 @@
-//! Streaming clients for Anthropic Messages, OpenAI Responses, and compatible chat APIs.
+//! Streaming clients for Anthropic Messages, OpenAI Responses, compatible chat APIs, and Ollama.
+
+mod ollama;
+
+pub use ollama::OllamaProvider;
 
 use std::{collections::BTreeMap, pin::Pin};
 
@@ -17,6 +21,9 @@ pub struct Caps {
     pub eager_streaming: bool,
     pub prompt_cache: bool,
     pub threads: bool,
+    /// Whether the model accepts image content blocks. Callers must check this before sending images so an
+    /// unsupported attachment is refused rather than silently dropped by a backend encoder.
+    pub vision: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -282,6 +289,7 @@ impl AnthropicProvider {
             caps: Caps {
                 eager_streaming: true,
                 prompt_cache: true,
+                vision: true,
                 ..Caps::default()
             },
         }
@@ -354,6 +362,7 @@ impl OpenAiResponsesProvider {
                 freeform_tools: true,
                 prompt_cache: true,
                 threads: true,
+                vision: true,
                 ..Caps::default()
             },
         }
@@ -492,6 +501,50 @@ fn block_text(block: &ContentBlock) -> Value {
         ContentBlock::Opaque(o) => o.value.clone(),
     }
 }
+
+/// OpenAI Responses uses a bare data-URL string in an `input_image` item.
+fn data_url(media_type: &str, data: &str) -> String {
+    format!("data:{media_type};base64,{data}")
+}
+
+/// Responses API block encoding. Text stays identical to the Anthropic form; images become `input_image`.
+fn responses_block(block: &ContentBlock) -> Value {
+    match block {
+        ContentBlock::Image { media_type, data } => {
+            json!({"type":"input_image","image_url":data_url(media_type, data)})
+        }
+        other => block_text(other),
+    }
+}
+
+/// Chat Completions accepts plain text as a string, but images require a multimodal content array. Switching
+/// only when a non-text block is present keeps text-only requests byte-stable while never dropping an image.
+fn compatible_content(blocks: &[ContentBlock]) -> Value {
+    if blocks.iter().all(|block| matches!(block, ContentBlock::Text(_))) {
+        let text = blocks
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Value::String(text);
+    }
+    Value::Array(
+        blocks
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text(t) => Some(json!({"type":"text","text":t})),
+                ContentBlock::Image { media_type, data } => {
+                    Some(json!({"type":"image_url","image_url":{"url":data_url(media_type, data)}}))
+                }
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
 fn cache_control(req: &Request, scope: CacheScope, i: Option<usize>) -> bool {
     req.cache_breakpoints.iter().any(|b| b.scope == scope && b.index == i)
 }
@@ -614,7 +667,7 @@ fn responses_request(req: &Request) -> Value {
     for m in &req.messages {
         match m {
             Message::User { content } => {
-                input.push(json!({"role":"user","content":content.iter().map(block_text).collect::<Vec<_>>()}))
+                input.push(json!({"role":"user","content":content.iter().map(responses_block).collect::<Vec<_>>()}))
             }
             Message::Assistant { content } => {
                 let mut standard = Vec::new();
@@ -632,7 +685,7 @@ fn responses_request(req: &Request) -> Value {
                                 input.push(json!({"type":"function_call","call_id":id,"name":name,"arguments":args.to_string()}));
                             }
                         }
-                        _ => standard.push(block_text(block)),
+                        _ => standard.push(responses_block(block)),
                     }
                 }
                 if !standard.is_empty() {
@@ -660,7 +713,8 @@ fn responses_request(req: &Request) -> Value {
                     input.push(json!({"type":typ,"call_id":result.tool_call_id,"output":result.content}));
                 }
                 if !content.is_empty() {
-                    input.push(json!({"role":"user","content":content.iter().map(block_text).collect::<Vec<_>>()}));
+                    input
+                        .push(json!({"role":"user","content":content.iter().map(responses_block).collect::<Vec<_>>()}));
                 }
             }
         }
@@ -701,36 +755,59 @@ fn compatible_request(req: &Request) -> Value {
     }
     for m in &req.messages {
         match m {
-        Message::User{content} => messages.push(json!({"role":"user","content":content.iter().filter_map(|b| if let ContentBlock::Text(t)=b {Some(t.as_str())} else {None}).collect::<Vec<_>>().join("\n")})),
-        Message::Assistant{content} => {
-            let text = content.iter().filter_map(|b| if let ContentBlock::Text(t)=b {Some(t.as_str())} else {None}).collect::<Vec<_>>().join("\n");
-            let calls = content.iter().filter_map(|b| match b {
-                ContentBlock::ToolUse { id, name, input } => Some(json!({"id":id,"type":"function","function":{"name":name,"arguments":input.to_string()}})),
-                _ => None,
-            }).collect::<Vec<_>>();
-            let mut message = json!({"role":"assistant","content":if text.is_empty() { Value::Null } else { Value::String(text) }});
-            if !calls.is_empty() { message["tool_calls"] = json!(calls); }
-            for opaque in content.iter().filter_map(|block| match block {
-                ContentBlock::Opaque(opaque) => opaque.value.as_object(),
-                _ => None,
-            }) {
-                if let Some(fields) = message.as_object_mut() {
-                    for (key, value) in opaque {
-                        if !matches!(key.as_str(), "role" | "content" | "tool_calls") {
-                            fields.insert(key.clone(), value.clone());
+            Message::User { content } => messages.push(json!({"role":"user","content":compatible_content(content)})),
+            Message::Assistant { content } => {
+                let text = content
+                    .iter()
+                    .filter_map(|b| {
+                        if let ContentBlock::Text(t) = b {
+                            Some(t.as_str())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let calls = content
+                    .iter()
+                    .filter_map(|b| match b {
+                        ContentBlock::ToolUse { id, name, input } => Some(
+                            json!({"id":id,"type":"function","function":{"name":name,"arguments":input.to_string()}}),
+                        ),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                let mut message = json!({"role":"assistant","content":if text.is_empty() { Value::Null } else { Value::String(text) }});
+                if !calls.is_empty() {
+                    message["tool_calls"] = json!(calls);
+                }
+                for opaque in content.iter().filter_map(|block| match block {
+                    ContentBlock::Opaque(opaque) => opaque.value.as_object(),
+                    _ => None,
+                }) {
+                    if let Some(fields) = message.as_object_mut() {
+                        for (key, value) in opaque {
+                            if !matches!(key.as_str(), "role" | "content" | "tool_calls") {
+                                fields.insert(key.clone(), value.clone());
+                            }
                         }
                     }
                 }
+                messages.push(message);
             }
-            messages.push(message);
-        },
-        Message::System{content} => messages.push(json!({"role":"system","content":content})),
-        Message::ToolResult{tool_call_id,content,..} => messages.push(json!({"role":"tool","tool_call_id":tool_call_id,"content":content})),
-        Message::ToolResults{results,content} => {
-            for result in results { messages.push(json!({"role":"tool","tool_call_id":result.tool_call_id,"content":result.content})); }
-            if !content.is_empty() { messages.push(json!({"role":"user","content":content.iter().filter_map(|b| if let ContentBlock::Text(t)=b {Some(t.as_str())} else {None}).collect::<Vec<_>>().join("\n")})); }
-        },
-    }
+            Message::System { content } => messages.push(json!({"role":"system","content":content})),
+            Message::ToolResult {
+                tool_call_id, content, ..
+            } => messages.push(json!({"role":"tool","tool_call_id":tool_call_id,"content":content})),
+            Message::ToolResults { results, content } => {
+                for result in results {
+                    messages.push(json!({"role":"tool","tool_call_id":result.tool_call_id,"content":result.content}));
+                }
+                if !content.is_empty() {
+                    messages.push(json!({"role":"user","content":compatible_content(content)}));
+                }
+            }
+        }
     }
     let tools=sorted_tools(req).into_iter().map(|t| json!({"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.schema,"strict":t.strict}})).collect::<Vec<_>>();
     let mut out = json!({"model":req.model,"messages":messages,"stream":true,"stream_options":{"include_usage":true},"tools":tools,"max_tokens":req.max_tokens});
@@ -1386,6 +1463,89 @@ mod tests {
         let out = decode_anthropic(&message_stop, &mut state).unwrap();
         assert!(out.contains(&Event::Stop(StopReason::MaxTokens)));
         assert!(!out.iter().any(|event| matches!(event, Event::ToolCallEnd { .. })));
+    }
+
+    fn image_req() -> Request {
+        let mut request = req();
+        request.messages = vec![Message::User {
+            content: vec![
+                ContentBlock::Text("describe".into()),
+                ContentBlock::Image {
+                    media_type: "image/png".into(),
+                    data: "YWJj".into(),
+                },
+            ],
+        }];
+        request
+    }
+
+    #[test]
+    fn anthropic_encodes_image_as_base64_source_block() {
+        let json = AnthropicProvider::request_json(&image_req());
+        assert_eq!(
+            json["messages"][0]["content"],
+            json!([
+                {"type":"text","text":"describe"},
+                {"type":"image","source":{"type":"base64","media_type":"image/png","data":"YWJj"}}
+            ])
+        );
+    }
+
+    #[test]
+    fn responses_encodes_image_as_input_image_data_url() {
+        let json = OpenAiResponsesProvider::request_json(&image_req());
+        assert_eq!(
+            json["input"][0]["content"],
+            json!([
+                {"type":"text","text":"describe"},
+                {"type":"input_image","image_url":"data:image/png;base64,YWJj"}
+            ])
+        );
+    }
+
+    #[test]
+    fn chat_completions_encodes_image_as_image_url_data_url() {
+        let json = OpenAiCompatibleProvider::request_json(&image_req());
+        assert_eq!(
+            json["messages"][1]["content"],
+            json!([
+                {"type":"text","text":"describe"},
+                {"type":"image_url","image_url":{"url":"data:image/png;base64,YWJj"}}
+            ])
+        );
+        // Images in tool-result notes must not be dropped either.
+        let mut request = req();
+        request.messages = vec![Message::ToolResults {
+            results: vec![],
+            content: vec![ContentBlock::Image {
+                media_type: "image/webp".into(),
+                data: "eA==".into(),
+            }],
+        }];
+        let json = OpenAiCompatibleProvider::request_json(&request);
+        assert_eq!(
+            json["messages"][1]["content"][0]["image_url"]["url"],
+            "data:image/webp;base64,eA=="
+        );
+    }
+
+    #[test]
+    fn text_only_content_stays_a_plain_string() {
+        let json = OpenAiCompatibleProvider::request_json(&req());
+        assert_eq!(json["messages"][1]["content"], "hi");
+    }
+
+    #[test]
+    fn vision_capability_is_explicit_and_defaults_off() {
+        assert!(!Caps::default().vision);
+        assert!(AnthropicProvider::new("k").caps("m").vision);
+        assert!(OpenAiResponsesProvider::new("k").caps("m").vision);
+        assert!(!OpenAiCompatibleProvider::new("http://h/v1", None).caps("m").vision);
+        let caps = Caps {
+            vision: true,
+            ..Caps::default()
+        };
+        assert!(caps.vision);
     }
 
     #[test]

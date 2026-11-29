@@ -4,6 +4,7 @@ use std::{fmt, sync::Arc, time::Instant};
 
 use futures_util::StreamExt;
 use mc_llm::{CacheBreakpoint, CacheScope, ContentBlock, Event, OpaqueBlock, Provider, Request, StopReason};
+use mc_patch::{JsonPatchStream, ParseError, ParseErrorKind, PatchEvent, Span};
 use mc_tokens::{LedgerEvent, ModelPrice, ModelRegistry, Tokenizer, Usage};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -11,7 +12,10 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     budget::{Budget, BudgetState},
     control::{AgentHandle, Control},
-    event::{AgentEvent, EventSink, FinishReason, InjectKind, ResultOrigin, RunSummary},
+    event::{
+        AgentEvent, EventSink, FinishReason, InjectKind, PREVIEW_BYTE_CAP, ResultOrigin, RunSummary, TokenCount,
+        ToolTokens,
+    },
     guard::{
         self, Disposition, MAX_CALLS_PER_MESSAGE, ParsedCall, RepeatGuard, RepeatVerdict, RepetitionConfig,
         RepetitionWatchdog, StreamKind, WatchdogFactory, loop_hint,
@@ -105,6 +109,9 @@ impl AgentConfig {
         } else {
             WireFormat::Responses
         };
+        // The registry is the source of truth for the model's tokenizer (§9.6). With one, per-tool counts are
+        // exact; without one they stay `Unknown` on the event while the ledger keeps its bytes/4 estimate.
+        cfg.tokenizer = Some(spec.tokenizer_kind()?.build()?);
         Ok(cfg)
     }
 }
@@ -113,12 +120,25 @@ impl AgentConfig {
 pub enum AgentError {
     /// `budget.max_usd` is set but the model has no price, so the cap could not be enforced.
     PriceRequired,
+    /// [`Agent::restore`] was given a transcript that breaks the tool-use invariant or whose turn stamps exceed
+    /// the restored turn count.
+    InvalidTranscript(String),
+}
+
+/// Session totals restored together with a transcript (see [`Agent::restore`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RestoredTotals {
+    /// Requests issued before the snapshot; the next request is `turns + 1`.
+    pub turns: u32,
+    pub usage: Usage,
+    pub usd: f64,
 }
 
 impl fmt::Display for AgentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::PriceRequired => f.write_str("a $ budget needs a model price"),
+            Self::InvalidTranscript(why) => write!(f, "invalid transcript: {why}"),
         }
     }
 }
@@ -137,6 +157,12 @@ struct Retries {
     truncation: u32,
 }
 
+/// Refusal for `edit` and `write` when workspace writes were not granted.
+///
+/// Plan mode has its own message and is checked first. The tools stay registered so the
+/// prompt-cache fingerprint does not change.
+pub const WRITE_DENIED: &str = "Writes are disabled until allow_write is granted.";
+
 /// One session: transcript, budget, ledger and the loop that advances them.
 pub struct Agent {
     provider: Arc<dyn Provider>,
@@ -146,6 +172,8 @@ pub struct Agent {
     prefix: FrozenPrefix,
     preamble_tokens: u32,
     plan_mode: bool,
+    /// `false` refuses `edit` and `write` at dispatch. Tool definitions stay registered.
+    allow_write: bool,
     replay_opaque_from: usize,
     transcript: Transcript,
     state: BudgetState,
@@ -176,6 +204,9 @@ impl Agent {
             prefix: FrozenPrefix { system, tools },
             preamble_tokens,
             plan_mode: false,
+            // Hosts that have not applied a user grant keep today's edit behaviour.
+            // `HostConfig::from_settings` turns this off when `allow_write` is denied.
+            allow_write: true,
             replay_opaque_from: 0,
             cfg,
             transcript: Transcript::new(),
@@ -200,8 +231,57 @@ impl Agent {
         Ok(())
     }
 
+    /// Replaces the conversation and session totals of an idle agent with saved ones, e.g. to resume a session
+    /// after a restart. Budgets keep counting from the restored totals. Opaque provider blocks are replayed, so
+    /// restore onto the model the transcript was recorded with. Rejects an invalid transcript and leaves the agent
+    /// unchanged.
+    pub fn restore(&mut self, transcript: Transcript, totals: RestoredTotals) -> Result<(), AgentError> {
+        transcript.check_valid().map_err(AgentError::InvalidTranscript)?;
+        if let Some(turn) = transcript.records().map(|(n, _)| n).max()
+            && turn > totals.turns + 1
+        {
+            return Err(AgentError::InvalidTranscript(format!(
+                "entry stamped with turn {turn} but only {} turns were issued",
+                totals.turns
+            )));
+        }
+        self.transcript = transcript;
+        self.state = BudgetState::default();
+        self.state.turns = totals.turns;
+        self.state.usage = totals.usage;
+        self.state.tokens = totals.usage.total_input() + u64::from(totals.usage.output);
+        self.state.usd = totals.usd;
+        self.replay_opaque_from = 0;
+        Ok(())
+    }
+
     pub fn set_plan_mode(&mut self, enabled: bool) {
         self.plan_mode = enabled;
+    }
+
+    /// When `allowed` is false, `edit` and `write` are refused at dispatch with [`WRITE_DENIED`].
+    ///
+    /// Tool definitions are unchanged, so the prompt-cache fingerprint stays stable. Plan mode
+    /// still wins when both apply: its message is returned first. Defaults to allowed.
+    pub fn set_allow_write(&mut self, allowed: bool) {
+        self.allow_write = allowed;
+    }
+
+    /// Append a system note the next request will see. The caller must hold the agent (session idle).
+    pub fn push_system_note(&mut self, note: impl Into<String>) {
+        let note = note.into();
+        if !note.is_empty() {
+            self.transcript.push(Entry::System(note));
+        }
+    }
+
+    /// Move notes queued during a run onto the transcript. Safe at a turn boundary and at run end.
+    pub fn flush_system_notes(&mut self) {
+        for note in self.control.take_system_notes() {
+            if !note.is_empty() {
+                self.transcript.push(Entry::System(note));
+            }
+        }
     }
 
     /// Remote control (cancel / steer / queue) for this agent's runs.
@@ -239,6 +319,7 @@ impl Agent {
 
     /// Appends `input` as a user message and runs until the model stops, the user interrupts or a budget trips.
     pub async fn run(&mut self, input: impl Into<String>, events: &EventSink) -> RunSummary {
+        self.transcript.set_turn(self.state.turns + 1);
         self.transcript.push(Entry::User(input.into()));
         self.drive(events).await
     }
@@ -250,6 +331,20 @@ impl Agent {
             return self.finish(FinishReason::Error("nothing to resume".into()), events);
         }
         self.drive(events).await
+    }
+
+    /// Appends `blocks` as a user message (text plus attachments) and runs until the model stops, the user
+    /// interrupts or a budget trips. Same lifecycle as [`run`](Self::run), without flattening content to text.
+    pub async fn run_blocks(&mut self, blocks: Vec<ContentBlock>, events: &EventSink) -> RunSummary {
+        self.transcript.set_turn(self.state.turns + 1);
+        self.transcript.push(Entry::UserBlocks(blocks));
+        self.drive(events).await
+    }
+
+    /// Whether the current model accepts image content. Checked before an attachment is submitted so an
+    /// unsupported image is refused instead of being dropped by a provider encoder.
+    pub fn supports_vision(&self) -> bool {
+        self.provider.caps(&self.cfg.model).vision
     }
 
     // ---- loop -----------------------------------------------------------------------------------------------
@@ -287,6 +382,8 @@ impl Agent {
     ) -> Option<FinishReason> {
         self.state.turns += 1;
         let turn = self.state.turns;
+        self.transcript.set_turn(turn);
+        self.flush_system_notes();
         self.emit_warnings(tx);
 
         let started = Instant::now();
@@ -429,7 +526,7 @@ impl Agent {
             return Some(FinishReason::Done);
         }
 
-        let (results, pause) = self.execute_calls(parsed, turn, cancel, tx).await;
+        let (results, pause, system_notes) = self.execute_calls(parsed, turn, cancel, tx).await;
         let notes = if cancel.is_cancelled() {
             Vec::new()
         } else {
@@ -446,6 +543,11 @@ impl Agent {
             notes
         };
         self.transcript.push(Entry::ToolResults { results, notes });
+        if !cancel.is_cancelled() {
+            for note in system_notes {
+                self.transcript.push(Entry::System(note));
+            }
+        }
         emit(tx, AgentEvent::TurnDone { turn, stop });
         if cancel.is_cancelled() {
             return Some(FinishReason::Interrupted);
@@ -460,7 +562,7 @@ impl Agent {
         let mut system = self.prefix.system.clone();
         if self.plan_mode {
             system.push(ContentBlock::Text(
-                "Plan mode: inspect and propose a plan. Workspace changes and shell commands are disabled.".into(),
+                "Plan mode: inspect and propose a plan. Workspace changes and shell commands are disabled. The plan tool can record checklist steps.".into(),
             ));
         }
         let mut cache_breakpoints = Vec::new();
@@ -536,10 +638,13 @@ impl Agent {
                         },
                     );
                     out.blocks.push(Block::Call(out.drafts.len()));
+                    // The parser exists only for `edit`. Every other tool pays an empty `Option`.
+                    let preview = (name == "edit").then(EditPreview::new);
                     out.drafts.push(Draft {
                         id,
                         name,
                         args: String::new(),
+                        preview,
                         ended: false,
                     });
                 }
@@ -555,14 +660,21 @@ impl Agent {
                     if let Some(w) = watchdog.as_mut() {
                         verdict = w.observe(StreamKind::ToolArgs, &id, &delta);
                     }
-                    if let Some(d) = out.drafts.iter_mut().rev().find(|d| d.id == id) {
-                        d.args.push_str(&delta);
-                    }
+                    let preview = match out.drafts.iter().rposition(|d| d.id == id) {
+                        Some(index) => out.drafts[index].push_args(&delta),
+                        None => Vec::new(),
+                    };
+                    emit_preview(tx, &id, preview);
                 }
                 Event::ToolCallEnd { id, .. } => {
-                    if let Some(d) = out.drafts.iter_mut().rev().find(|d| d.id == id) {
-                        d.ended = true;
-                    }
+                    let preview = match out.drafts.iter().rposition(|d| d.id == id) {
+                        Some(index) => {
+                            out.drafts[index].ended = true;
+                            out.drafts[index].finish_preview()
+                        }
+                        None => Vec::new(),
+                    };
+                    emit_preview(tx, &id, preview);
                 }
                 Event::Usage(u) => {
                     // Providers send partial usage (Anthropic: input first, output last); fields never
@@ -607,6 +719,7 @@ impl Agent {
         if parsed.is_empty() {
             return;
         }
+        let counter = Counter(self.cfg.tokenizer.clone());
         let results = parsed
             .iter()
             .map(|c| {
@@ -618,6 +731,8 @@ impl Agent {
                         text: INTERRUPTED_NOT_RUN.into(),
                         is_error: true,
                         origin: ResultOrigin::Interrupted,
+                        command: None,
+                        tokens: Some(tool_tokens(&counter, &c.args, INTERRUPTED_NOT_RUN)),
                     },
                 );
                 CallResult {
@@ -642,7 +757,7 @@ impl Agent {
         turn: u32,
         cancel: &CancellationToken,
         tx: &EventSink,
-    ) -> (Vec<CallResult>, Option<String>) {
+    ) -> (Vec<CallResult>, Option<String>, Vec<String>) {
         let cap = self.cfg.max_calls_per_message;
         let plan = guard::plan_message(&parsed, cap);
         let counter = Counter(self.cfg.tokenizer.clone());
@@ -661,7 +776,7 @@ impl Agent {
                     }
                     _ => cap_dropped += 1,
                 }
-                slots[i] = Some(self.answer(call, text, is_error, ResultOrigin::Guard, tx));
+                slots[i] = Some(self.answer(call, text, is_error, ResultOrigin::Guard, &counter, tx));
                 continue;
             }
             if let Some(err) = &call.parse_error {
@@ -669,14 +784,8 @@ impl Agent {
                 slots[i] = Some(self.reject(call, text, turn, &counter, tx));
                 continue;
             }
-            if self.plan_mode && !matches!(call.name.as_str(), "read" | "search") {
-                slots[i] = Some(self.reject(
-                    call,
-                    "Plan mode permits only read and search. Ask the user to switch to Build to make changes.".into(),
-                    turn,
-                    &counter,
-                    tx,
-                ));
+            if let Some(text) = self.dispatch_denial(&call.name) {
+                slots[i] = Some(self.reject(call, text, turn, &counter, tx));
                 continue;
             }
             let Some(tool) = self.registry.get(&call.name) else {
@@ -746,6 +855,8 @@ impl Agent {
                         text: result.text.clone(),
                         is_error: result.is_error,
                         origin: ResultOrigin::Tool,
+                        command: result.command.clone(),
+                        tokens: Some(tool_tokens(counter, &job.args, &result.text)),
                     },
                 );
                 result
@@ -764,18 +875,24 @@ impl Agent {
         }
 
         let mut interrupted = 0u32;
+        let mut system_notes = Vec::new();
         for (outcome, &i) in outcomes.into_iter().zip(&job_slot) {
             let call = &parsed[i];
             slots[i] = Some(match outcome {
-                Outcome::Done(r) => CallResult {
-                    id: call.id.clone(),
-                    text: r.text,
-                    is_error: r.is_error,
-                },
+                Outcome::Done(r) => {
+                    if let Some(note) = r.system_note {
+                        system_notes.push(note);
+                    }
+                    CallResult {
+                        id: call.id.clone(),
+                        text: r.text,
+                        is_error: r.is_error,
+                    }
+                }
                 Outcome::Interrupted { started } => {
                     interrupted += 1;
                     let text = if started { INTERRUPTED } else { INTERRUPTED_NOT_RUN };
-                    self.answer(call, text.into(), true, ResultOrigin::Interrupted, tx)
+                    self.answer(call, text.into(), true, ResultOrigin::Interrupted, &counter, tx)
                 }
             });
         }
@@ -783,14 +900,30 @@ impl Agent {
             self.ledger_guard(turn, "interrupted", interrupted, None);
         }
         let results = slots.into_iter().map(|s| s.expect("every call has a result")).collect();
-        (results, pause)
+        (results, pause, system_notes)
+    }
+
+    /// Why this call must not run. Plan mode is checked first so its message stays stable.
+    /// `edit` and `write` are then refused when workspace writes were not granted. `read`,
+    /// `search` and `run` are not write tools; `run` is omitted from the registry instead.
+    fn dispatch_denial(&self, name: &str) -> Option<String> {
+        if self.plan_mode && !allowed_in_plan(name) {
+            return Some(
+                "Plan mode permits only read, search, plan and ask. Ask the user to switch to Build to make changes."
+                    .into(),
+            );
+        }
+        if !self.allow_write && matches!(name, "edit" | "write") {
+            return Some(WRITE_DENIED.to_owned());
+        }
+        None
     }
 
     /// Result for a call that never ran because of an argument/tool error.
     fn reject(&self, call: &ParsedCall, text: String, turn: u32, counter: &Counter, tx: &EventSink) -> CallResult {
         let failed = ToolResult::error(text.clone());
         record_call(&*self.ledger, turn, &call.name, &call.args, &failed, counter);
-        self.answer(call, text, true, ResultOrigin::Rejected, tx)
+        self.answer(call, text, true, ResultOrigin::Rejected, counter, tx)
     }
 
     fn answer(
@@ -799,6 +932,7 @@ impl Agent {
         text: String,
         is_error: bool,
         origin: ResultOrigin,
+        counter: &Counter,
         tx: &EventSink,
     ) -> CallResult {
         emit(
@@ -809,6 +943,8 @@ impl Agent {
                 text: text.clone(),
                 is_error,
                 origin,
+                command: None,
+                tokens: Some(tool_tokens(counter, &call.args, &text)),
             },
         );
         CallResult {
@@ -832,7 +968,7 @@ impl Agent {
         }
         let usd = self.cfg.price.map(|p| p.cost_usd(&usage));
         self.state.record(&usage, usd);
-        let denom = usage.total_input();
+        let ratio = usage.cache_hit_ratio();
         self.ledger
             .record(LedgerEvent::Request(mc_tokens::ledger::RequestEvent {
                 turn,
@@ -841,7 +977,7 @@ impl Agent {
                 usd,
                 latency_ms: Some(latency_ms),
                 startup_tax: Some(self.preamble_tokens),
-                cache_hit_ratio: (denom > 0).then(|| usage.cache_read as f64 / denom as f64),
+                cache_hit_ratio: (usage.total_input() > 0).then_some(ratio),
             }));
         emit(tx, AgentEvent::Usage { turn, usage, usd });
         self.emit_warnings(tx);
@@ -887,8 +1023,25 @@ impl Agent {
 const INTERRUPTED: &str = "interrupted by user";
 const INTERRUPTED_NOT_RUN: &str = "interrupted by user; not run";
 
+/// Plan mode keeps read-only tools, questions and the checklist. Mutations stay denied at dispatch.
+fn allowed_in_plan(name: &str) -> bool {
+    matches!(name, "read" | "search" | "plan" | "ask")
+}
+
 fn emit(tx: &EventSink, event: AgentEvent) {
     let _ = tx.send(event);
+}
+
+fn emit_preview(tx: &EventSink, id: &str, events: Vec<PatchEvent>) {
+    for event in events {
+        emit(
+            tx,
+            AgentEvent::PatchPreview {
+                id: id.to_owned(),
+                event,
+            },
+        );
+    }
 }
 
 fn record_call(ledger: &dyn LedgerSink, turn: u32, tool: &str, args: &Value, result: &ToolResult, counter: &Counter) {
@@ -930,6 +1083,21 @@ impl Counter {
             None => (text.len() as u32).div_ceil(4),
         }
     }
+
+    /// Counts for the event stream. Without a tokenizer the count is explicitly `Unknown` rather than a guess;
+    /// the ledger still carries the bytes/4 estimate from [`Self::count`].
+    fn token_count(&self, text: &str) -> TokenCount {
+        match &self.0 {
+            Some(t) => TokenCount::known(t.count(text)),
+            None => TokenCount::Unknown,
+        }
+    }
+}
+
+/// Builds the counts emitted on a `ToolResult`. The same `Counter` feeds the ledger rows, so the two agree
+/// whenever a tokenizer is configured.
+fn tool_tokens(counter: &Counter, args: &Value, text: &str) -> ToolTokens {
+    ToolTokens::new(counter.token_count(&canonical_string(args)), counter.token_count(text))
 }
 
 // ---- stream bookkeeping ---------------------------------------------------------------------------------------
@@ -941,11 +1109,102 @@ enum Block {
     Call(usize),
 }
 
+/// Incremental `edit` preview. Dropped after a wire error, the byte cap, or [`EditPreview::finish`].
+///
+/// Failures become [`PatchEvent::Error`] and stop this preview only. The draft's `args` string, which execution
+/// parses, is never rewritten here. Tag lookup against the snapshot store is deferred: the loop has no store.
+struct EditPreview {
+    stream: JsonPatchStream,
+    stopped: bool,
+}
+
+impl EditPreview {
+    fn new() -> Self {
+        Self {
+            stream: JsonPatchStream::new(),
+            stopped: false,
+        }
+    }
+
+    fn feed(&mut self, delta: &str) -> Vec<PatchEvent> {
+        if self.stopped {
+            return Vec::new();
+        }
+        let used = self.stream.decoded().len();
+        if used.saturating_add(delta.len()) > PREVIEW_BYTE_CAP {
+            self.stopped = true;
+            return vec![preview_error(
+                used,
+                format!("edit preview stopped after {PREVIEW_BYTE_CAP} bytes"),
+            )];
+        }
+        match self.stream.feed(delta) {
+            Ok(events) => events,
+            Err(err) => {
+                self.stopped = true;
+                vec![preview_error(self.stream.decoded().len(), err.to_string())]
+            }
+        }
+    }
+
+    fn finish(mut self) -> Vec<PatchEvent> {
+        if self.stopped {
+            return Vec::new();
+        }
+        match self.stream.finish() {
+            Ok(events) => events,
+            Err(err) => vec![preview_error(self.stream.decoded().len(), err.to_string())],
+        }
+    }
+}
+
+/// A JSON or cap failure reported on the preview channel. `Unexpected` is the parser's generic kind; the
+/// message is the wire error, not an Appendix C parse line.
+fn preview_error(at: usize, message: String) -> PatchEvent {
+    PatchEvent::Error {
+        error: ParseError {
+            kind: ParseErrorKind::Unexpected,
+            message,
+            span: Span {
+                start_byte: at,
+                end_byte: at,
+                start_line: 1,
+                end_line: 1,
+            },
+        },
+    }
+}
+
 struct Draft {
     id: String,
     name: String,
     args: String,
+    /// `Some` only when `name` is `edit`.
+    preview: Option<EditPreview>,
     ended: bool,
+}
+
+impl Draft {
+    /// Appends `delta` to the real arguments and, for `edit`, returns any new preview events.
+    fn push_args(&mut self, delta: &str) -> Vec<PatchEvent> {
+        self.args.push_str(delta);
+        let Some(mut preview) = self.preview.take() else {
+            return Vec::new();
+        };
+        let events = preview.feed(delta);
+        if !preview.stopped {
+            self.preview = Some(preview);
+        }
+        events
+    }
+
+    /// Flushes the parser at the end of the call. A stopped preview yields nothing.
+    fn finish_preview(&mut self) -> Vec<PatchEvent> {
+        match self.preview.take() {
+            Some(preview) => preview.finish(),
+            None => Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

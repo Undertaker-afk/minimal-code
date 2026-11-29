@@ -1,10 +1,13 @@
 //! Events the loop emits to any front-end (GPUI app, headless JSON, ACP).
 
 use mc_llm::StopReason;
+use mc_patch::PatchEvent;
 use mc_tokens::Usage;
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::budget::BudgetKind;
+use crate::tool::CommandResult;
 
 /// Where the loop sends events. Unbounded so a slow UI can never stall the model stream; a dropped receiver is
 /// ignored.
@@ -23,6 +26,65 @@ pub enum ResultOrigin {
     Rejected,
 }
 
+/// Decoded patch text kept for one `edit` preview.
+///
+/// Past this the loop emits one [`PatchEvent::Error`] and drops the parser. The call still receives every
+/// argument byte; only the preview is bounded.
+pub const PREVIEW_BYTE_CAP: usize = 256 * 1024;
+
+/// Result-token threshold above which a tool row is flagged as expensive for the UI (PLAN.md §12.5).
+///
+/// This is a display hint only: the result text sent to the model is never changed.
+pub const EXPENSIVE_RESULT_TOKENS: u32 = 2_000;
+
+/// A token count attached to a tool call or result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenCount {
+    /// Exact count from the active model's tokenizer.
+    Known(u32),
+    /// No tokenizer is configured for the active model; only a bytes/4 estimate exists in the ledger.
+    Unknown,
+}
+
+impl TokenCount {
+    /// Builds a known count, saturating at `u32::MAX`.
+    pub fn known(count: usize) -> Self {
+        Self::Known(count.min(u32::MAX as usize) as u32)
+    }
+
+    /// The count when a tokenizer was available.
+    pub fn value(self) -> Option<u32> {
+        match self {
+            Self::Known(n) => Some(n),
+            Self::Unknown => None,
+        }
+    }
+
+    pub fn is_known(self) -> bool {
+        matches!(self, Self::Known(_))
+    }
+}
+
+/// Token counts for one tool call, carried on [`AgentEvent::ToolResult`] for the per-tool meter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolTokens {
+    /// Tokens in the canonical JSON of the call arguments.
+    pub call: TokenCount,
+    /// Tokens in the result text as it enters the transcript.
+    pub result: TokenCount,
+}
+
+impl ToolTokens {
+    pub fn new(call: TokenCount, result: TokenCount) -> Self {
+        Self { call, result }
+    }
+
+    /// True when the result exceeds [`EXPENSIVE_RESULT_TOKENS`]; a UI hint only, never model-visible.
+    pub fn is_expensive(&self) -> bool {
+        matches!(self.result, TokenCount::Known(n) if n > EXPENSIVE_RESULT_TOKENS)
+    }
+}
+
 /// Why a mid-run user message entered the transcript.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InjectKind {
@@ -33,7 +95,8 @@ pub enum InjectKind {
 }
 
 /// Why `run` returned.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FinishReason {
     /// The model finished without further tool calls.
     Done,
@@ -81,6 +144,17 @@ pub enum AgentEvent {
         id: String,
         delta: String,
     },
+    /// One streaming parse event for an `edit` call (PLAN.md §8.6, §12.3).
+    ///
+    /// Emitted only while that call's arguments stream, including the flush when the call ends. Other tools
+    /// do not build a parser. A preview error never fails the call; execution decides.
+    ///
+    /// [`PatchEvent::SectionStart`] carries the path and the header tag. Looking that tag up in the snapshot
+    /// store (current version, stale, unseen) is deferred: this loop does not hold the store.
+    PatchPreview {
+        id: String,
+        event: PatchEvent,
+    },
     /// Execution of the call started (dependencies settled).
     ToolRunning {
         id: String,
@@ -98,6 +172,11 @@ pub enum AgentEvent {
         text: String,
         is_error: bool,
         origin: ResultOrigin,
+        /// Typed facts for developer command tools; `None` for other tools and guarded results.
+        command: Option<CommandResult>,
+        /// Token counts for the call arguments and result; `None` when the producer cannot count them.
+        /// Never changes the text sent to the model.
+        tokens: Option<ToolTokens>,
     },
     /// Provider usage for one request.
     Usage {

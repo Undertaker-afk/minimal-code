@@ -1,0 +1,30 @@
+[package]
+name = "mc-settings"
+description = "Shared platform paths, typed TOML preferences, credential references, the OS credential store and validated atomic saves"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# Real OS credential store (Windows Credential Manager, macOS Keychain, Linux Secret Service) via `keyring`.
+# Without it the crate stays dependency-light and `OsCredentialBackend` reports the store as unavailable.
+os-keyring = ["dep:keyring"]
+
+[dependencies]
+serde = { version = "1.0.228", features = ["derive"] }
+tempfile = "3.27.0"
+thiserror = "2.0.17"
+toml = "0.9.8"
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6.3", optional = true, default-features = false, features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", optional = true, default-features = false, features = ["apple-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.3", optional = true, default-features = false, features = ["async-secret-service", "async-io", "crypto-rust"] }
+
+[lints]
+workspace = true

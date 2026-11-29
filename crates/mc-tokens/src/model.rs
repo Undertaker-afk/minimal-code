@@ -7,11 +7,12 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, TokenError};
-use crate::tokenizer::TiktokenEncoding;
+use crate::tokenizer::{ClaudeEstimator, TiktokenEncoding, TiktokenTokenizer, Tokenizer};
 
 /// Per-million-token price in USD.
 pub type PricePerMillionTokens = f64;
@@ -72,6 +73,14 @@ impl TokenizerKind {
             Self::Tiktoken(TiktokenEncoding::O200kBase) => "o200k_base",
             Self::Tiktoken(TiktokenEncoding::Cl100kBase) => "cl100k_base",
             Self::Claude => "claude",
+        }
+    }
+
+    /// Builds the tokenizer a configured model uses, shared behind an `Arc`.
+    pub fn build(&self) -> Result<Arc<dyn Tokenizer>> {
+        match self {
+            Self::Tiktoken(enc) => Ok(Arc::new(TiktokenTokenizer::new(*enc)?)),
+            Self::Claude => Ok(Arc::new(ClaudeEstimator::new()?)),
         }
     }
 }
@@ -240,6 +249,16 @@ pub fn cost(spec: &ModelSpec, usage: &crate::ledger::Usage) -> Option<f64> {
 mod tests {
     use super::*;
     use crate::ledger::Usage;
+
+    #[test]
+    fn tokenizer_kind_builds_working_tokenizers() {
+        let tiktoken = TokenizerKind::Tiktoken(TiktokenEncoding::Cl100kBase).build().unwrap();
+        assert_eq!(tiktoken.name(), "cl100k_base");
+        assert!(tiktoken.count("hello world") > 0);
+        let claude = TokenizerKind::Claude.build().unwrap();
+        assert_eq!(claude.name(), "claude");
+        assert!(claude.count("hello world") > 0);
+    }
 
     #[test]
     fn parse_registry_toml() {

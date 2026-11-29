@@ -2,17 +2,45 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use mc_agent::{Agent, AgentConfig, Budget, NullLedger};
+use mc_changes::{ChangeLog, UncommittedChange};
 use mc_llm::Provider;
 use mc_tokens::{ModelRegistry, ModelSpec};
+use mc_tools::RunApproval;
 
 use crate::{
+    capture,
+    checklist::ChecklistBoard,
     provider::{ProviderFactory, default_provider_factory},
-    tools::workspace_registry,
+    question::AskResponder,
+    title::{ModelTitleGenerator, TitleGenerator},
+    tools::{ToolGrants, Workspace},
 };
+
+/// Failure while persisting a project command grant (PLAN.md §19, §23.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectStoreError {
+    /// The settings document changed since this session read it. Nothing was written.
+    RevisionConflict {
+        /// Revision this session tried to replace.
+        expected: u64,
+        /// Revision found on disk.
+        actual: u64,
+    },
+    /// The grant could not be saved.
+    Failed,
+}
+
+/// User-owned per-project command allowlist. Project defaults cannot implement this.
+pub trait ProjectCommandStore: Send + Sync {
+    /// Persist `command` as an exact grant for this session's workspace.
+    fn remember(&self, command: &str) -> Result<(), ProjectStoreError>;
+    /// Remove `command` from the persisted grant. `Ok(false)` when it was absent.
+    fn forget(&self, command: &str) -> Result<bool, ProjectStoreError>;
+}
 
 /// Project instruction files, first match wins (relative to the workspace root).
 const INSTRUCTION_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
@@ -36,8 +64,25 @@ pub struct HostConfig {
     pub max_usd: Option<f64>,
     /// Exact shell commands the `run` tool may execute. Empty = the tool is not registered.
     pub run_commands: Vec<String>,
+    /// Session hosts only: register `run` even without an allowlist and ask the user, through
+    /// [`SessionEvent::ApprovalRequested`](crate::SessionEvent::ApprovalRequested), before any command that is not
+    /// in `run_commands` (PLAN.md §22.1.2). Off by default: the CLI keeps its allowlist-only behaviour.
+    pub approve_commands: bool,
+    /// Model id for the optional `title` role (PLAN.md §21.9). `None` keeps titles local; no network call.
+    pub title_model: Option<String>,
     /// How providers are created. Defaults to [`default_provider_factory`].
     pub providers: ProviderFactory,
+    /// When set, `Remember::Project` writes exact commands here. Absent for allowlist-only hosts.
+    pub project_grants: Option<Arc<dyn ProjectCommandStore>>,
+    /// Workspace edits. [`HostConfig::new`] leaves this on so the CLI, the TUI and tests keep
+    /// editing files. [`HostConfig::from_settings`] copies the user `allow_write` grant, which
+    /// defaults to denied. The tools stay registered either way; dispatch refuses them when this
+    /// is false (see [`mc_agent::WRITE_DENIED`]).
+    pub allow_write: bool,
+    /// Network tools. None are registered today ([`crate::tools::NETWORK_TOOLS`] is empty), so
+    /// this grant does not change the tool list. A future network tool is omitted when this is
+    /// false. `run` is not a network tool.
+    pub allow_network: bool,
 }
 
 impl HostConfig {
@@ -49,7 +94,14 @@ impl HostConfig {
             bare: false,
             max_usd: None,
             run_commands: Vec::new(),
+            approve_commands: false,
+            title_model: None,
             providers: default_provider_factory(),
+            project_grants: None,
+            // Explicit: a settings-built host copies PermissionSettings, whose default is denied.
+            // Local hosts (CLI, TUI, desktop callers of `new`, tests) keep edits on.
+            allow_write: true,
+            allow_network: false,
         }
     }
 
@@ -84,7 +136,13 @@ pub struct AgentHost {
     instructions: Option<String>,
     max_usd: Option<f64>,
     run_commands: Vec<String>,
+    allow_write: bool,
+    allow_network: bool,
     providers: ProviderFactory,
+    /// Built once here (off the UI thread in the session constructors). `None` means local fallback titles.
+    title_generator: Option<Arc<dyn TitleGenerator>>,
+    changes: Arc<Mutex<ChangeLog>>,
+    checklist: Arc<ChecklistBoard>,
 }
 
 impl AgentHost {
@@ -98,6 +156,16 @@ impl AgentHost {
                 .iter()
                 .find_map(|p| std::fs::read_to_string(config.root.join(p)).ok())
         };
+        // An unavailable title model is not fatal: fall back to the prompt without a network call.
+        let title_generator = config.title_model.as_deref().and_then(|model| {
+            let spec = config.registry.models.get(model)?;
+            match (config.providers)(spec) {
+                Ok(provider) => {
+                    Some(Arc::new(ModelTitleGenerator::new(model.to_owned(), provider)) as Arc<dyn TitleGenerator>)
+                }
+                Err(_) => None,
+            }
+        });
         Ok(Self {
             root: config.root,
             registry: config.registry,
@@ -105,8 +173,46 @@ impl AgentHost {
             instructions,
             max_usd: config.max_usd,
             run_commands: config.run_commands,
+            allow_write: config.allow_write,
+            allow_network: config.allow_network,
             providers: config.providers,
+            title_generator,
+            changes: Arc::new(Mutex::new(ChangeLog::new())),
+            checklist: Arc::new(ChecklistBoard::new()),
         })
+    }
+
+    pub(crate) fn checklist(&self) -> &Arc<ChecklistBoard> {
+        &self.checklist
+    }
+
+    /// Successful `edit` and `write` effects, in apply order.
+    pub fn uncommitted_changes(&self) -> Vec<UncommittedChange> {
+        capture::lock(&self.changes).project()
+    }
+
+    /// Drops one call from the projection. Does not read or write workspace files.
+    ///
+    /// This is not undo. Restoring bytes is [`crate::Session::undo_call`].
+    pub fn rollback_uncommitted(&self, call_id: &str) -> Vec<UncommittedChange> {
+        capture::lock(&self.changes).rollback_call(call_id)
+    }
+
+    /// Drops one path from a call's projection. Does not read or write workspace files.
+    ///
+    /// This is not undo. Restoring one file is [`crate::Session::undo_path`].
+    pub fn rollback_uncommitted_path(&self, call_id: &str, relative_path: &str) -> Option<UncommittedChange> {
+        capture::lock(&self.changes).rollback_path(call_id, relative_path)
+    }
+
+    /// Restores one call, or one of its paths, then drops those records.
+    /// The session holds its state lock for the duration.
+    pub(crate) fn undo_recorded(
+        &self,
+        call_id: &str,
+        path: Option<&str>,
+    ) -> Result<crate::undo::UndoReport, crate::undo::UndoFailure> {
+        crate::undo::restore(&self.changes, &self.root, call_id, path)
     }
 
     pub fn root(&self) -> &Path {
@@ -135,8 +241,32 @@ impl AgentHost {
         self.registry.models.keys().cloned().collect()
     }
 
+    /// Optional generator for the `title` role; `None` means local fallback titles.
+    pub fn title_generator(&self) -> Option<Arc<dyn TitleGenerator>> {
+        self.title_generator.clone()
+    }
+
     /// Builds the provider (may read files and the environment) and the tools, then the [`Agent`].
     pub fn build_agent(&self) -> Result<Agent, String> {
+        self.build_agent_with(None)
+    }
+
+    /// Like [`build_agent`](Self::build_agent) with an explicit `run` approval policy that replaces the
+    /// `run_commands` allowlist (the policy is responsible for honouring it).
+    ///
+    /// `ask` stays unregistered. Sessions use [`build_agent_with_ask`](Self::build_agent_with_ask).
+    pub fn build_agent_with(&self, approval: Option<Arc<dyn RunApproval>>) -> Result<Agent, String> {
+        self.build_agent_with_ask(approval, None)
+    }
+
+    /// Like [`build_agent_with`](Self::build_agent_with) and registers `ask` when `ask` is `Some`.
+    ///
+    /// `None` is the CLI and TUI path: the tool is absent, so a prompt cannot wait for a person.
+    pub(crate) fn build_agent_with_ask(
+        &self,
+        approval: Option<Arc<dyn RunApproval>>,
+        ask: Option<Arc<dyn AskResponder>>,
+    ) -> Result<Agent, String> {
         let provider = (self.providers)(self.spec())?;
         let mut cfg = AgentConfig::from_registry(&self.registry, &self.model, self.instructions.clone())
             .map_err(|e| e.to_string())?;
@@ -144,8 +274,37 @@ impl AgentHost {
             max_usd: self.max_usd,
             ..Budget::default()
         };
-        let tools = workspace_registry(&self.root, self.run_commands.clone())?;
-        Agent::new(provider, tools, cfg, Arc::new(NullLedger)).map_err(|e| e.to_string())
+        let grants = ToolGrants {
+            allow_write: self.allow_write,
+            allow_network: self.allow_network,
+        };
+        let tools = match approval {
+            Some(approval) => Workspace::with_grants(
+                &self.root,
+                Some(approval),
+                Arc::clone(&self.changes),
+                Arc::clone(&self.checklist),
+                grants,
+                ask,
+            )?,
+            None => {
+                let approval = (!self.run_commands.is_empty()).then(|| {
+                    Arc::new(crate::tools::ApprovedCommands(self.run_commands.clone())) as Arc<dyn RunApproval>
+                });
+                Workspace::with_grants(
+                    &self.root,
+                    approval,
+                    Arc::clone(&self.changes),
+                    Arc::clone(&self.checklist),
+                    grants,
+                    ask,
+                )?
+            }
+        }
+        .into_registry();
+        let mut agent = Agent::new(provider, tools, cfg, Arc::new(NullLedger)).map_err(|e| e.to_string())?;
+        agent.set_allow_write(self.allow_write);
+        Ok(agent)
     }
 
     /// First half of a model switch: resolves the spec and builds the provider. Blocking; safe to run on any

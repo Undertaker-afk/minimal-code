@@ -2686,6 +2686,77 @@ Keep the receiver alive across turns. The event queue is currently unbounded, so
 and batch text redraws rather than letting events accumulate while a chat is in the background.
 The offline API acceptance fixtures are in `crates/mc-runtime/tests/session.rs`.
 
+#### 22.1.2 Backend requirements from desktop integration
+
+The next desktop milestone is one live Build turn with an approved command, a structured result, and a reviewable
+uncommitted change. Keep the contracts platform neutral and expose them through `mc-runtime`.
+
+1. **Runtime approvals.** Emit a typed request with session and run identity, request ID, tool, exact command or
+   target, and working directory. Resolve it once through the session. Denial, cancellation, or session closure
+   releases the waiting call without executing it. Reject late and duplicate responses. Keep Plan mode read-only.
+2. **Changes and Undo.** Emit call ID, workspace-relative paths, change kind and a bounded unified diff for
+   committed tool edits during a run. Share display types with `mc-review` where compatible and label the
+   uncommitted source separately. Undo checks the current file against the recorded post-edit version and reports
+   conflicts before restoring anything. Scope the first slice to edit and write. Track shell side effects separately
+   once shell checkpoints exist.
+3. **Command results.** Add typed exit code, elapsed time and truncation status alongside the rendered output.
+   Distinguish cancellation, jobs still running and errors before process launch from a completed exit code.
+4. **Settings and credentials.** Wire `HostConfig` into `mc-settings`. The backend owns the platform credential
+   resolver and save/delete operations. The desktop owns credential entry and presents success or failure without
+   storing secret values in preferences or displaying them in events. Desktop theme rendering can ignore accent color.
+   *Implemented:* `mc_runtime::RuntimeSettings` (user, project `.mc/config.toml` and session layers; `host_config`,
+   `HostConfig::from_settings`, `save_credential`, `delete_credential`, `resolve_credential`, `credential_status`,
+   `set_provider_api_key`). `mc_settings::CredentialStore` resolves `env` references and `store` references (OS
+   keychain through `keyring`, feature `os-keyring`; env fallback `MC_API_KEY_<ACCOUNT>`) and returns the typed
+   `CredentialError::StoreUnavailable` when no secure store exists. `SecretString` redacts `Debug` and `Display` and
+   has no `Serialize`. Open: `allow_write` and `allow_network` grants are not enforced through `HostConfig` yet.
+5. **Provider and model metadata.** Map provider kind explicitly to the protocol adapter, including Ollama and
+   compatible custom endpoints. Merge a model catalog such as Models.dev with explicit local overrides for context,
+   price, tokenizer and edit format. Show unavailable metadata as unknown. A user-triggered connection probe reports
+   authentication, endpoint and protocol failures separately.
+   *Implemented:* `adapter_for` maps `ProviderKind` to `ProtocolAdapter` (Anthropic Messages, OpenAI Responses,
+   OpenAI Chat Completions, Ollama, custom compatible). The URL is not consulted; OpenAI requires an explicit
+   `OpenAiApi`. `Catalog` parses a Models.dev document from the bundled sample or a cache file. Network fetch is
+   off unless `FetchPolicy.enabled`. Missing context, price, tokenizer and edit format stay `Known::Unknown`.
+   Local JSON and `models.toml` overrides replace only fields that are present. `probe_connection` and
+   `probe_saved_provider` (via `RuntimeSettings::provider_api_key`) return DNS, connect, TLS, timeout, HTTP status,
+   authentication (401/403), wrong protocol, and model-not-found separately, with latency. Ollama is
+   `mc_llm::OllamaProvider`.
+6. **Conversation controls and storage.** Surface steer, queue and resume on the session with explicit run state.
+   Persist chat metadata and transcript separately from task history, including reopen, list, title and delete.
+   Connect `HistoryStore` to SQLite and test restart recovery for both paths.
+   *Controls (done, `mc-runtime`):* each run moves through `RunState`:
+   `running ⇄ awaiting_approval` and `running ⇄ awaiting_input` (a pending question), then
+   `cancelling → finished | cancelled | failed`. Every change is a
+   `SessionEvent::RunState`, and the terminal state comes directly before `Finished`. An illegal call returns a
+   typed `SessionError`: `NotRunning`, `Cancelling`, `InvalidTransition`, `EmptyInput` or a queue error.
+   `steer` reaches the running turn after the current tool results, including while a tool awaits approval or a question.
+   `queue` starts follow-ups in order once a run finishes, and the queue can be listed, reordered, removed or cleared.
+   A cancel or a failed run holds the queue until `release_queue`.
+   `SessionSnapshot` (serde) holds the committed transcript, with stable `(seq, run, turn)` per entry, plus the runs,
+   queue, model, mode and totals. It goes to a `SessionSnapshotStore` from a background task at open, at run start
+   and end, and after queue, mode and model changes. `Session::resume` keeps session, run and turn IDs.
+   It rejects a mismatched workspace, an unknown model or an inconsistent snapshot.
+   A run cut off mid-flight comes back `failed`, with its prompt queued and the queue held.
+   Deferred: queued attachments, mid-run (per-turn) snapshots, persisting uncommitted changes across resume, and
+   incremental snapshot deltas instead of full clones.
+   *Storage (done, `mc-runtime`):* `SqliteChatStore` (`CHATS_MODULE`, `chats` + append-only `chats_transcript` keyed by
+   `(chat_id, seq)` with `run_id` and `turn`) implements `SessionSnapshotStore` plus workspace-filtered/paged `list`,
+   `rename`, `set_archived`, `set_model`, cascade `delete`, and `reopen`; `SqliteHistoryStore` implements
+   `mc_task_history::HistoryStore` on `mc_db::history::MODULE` with restart-recovery tests for both paths.
+7. **Attachments and task interaction.** Add typed text/file/image inputs with size and capability checks.
+   Follow with structured questions and replies, checklist events, and live task history events for delegated
+   and background runs.
+
+   The attachment half is implemented: `mc-attach` supplies a typed `UserInput` (text, workspace file reference
+   resolved through the `mc-fs` path policy, image sniffed by magic bytes), `AttachmentLimits` (per-file bytes,
+   total bytes, image count, pixel dimensions) and typed errors that name both limit and actual value. Missing
+   vision capability is refused before dispatch as `AttachmentError::Unsupported`. `mc-llm` encodes images for
+   each backend (Anthropic image blocks, Responses `input_image`, Chat Completions `image_url` data URLs), and
+   `Session::submit` exposes bounded attachment turns through `mc-runtime`. Structured questions and checklist
+   events are implemented (`ask` / `QuestionAsked` / `answer_question`, `plan` / `ChecklistChanged`). Live task
+   history events remain deferred.
+
 ### 22.2 ACP agent
 
 - `agent-client-protocol` 5.6.x (Apache-2.0), pinned.
@@ -2785,17 +2856,32 @@ from a fresh build. Record the build revision, model, outcome and token usage wi
 ### 23.3 Layout
 
 ```text
-<app data>/minimal-code/          (Windows %APPDATA%, macOS ~/Library/Application Support, Linux ~/.local/share)
+<data root>/minimal-code/         (Windows %LOCALAPPDATA%, macOS ~/Library/Application Support, Linux $XDG_DATA_HOME or ~/.local/share)
+  minimal.db                      SQLite state: sessions, tasks, reviews, integration journal and indexes
+  artifacts/                      large transcripts, command logs and diff bodies referenced by the database
   blobs/                          content-addressed chunks (BLAKE3), LZ4 — shared by all projects
   projects/<id>/
     kb/                           project KB (unless shared in-repo as .mc/kb/)
     scratch/                      project scratchpad
     sessions/<sid>/               events.lz4, kb/, scratch/, out/
-  index.sqlite                    sessions, FTS, settings cache, blob refcounts
 ```
 
-In the repository, only by choice: `AGENTS.md`, `.mc/settings.json`, `.mc/kb/` (shared KB), `.mc/agents/`,
-`.agents/skills/`.
+User preferences live in `config.toml` under `%APPDATA%\minimal-code` on Windows,
+`~/Library/Application Support/minimal-code` on macOS and `$XDG_CONFIG_HOME/minimal-code` (default
+`~/.config/minimal-code`) on Linux. Store model defaults, provider definitions, theme and keybindings there.
+Use credential references in TOML and resolve keys from the OS credential store or environment. Keep mutable
+session state, task history, findings, integration intents and artifact indexes in `minimal.db`.
+
+Share path resolution across CLI, TUI and GPUI. Support an explicit data/config root for tests and portable
+installs. Write settings with validated atomic replacement. Confirm that readers never observe partial TOML
+and that stale writers receive a conflict. Explicit session overrides take precedence over project defaults
+and user defaults. Project defaults cannot grant permissions, activate credentials or redefine trusted providers.
+Shareable repository files include `.mc/config.toml`, `AGENTS.md`, `.mc/kb/`, `.mc/agents/` and `.agents/skills/`.
+
+Start with bundled SQLite and versioned transactional migrations. Keep the database and its SQLite sidecars
+on the same local filesystem. Treat large content as an artifact when it can be streamed independently.
+Measure durable bytes, index overhead and restart/query latency before adding compression or considering a
+different embedded store.
 
 ### 23.4 Retention, quotas, integrity
 

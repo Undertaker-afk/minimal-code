@@ -90,11 +90,33 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 
 ## Frontend and verification
 
+- [X] Implement one-shot live approval requests and responses, with cancellation and late-response tests ([approvals](crates/mc-runtime/src/approval.rs)).
+- [X] Let an approval edit the command and remember it for the session or the project ([approval](crates/mc-runtime/src/approval.rs)).
+- [X] Emit uncommitted edit/write diffs and provide version-checked Undo with conflict reporting ([changes](crates/mc-changes), [undo](crates/mc-undo)).
+- [X] Emit `ChangesUpdated` and restore files from the session with `undo_call` / `undo_path` ([session undo](crates/mc-runtime/src/undo.rs)).
+- [X] Expose command exit code, elapsed time and truncation as typed runtime data ([run](crates/mc-tools/src/run.rs)).
+- [X] Connect runtime provider setup to TOML settings and add OS credential resolve/save/delete ([settings](crates/mc-runtime/src/settings.rs), [credentials](crates/mc-settings/src/credential_store.rs)).
+- [X] Map provider kinds and external model metadata to runtime protocol and model configuration ([catalog](crates/mc-runtime/src/catalog.rs)).
+- [X] Add an explicit provider connection probe with typed diagnostics ([probe](crates/mc-runtime/src/probe.rs)).
+- [X] Expose explicit run state, steer, a follow-up queue and resume through the session facade ([session](crates/mc-runtime/src/session.rs), [snapshot](crates/mc-runtime/src/snapshot.rs), [tests](crates/mc-runtime/tests/controls.rs)).
+- [X] Continue a stopped run from the session facade (`/continue`) and skip a repeated `/v1` or `/api` on API-root URLs ([continue](crates/mc-runtime/src/session.rs), [catalog](crates/mc-runtime/src/catalog.rs), [composer](crates/mc-runtime/src/composer.rs)).
+- [X] Persist and restore chats and wire `HistoryStore` to SQLite ([chat store](crates/mc-runtime/src/chat_store.rs), [history store](crates/mc-runtime/src/history_store.rs)).
+- [X] Search stored chats with FTS5 and title them from the first turn via an optional title model role ([chat store](crates/mc-runtime/src/chat_store.rs), [titles](crates/mc-runtime/src/title.rs), [fixtures](crates/mc-runtime/tests/titles.rs)).
+- [X] Validate and submit bounded file and image attachments ([attachment types](crates/mc-attach/src/lib.rs), [session submission](crates/mc-runtime/src/session.rs)).
+- [X] Share slash command metadata and validated `@` workspace completion with every front-end ([composer](crates/mc-runtime/src/composer.rs), B7).
+- [ ] Migrate `mc-tui` (`composer.rs`, `input.rs`, `state.rs`) and `mc-cli` (`main.rs`) to `mc_runtime::composer` — their owner does this.
+- [ ] Expose questions, checklist updates and live task history through session events. *Partial:* questions (`ask`, `QuestionAsked`, `answer_question`) and checklist updates are done; live task history is still open.
+- [X] Expose the `plan` tool and revision-checked checklist updates (`ChecklistChanged`, `checklist()`, `edit_checklist`) and restore them from the snapshot ([checklist](crates/mc-checklist), [session](crates/mc-runtime/src/session.rs)).
+- [X] Expose per-tool token counts, cache-hit ratios with best-effort miss causes and expensive-result hints ([agent events](crates/mc-agent/src/event.rs), [session](crates/mc-runtime/src/session.rs), [token ledger](crates/mc-tokens/src/ledger.rs)).
+- [X] Stream `edit` argument deltas through the patch parser and keep the latest preview on the desktop tool row ([agent](crates/mc-agent/src/agent.rs), [events](crates/mc-agent/src/event.rs), [desktop](crates/mc-runtime/src/desktop.rs)). Store tag checks (stale, unseen, current version) are deferred.
+- [X] Queue file and image attachments on follow-ups and enforce `allow_write` / `allow_network` without changing tool definitions ([session](crates/mc-runtime/src/session.rs), [snapshot](crates/mc-runtime/src/snapshot.rs), [settings](crates/mc-runtime/src/settings.rs), B13).
+
 - [X] Build the GPUI frontend crate with a sidebar, chat view and composer ([frontend](crates/mc-frontend/src/main.rs)).
 - [X] Provide activity indicators using mock data ([activity](crates/mc-frontend/src/activity.rs)).
 - [ ] Connect GPUI to live core events, model selection, permissions and session state.
 - [X] Extract shared provider and workspace setup and expose a session with prompt, live events, mode, model, cancellation and shutdown ([runtime](crates/mc-runtime/src/session.rs)).
 - [X] Exercise the session from a UI-style consumer with scripted providers ([session fixtures](crates/mc-runtime/tests/session.rs)).
+- [X] Bridge desktop UIs with one Tokio runtime, a reference event reducer and a recorded Build-turn fixture ([desktop](crates/mc-runtime/src/desktop.rs), [fixtures](crates/mc-runtime/src/fixtures.rs)).
 - [ ] Add task history, diff review and local integration controls.
 - [X] Provide prototype edit and token measurement scripts ([benchmarks](bench/prototype/README.md)).
 - [X] Define workspace formatting, clippy, tests and dependency checks in [CI](.github/workflows/ci.yml).
@@ -267,7 +289,7 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 
 - [X] Implement the standalone revision-checked checklist and in-memory event replay.
 - [ ] Add integration coverage for the boundary and recovery rules specified in this section.
-- [ ] Run the acceptance fixture. Verify: Restore a list with reorders and blocked items after reconnect.
+- [X] Run the acceptance fixture. Verify: Restore a list with reorders and blocked items after reconnect.
 - [ ] Record the observed result, revision and supported entry point as completion evidence.
 
 ### [27.1 File inventory](PLAN.md#271-file-inventory)
@@ -328,9 +350,9 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 
 ### [27.9 Selective undo](PLAN.md#279-selective-undo)
 
-- [ ] Deliver the end-to-end contract. List changed files and restore selected revisions through the same protection checks as edits.
-- [ ] Verify the boundary condition. A later user edit blocks automatic restoration for that file.
-- [ ] Run the acceptance fixture. Undo two of three changes and verify unselected and externally modified files survive.
+- [X] Deliver the end-to-end contract. List changed files and restore selected revisions through the same protection checks as edits.
+- [X] Verify the boundary condition. A later user edit blocks automatic restoration for that file.
+- [X] Run the acceptance fixture. Undo two of three changes and verify unselected and externally modified files survive.
 - [ ] Record the observed result, revision and supported entry point as completion evidence.
 
 ### [27.10 Formatter integration](PLAN.md#2710-formatter-integration)

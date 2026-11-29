@@ -90,28 +90,47 @@ fn args() -> Result<Args, String> {
     })
 }
 
+/// JSONL form of an event, or `None` for events not sent to JSONL clients.
+fn event_json(event: &AgentEvent) -> Option<Value> {
+    Some(match event {
+        AgentEvent::TextDelta(text) => json!({"type":"item.text.delta","text":text}),
+        AgentEvent::ToolStarted { id, name } => json!({"type":"item.tool.started","id":id,"name":name}),
+        AgentEvent::ToolRunning { id, name } => json!({"type":"item.tool.running","id":id,"name":name}),
+        AgentEvent::ToolResult {
+            id,
+            name,
+            text,
+            is_error,
+            command,
+            ..
+        } => {
+            let mut value = json!({"type":"item.tool.result","id":id,"name":name,"text":text,"is_error":is_error});
+            if let Some(command) = command {
+                value["command"] = json!({
+                    "state": command.state.label(),
+                    "exit_code": command.exit_code,
+                    "duration_ms": command.duration_ms(),
+                    "truncated": command.truncated,
+                    "job_id": command.job_id,
+                });
+            }
+            value
+        }
+        AgentEvent::Usage { turn, usage, usd } => json!({"type":"turn.usage","turn":turn,"usage":usage,"usd":usd}),
+        AgentEvent::Finished(summary) => {
+            json!({"type":"turn.completed","usage":{"input":summary.usage.input,"cached":summary.usage.cache_read,"output":summary.usage.output,"reasoning":summary.usage.reasoning,"usd":summary.usd},"reason":format!("{:?}",summary.reason)})
+        }
+        AgentEvent::Error { message } => json!({"type":"error","message":message}),
+        AgentEvent::Guard { kind, detail } => json!({"type":"item.guard","kind":kind,"detail":detail}),
+        _ => return None,
+    })
+}
+
 fn emit(jsonl: bool, event: &AgentEvent) {
     if jsonl {
-        let value = match event {
-            AgentEvent::TextDelta(text) => json!({"type":"item.text.delta","text":text}),
-            AgentEvent::ToolStarted { id, name } => json!({"type":"item.tool.started","id":id,"name":name}),
-            AgentEvent::ToolRunning { id, name } => json!({"type":"item.tool.running","id":id,"name":name}),
-            AgentEvent::ToolResult {
-                id,
-                name,
-                text,
-                is_error,
-                ..
-            } => json!({"type":"item.tool.result","id":id,"name":name,"text":text,"is_error":is_error}),
-            AgentEvent::Usage { turn, usage, usd } => json!({"type":"turn.usage","turn":turn,"usage":usage,"usd":usd}),
-            AgentEvent::Finished(summary) => {
-                json!({"type":"turn.completed","usage":{"input":summary.usage.input,"cached":summary.usage.cache_read,"output":summary.usage.output,"reasoning":summary.usage.reasoning,"usd":summary.usd},"reason":format!("{:?}",summary.reason)})
-            }
-            AgentEvent::Error { message } => json!({"type":"error","message":message}),
-            AgentEvent::Guard { kind, detail } => json!({"type":"item.guard","kind":kind,"detail":detail}),
-            _ => return,
-        };
-        println!("{value}");
+        if let Some(value) = event_json(event) {
+            println!("{value}");
+        }
     } else {
         match event {
             AgentEvent::TextDelta(s) => {
@@ -137,6 +156,9 @@ async fn run(args: Args) -> Result<u8, String> {
     config.bare = args.bare;
     config.max_usd = args.max_usd;
     config.run_commands = args.run_commands;
+    // Not loaded from settings. PermissionSettings::allow_write defaults to denied;
+    // this host keeps edits on. from_settings is what copies the user grant.
+    config.allow_write = true;
     let host = AgentHost::new(config)?;
     let mut agent = host.build_agent()?;
     let switch_model = |agent: &mut Agent, id: &str| host.switch_model(agent, id);
@@ -292,12 +314,48 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use mc_agent::testing::{Script, ScriptedProvider};
+    use mc_agent::{CommandResult, ResultOrigin};
     use mc_llm::StopReason;
     use mc_tokens::ModelRegistry;
 
     use super::*;
+
+    #[test]
+    fn jsonl_tool_result_carries_typed_command_metadata() {
+        let event = AgentEvent::ToolResult {
+            id: "c1".into(),
+            name: "run".into(),
+            text: "exit 7 · 2.5s\nfailed".into(),
+            is_error: false,
+            origin: ResultOrigin::Tool,
+            command: Some(CommandResult::exited(7, Duration::from_millis(2_500), true)),
+            tokens: None,
+        };
+        let value = event_json(&event).expect("jsonl value");
+        assert_eq!(value["type"], "item.tool.result");
+        assert_eq!(value["text"], "exit 7 · 2.5s\nfailed");
+        assert_eq!(value["command"]["state"], "exited");
+        assert_eq!(value["command"]["exit_code"], 7);
+        assert_eq!(value["command"]["duration_ms"], 2_500);
+        assert_eq!(value["command"]["truncated"], true);
+        assert!(value["command"]["job_id"].is_null());
+
+        let denied = AgentEvent::ToolResult {
+            id: "c2".into(),
+            name: "run".into(),
+            text: "command needs user approval before it can run".into(),
+            is_error: true,
+            origin: ResultOrigin::Rejected,
+            command: Some(CommandResult::denied(Duration::ZERO)),
+            tokens: None,
+        };
+        let value = event_json(&denied).expect("jsonl value");
+        assert_eq!(value["command"]["state"], "denied");
+        assert!(value["command"]["exit_code"].is_null());
+    }
 
     #[tokio::test]
     async fn host_agent_reads_file_then_finishes() {

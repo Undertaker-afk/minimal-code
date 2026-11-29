@@ -234,12 +234,20 @@ fn run(ctx: &mut EditCtx<'_>, patch: Patch, payload: u64, ledger: &mut Ledger) -
         }
         let mut text = if s.rem {
             ctx.store.remove_path(&slot.key);
+            let (before_bytes, before_tag, before_version) = match slot.cur() {
+                Some(current) => (Some(current.original.clone()), Some(current.tag), Some(current.id)),
+                None => (None, None, None),
+            };
             written.push(WrittenFile {
                 path: slot.key.clone(),
                 change: FileChange::Removed,
                 tag: None,
                 version: None,
                 lines: 0,
+                before_bytes,
+                after_bytes: None,
+                before_tag,
+                before_version,
             });
             format!("{}\n", messages::removed(&slot.display))
         } else {
@@ -530,6 +538,10 @@ pub(crate) fn record_and_render(
     written: &mut Vec<WrittenFile>,
 ) -> String {
     let carried = carried_seen(ctx.store, slot, &w.remaps, p);
+    let (before_bytes, before_tag, before_version) = match slot.cur() {
+        Some(current) => (Some(current.original.clone()), Some(current.tag), Some(current.id)),
+        None => (None, None, None),
+    };
     let (norm, bytes) = restore_bytes(p, slot);
     let target = s.mv.as_ref().map(|d| d.key.clone()).unwrap_or_else(|| slot.key.clone());
     if s.mv.is_some() {
@@ -566,6 +578,10 @@ pub(crate) fn record_and_render(
         tag: ids.map(|(_, t)| t),
         version: ids.map(|(id, _)| id),
         lines: n,
+        before_bytes,
+        after_bytes: Some(bytes),
+        before_tag,
+        before_version,
     });
     let Some((id, tag)) = ids else {
         return format!("[{}] ok\n", target.0);

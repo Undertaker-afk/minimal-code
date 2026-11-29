@@ -3,6 +3,7 @@
 //! The loop keeps richer entries and lowers them in exactly one place ([`Transcript::lower`]).
 
 use mc_llm::{ContentBlock, Message, OpaqueBlock, ToolResultBlock};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The agent's transcript format for provider-specific opaque blocks.
@@ -17,7 +18,7 @@ pub enum WireFormat {
 }
 
 /// One tool call the model made.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CallRecord {
     pub id: String,
     pub name: String,
@@ -26,7 +27,8 @@ pub struct CallRecord {
 }
 
 /// One block of an assistant message, in arrival order.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AssistantBlock {
     /// Opaque provider block (thinking signature, encrypted reasoning): replayed verbatim.
     Thinking(OpaqueBlock),
@@ -35,16 +37,21 @@ pub enum AssistantBlock {
 }
 
 /// The result of one call as the model sees it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CallResult {
     pub id: String,
     pub text: String,
     pub is_error: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// One transcript entry. Serializable so hosts can persist a conversation and resume it (PLAN.md §21.8).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Entry {
     User(String),
+    /// A user turn with richer content (for example an attached image alongside its prompt text). Lowered to a
+    /// single `Message::User` with the blocks in order.
+    UserBlocks(Vec<ContentBlock>),
     Assistant(Vec<AssistantBlock>),
     /// Results of every call of the preceding assistant message (one message), plus steer notes delivered with
     /// them.
@@ -57,9 +64,14 @@ pub enum Entry {
 }
 
 /// The conversation so far. Entries are only ever appended.
+///
+/// Every entry is stamped with the turn (request number, starting at 1) during which it was appended; a run's
+/// opening prompt carries the number of the request it starts. Hosts use the stamps as stable turn IDs.
 #[derive(Clone, Debug, Default)]
 pub struct Transcript {
     entries: Vec<Entry>,
+    turns: Vec<u32>,
+    current_turn: u32,
 }
 
 impl Transcript {
@@ -67,12 +79,45 @@ impl Transcript {
         Self::default()
     }
 
+    /// Rebuilds a transcript from `(turn, entry)` pairs, e.g. loaded from storage. Rejects a transcript that
+    /// breaks the tool-use invariant ([`check_valid`](Self::check_valid)) or whose turn stamps decrease.
+    pub fn from_records(records: impl IntoIterator<Item = (u32, Entry)>) -> Result<Self, String> {
+        let (turns, entries): (Vec<u32>, Vec<Entry>) = records.into_iter().unzip();
+        if let Some(i) = turns.windows(2).position(|w| w[1] < w[0]) {
+            return Err(format!(
+                "entry {}: turn {} follows turn {}",
+                i + 1,
+                turns[i + 1],
+                turns[i]
+            ));
+        }
+        let current_turn = turns.last().copied().unwrap_or(0);
+        let transcript = Self {
+            entries,
+            turns,
+            current_turn,
+        };
+        transcript.check_valid()?;
+        Ok(transcript)
+    }
+
+    /// The turn stamped on entries pushed from now on.
+    pub fn set_turn(&mut self, turn: u32) {
+        self.current_turn = turn;
+    }
+
     pub fn push(&mut self, entry: Entry) {
         self.entries.push(entry);
+        self.turns.push(self.current_turn);
     }
 
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    /// `(turn, entry)` for every entry, in order.
+    pub fn records(&self) -> impl Iterator<Item = (u32, &Entry)> {
+        self.turns.iter().copied().zip(self.entries.iter())
     }
 
     pub fn len(&self) -> usize {
@@ -112,7 +157,7 @@ impl Transcript {
                     }
                     pending.clear();
                 }
-                Entry::User(_) | Entry::System(_) => {
+                Entry::User(_) | Entry::UserBlocks(_) | Entry::System(_) => {
                     if !pending.is_empty() {
                         return Err(format!("entry {i}: calls {pending:?} have no results"));
                     }
@@ -134,6 +179,9 @@ impl Transcript {
             match entry {
                 Entry::User(text) => out.push(Message::User {
                     content: vec![ContentBlock::Text(text.clone())],
+                }),
+                Entry::UserBlocks(blocks) => out.push(Message::User {
+                    content: blocks.clone(),
                 }),
                 Entry::System(text) => out.push(Message::System { content: text.clone() }),
                 Entry::Assistant(blocks) => {
@@ -231,6 +279,32 @@ mod tests {
     }
 
     #[test]
+    fn user_blocks_lower_in_order_and_keep_the_transcript_valid() {
+        let mut t = Transcript::new();
+        t.push(Entry::UserBlocks(vec![
+            ContentBlock::Text("describe".into()),
+            ContentBlock::Image {
+                media_type: "image/png".into(),
+                data: "YWJj".into(),
+            },
+        ]));
+        assert!(t.check_valid().is_ok());
+        let msgs = t.lower(WireFormat::Responses);
+        assert_eq!(
+            msgs,
+            vec![Message::User {
+                content: vec![
+                    ContentBlock::Text("describe".into()),
+                    ContentBlock::Image {
+                        media_type: "image/png".into(),
+                        data: "YWJj".into(),
+                    },
+                ],
+            }]
+        );
+    }
+
+    #[test]
     fn anthropic_lowering_puts_all_results_in_one_user_message() {
         let msgs = sample().lower(WireFormat::Anthropic);
         assert_eq!(msgs.len(), 3);
@@ -286,6 +360,43 @@ mod tests {
         let a = shorter.lower(WireFormat::Anthropic);
         let b = full.lower(WireFormat::Anthropic);
         assert_eq!(a[..], b[..a.len()]);
+    }
+
+    #[test]
+    fn entries_round_trip_through_json_with_turn_stamps() {
+        let mut t = Transcript::new();
+        t.set_turn(1);
+        for (i, e) in sample().entries().iter().enumerate() {
+            if i == 2 {
+                t.set_turn(2);
+            }
+            t.push(e.clone());
+        }
+        t.push(Entry::System("note".into()));
+        let records: Vec<(u32, Entry)> = t.records().map(|(n, e)| (n, e.clone())).collect();
+        let json = serde_json::to_string(&records).unwrap();
+        let back: Vec<(u32, Entry)> = serde_json::from_str(&json).unwrap();
+        let restored = Transcript::from_records(back).unwrap();
+        assert_eq!(restored.entries(), t.entries());
+        assert_eq!(restored.records().map(|(n, _)| n).collect::<Vec<_>>(), [1, 1, 2, 2]);
+    }
+
+    #[test]
+    fn from_records_rejects_invalid_transcripts() {
+        let call = Entry::Assistant(vec![AssistantBlock::Call(CallRecord {
+            id: "c".into(),
+            name: "read".into(),
+            args: json!({}),
+        })]);
+        let dangling = vec![(1, call), (1, Entry::User("hi".into()))];
+        assert!(Transcript::from_records(dangling).is_err());
+        let backwards = vec![(2, Entry::User("a".into())), (1, Entry::User("b".into()))];
+        assert!(
+            Transcript::from_records(backwards)
+                .unwrap_err()
+                .contains("turn 1 follows turn 2")
+        );
+        assert!(Transcript::from_records(Vec::new()).unwrap().is_empty());
     }
 
     #[test]

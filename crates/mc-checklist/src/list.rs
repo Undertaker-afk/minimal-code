@@ -41,6 +41,10 @@ pub enum Op {
     Reorder {
         ids: Vec<ItemId>,
     },
+    /// Drop one row. Its id is never reused.
+    Remove {
+        id: ItemId,
+    },
 }
 
 /// Supervisor result for a linked child. A failure leaves the row open.
@@ -64,6 +68,8 @@ pub enum EventKind {
     Updated(ChecklistItem),
     /// Full display order, ids only.
     Reordered(Vec<ItemId>),
+    /// The row was removed. Its id stays retired.
+    Removed(ItemId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,6 +136,11 @@ impl Checklist {
         self.revision
     }
 
+    /// Next id that [`Op::Add`] will assign. Ids are never reused, including after remove.
+    pub fn next_id(&self) -> u32 {
+        self.next_id
+    }
+
     /// Next journal cursor to be written; also the count of emitted events.
     pub fn cursor(&self) -> u64 {
         self.journal.len() as u64
@@ -175,6 +186,41 @@ impl Checklist {
         out
     }
 
+    /// One-line `plan` tool result: `plan: 1✓ 2▶ 3· 4✗`.
+    ///
+    /// Blocked rows use `✗` here. [`Status::glyph`] stays `!` for the full task view.
+    pub fn plan_line(&self) -> String {
+        let mut out = String::from("plan:");
+        for item in &self.items {
+            out.push(' ');
+            out.push_str(&item.id.to_string());
+            out.push(plan_glyph(item.status));
+        }
+        out
+    }
+
+    /// Rebuild a list from a persisted projection. The journal starts empty; `revision`
+    /// and retired ids are kept so later ops do not reuse them.
+    pub fn from_persisted(revision: u64, next_id: u32, items: Vec<ChecklistItem>) -> Result<Self, Error> {
+        let mut seen: Vec<ItemId> = Vec::with_capacity(items.len());
+        let mut max_id = 0u32;
+        for item in &items {
+            if seen.contains(&item.id) {
+                return Err(Error::DuplicateItem(item.id));
+            }
+            seen.push(item.id);
+            max_id = max_id.max(item.id.0);
+            persisted_ok(item)?;
+        }
+        let next_id = next_id.max(max_id.saturating_add(1)).max(1);
+        Ok(Self {
+            revision: Revision(revision),
+            next_id,
+            items,
+            journal: Vec::new(),
+        })
+    }
+
     /// Only the requested rows, in the caller's order.
     pub fn items_for(&self, ids: &[ItemId]) -> Vec<ChecklistItem> {
         ids.iter().filter_map(|id| self.get(*id).cloned()).collect()
@@ -191,6 +237,7 @@ impl Checklist {
                         touch(&mut touched, *id);
                     }
                 }
+                EventKind::Removed(_) => {}
             }
         }
         self.items
@@ -243,6 +290,12 @@ impl Checklist {
                 self.items = order;
                 EventKind::Reordered(ids)
             }
+            Op::Remove { id } => {
+                if self.get(id).is_none() {
+                    return Err(Error::UnknownItem(id));
+                }
+                EventKind::Removed(id)
+            }
         };
 
         if let EventKind::Added(item) = &kind {
@@ -260,6 +313,7 @@ impl Checklist {
                 *slot = item.clone();
             }
             EventKind::Reordered(_) => {}
+            EventKind::Removed(id) => self.items.retain(|item| item.id != *id),
         }
         self.revision.0 += 1;
         let event = Event {
@@ -294,6 +348,12 @@ impl Checklist {
     pub fn reorder(&mut self, ids: Vec<ItemId>) -> Result<Event, Error> {
         let expected = self.revision;
         self.apply(expected, Op::Reorder { ids })
+    }
+
+    /// Remove a row using the current revision. The id stays retired.
+    pub fn remove(&mut self, id: ItemId) -> Result<Event, Error> {
+        let expected = self.revision;
+        self.apply(expected, Op::Remove { id })
     }
 
     /// Link a child without granting any approval. Success verifies the row;
@@ -366,6 +426,17 @@ impl Checklist {
                         reason: "order",
                     })?;
                 }
+                EventKind::Removed(id) => {
+                    let pos = out
+                        .items
+                        .iter()
+                        .position(|item| item.id == *id)
+                        .ok_or(Error::InvalidJournal {
+                            cursor: event.cursor,
+                            reason: "unknown",
+                        })?;
+                    out.items.remove(pos);
+                }
             }
             out.revision.0 += 1;
             out.journal.push(event.clone());
@@ -382,6 +453,26 @@ fn touch(ids: &mut Vec<ItemId>, id: ItemId) {
 
 fn has_text(value: &Option<String>) -> bool {
     value.as_ref().is_some_and(|text| !text.is_empty())
+}
+
+fn persisted_ok(item: &ChecklistItem) -> Result<(), Error> {
+    if item.status == Status::Done && !has_text(&item.evidence) {
+        return Err(Error::MissingEvidence);
+    }
+    if item.status == Status::Blocked && !has_text(&item.blocker) {
+        return Err(Error::MissingBlocker);
+    }
+    Ok(())
+}
+
+/// Glyph for the `plan` tool line. Blocked is `✗`; the task view keeps `!`.
+fn plan_glyph(status: Status) -> char {
+    match status {
+        Status::Pending => '·',
+        Status::InProgress => '▶',
+        Status::Done => '✓',
+        Status::Blocked => '✗',
+    }
 }
 
 fn apply_update(item: &mut ChecklistItem, change: Update) {
@@ -675,5 +766,72 @@ mod tests {
         assert_eq!(failed_item.blocker.as_deref(), Some("quota exhausted"));
         assert_eq!(failed_item.task_ref.as_ref().unwrap().as_str(), "child-2");
         assert!(matches!(failed.kind, EventKind::Updated(_)));
+    }
+
+    #[test]
+    fn remove_drops_the_row_and_does_not_reuse_its_id() {
+        let mut list = list_of_three();
+        let revision = list.revision();
+        assert_eq!(list.remove(ItemId(9)), Err(Error::UnknownItem(ItemId(9))));
+        assert_eq!(list.revision(), revision);
+
+        list.remove(ItemId(2)).unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list.get(ItemId(2)).is_none());
+        assert_eq!(list.next_id(), 4);
+        list.add("after").unwrap();
+        assert_eq!(list.get(ItemId(4)).unwrap().title, "after");
+        assert_eq!(list.plan_line(), "plan: 1· 3· 4·");
+
+        let restored = Checklist::restore(list.journal()).unwrap();
+        assert_eq!(restored, list);
+    }
+
+    #[test]
+    fn plan_line_marks_blocked_with_a_cross() {
+        let mut list = list_of_three();
+        list.update(ItemId(1), vec![Update::Status(Status::InProgress)])
+            .unwrap();
+        list.update(
+            ItemId(2),
+            vec![Update::Evidence("ok".into()), Update::Status(Status::Done)],
+        )
+        .unwrap();
+        list.update(
+            ItemId(3),
+            vec![Update::Blocker("no base".into()), Update::Status(Status::Blocked)],
+        )
+        .unwrap();
+        assert_eq!(list.plan_line(), "plan: 1▶ 2✓ 3✗");
+        assert_eq!(list.summary(), "tasks: 1▶ 2✓ 3!");
+    }
+
+    #[test]
+    fn from_persisted_keeps_revision_and_retired_ids() {
+        let mut list = list_of_three();
+        list.remove(ItemId(2)).unwrap();
+        list.update(
+            ItemId(3),
+            vec![Update::Blocker("stuck".into()), Update::Status(Status::Blocked)],
+        )
+        .unwrap();
+        let restored = Checklist::from_persisted(list.revision().0, list.next_id(), list.items().to_vec()).unwrap();
+        assert_eq!(restored.revision(), list.revision());
+        assert_eq!(restored.next_id(), list.next_id());
+        assert_eq!(restored.items(), list.items());
+        assert!(restored.journal().is_empty());
+        restored.clone().add("next").unwrap();
+        assert_eq!(
+            Checklist::from_persisted(1, 1, list.items().to_vec())
+                .unwrap()
+                .next_id(),
+            list.next_id()
+        );
+        let mut dup = list.items().to_vec();
+        dup.push(dup[0].clone());
+        assert_eq!(
+            Checklist::from_persisted(1, 4, dup),
+            Err(Error::DuplicateItem(ItemId(1)))
+        );
     }
 }

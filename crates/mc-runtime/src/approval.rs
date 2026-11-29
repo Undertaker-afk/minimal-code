@@ -1,0 +1,549 @@
+//! Asynchronous approval of local developer commands (PLAN.md §22.1.2).
+//!
+//! When a host opts in ([`HostConfig::approve_commands`](crate::HostConfig::approve_commands)) the `run` tool no
+//! longer decides from a fixed list alone. A command that is not on the exact `run_commands` allowlist becomes a
+//! pending approval: the session emits [`SessionEvent::ApprovalRequested`] naming the run, the tool call, the exact
+//! command and its working directory, and the tool waits until [`Session::respond_approval`] answers it.
+//!
+//! Safety properties, all covered by offline tests:
+//!
+//! * Nothing runs without an explicit [`ApprovalReply::Allow`] for that very request, or an exact allowlist hit.
+//! * An edited command runs exactly the edited text. The model hears about the edit in one short system note.
+//! * [`Remember::Session`] auto-allows that exact command for the rest of the session. [`Remember::Project`]
+//!   writes it to the user settings document (never `.mc/config.toml`).
+//! * Cancellation, run end, shutdown and drop deny every pending request and emit
+//!   [`SessionEvent::ApprovalResolved`] with [`ApprovalOutcome::Cancelled`].
+//! * A request is answered at most once; a repeated reply is [`ApprovalError::AlreadyAnswered`] and a reply that is
+//!   late, names the wrong run or arrives after a cancel is [`ApprovalError::Stale`]. A blank edit or a failed
+//!   project save leaves the request pending.
+//! * Plan mode still refuses `run` at dispatch, so it never reaches this module, and allowlisted commands keep
+//!   running without a prompt.
+
+use std::{
+    collections::HashMap,
+    fmt,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+use async_trait::async_trait;
+use mc_agent::ToolCtx;
+use mc_tools::{RunApproval, RunResolution};
+use tokio::sync::{mpsc::UnboundedSender, oneshot};
+
+use crate::host::{ProjectCommandStore, ProjectStoreError};
+use crate::session::{RunId, RunTracker, SessionEvent};
+
+/// How long an allowed command stays allowed (PLAN.md §12.6, §19).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Remember {
+    /// This request only.
+    #[default]
+    Once,
+    /// The exact executed command is auto-allowed for the rest of this session.
+    Session,
+    /// The exact executed command is written to the user project allowlist.
+    Project,
+}
+
+/// The user's answer to one [`ApprovalRequest`].
+///
+/// [`ApprovalDecision`] converts into the old once-only allow or deny.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ApprovalReply {
+    /// Run a command. `command: None` runs the requested text. `Some` runs that text instead.
+    Allow {
+        /// Replacement command line. Empty or whitespace is rejected and nothing runs.
+        command: Option<String>,
+        /// Whether to auto-allow the executed command later.
+        remember: Remember,
+    },
+    /// Refuse it. Any draft edit is ignored.
+    Deny,
+}
+
+impl ApprovalReply {
+    /// Allow the requested command once.
+    pub fn allow() -> Self {
+        Self::Allow {
+            command: None,
+            remember: Remember::Once,
+        }
+    }
+
+    /// Refuse the request.
+    pub fn deny() -> Self {
+        Self::Deny
+    }
+}
+
+impl From<ApprovalDecision> for ApprovalReply {
+    fn from(decision: ApprovalDecision) -> Self {
+        match decision {
+            ApprovalDecision::Allow => Self::allow(),
+            ApprovalDecision::Deny => Self::deny(),
+        }
+    }
+}
+
+/// One-line note for the model when the user changed the command.
+///
+/// Long commands are shortened. The note never includes the original text, so it is not a diff.
+pub fn edited_command_note(executed: &str) -> String {
+    const LIMIT: usize = 80;
+    let count = executed.chars().count();
+    let shown = if count <= LIMIT {
+        executed.to_owned()
+    } else {
+        let head: String = executed.chars().take(48).collect();
+        format!("{head}… ({count} chars)")
+    };
+    format!("The user edited the command before it ran. Executed: {shown}")
+}
+
+/// Identifies one approval request; unique within a session, starting at 1.
+pub type ApprovalId = u64;
+
+/// The user's answer to one [`ApprovalRequest`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalDecision {
+    /// Run exactly the requested command, once.
+    Allow,
+    /// Refuse it; the model sees a denial.
+    Deny,
+}
+
+/// How a request ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalOutcome {
+    Allowed,
+    Denied,
+    /// Denied without an answer: the run was cancelled or ended, or the session shut down.
+    Cancelled,
+}
+
+/// A command waiting for the user. Display `command` and `cwd` verbatim.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalRequest {
+    pub id: ApprovalId,
+    /// The run that issued the command.
+    pub run: RunId,
+    /// The model's tool-call id, so a UI can attach the request to its tool row.
+    pub call_id: String,
+    /// The exact command string the `run` tool will execute.
+    pub command: String,
+    /// Directory it will run in (the workspace root).
+    pub cwd: PathBuf,
+}
+
+/// Why [`Session::respond_approval`](crate::Session::respond_approval) refused a reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalError {
+    /// No such request was ever issued.
+    Unknown,
+    /// The request is no longer pending (cancelled, run over, session closed) or belongs to another run.
+    Stale,
+    /// The request was already answered; the first answer stands.
+    AlreadyAnswered,
+    /// The edited command was empty. The request is still pending.
+    EmptyCommand,
+    /// `Remember::Project` was asked, but this session has no user settings to write.
+    NotPersisted,
+    /// The user settings document changed. Nothing was written and the request is still pending.
+    RevisionConflict {
+        /// Revision this session tried to replace.
+        expected: u64,
+        /// Revision found on disk.
+        actual: u64,
+    },
+    /// The project allowlist could not be saved. The request is still pending.
+    Persist,
+}
+
+impl fmt::Display for ApprovalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unknown => f.write_str("no such approval request"),
+            Self::Stale => f.write_str("the approval request is no longer pending"),
+            Self::AlreadyAnswered => f.write_str("the approval request was already answered"),
+            Self::EmptyCommand => f.write_str("the edited command is empty"),
+            Self::NotPersisted => f.write_str("this session has no project allowlist to update"),
+            Self::RevisionConflict { expected, actual } => {
+                write!(f, "stale settings revision: expected {expected}, found {actual}")
+            }
+            Self::Persist => f.write_str("the project allowlist could not be saved"),
+        }
+    }
+}
+
+impl std::error::Error for ApprovalError {}
+
+#[derive(Clone, Copy)]
+enum Settled {
+    Answered,
+    Cancelled,
+}
+
+struct Pending {
+    run: RunId,
+    command: String,
+    reply: oneshot::Sender<RunResolution>,
+}
+
+#[derive(Default)]
+struct Inner {
+    next: ApprovalId,
+    /// The run whose tools may ask; `None` while idle or closed.
+    run: Option<RunId>,
+    closed: bool,
+    pending: HashMap<ApprovalId, Pending>,
+    settled: HashMap<ApprovalId, Settled>,
+    /// Exact commands that skip a prompt: the host allowlist plus commands remembered this session.
+    auto: Vec<String>,
+    /// Commands remembered during this session. [`Session::session_allowlist`](crate::Session::session_allowlist)
+    /// returns this list.
+    session: Vec<String>,
+}
+
+struct Prepared {
+    resolution: RunResolution,
+    remember: bool,
+}
+
+/// Pending-approval registry shared by the session facade and the `run` tool's approver.
+pub(crate) struct Approvals {
+    events: UnboundedSender<SessionEvent>,
+    /// Told how many requests of a run are pending, so the run shows as awaiting approval.
+    tracker: Arc<RunTracker>,
+    grants: Option<Arc<dyn ProjectCommandStore>>,
+    inner: Mutex<Inner>,
+}
+
+impl Approvals {
+    pub(crate) fn new(
+        events: UnboundedSender<SessionEvent>,
+        allowed: Vec<String>,
+        tracker: Arc<RunTracker>,
+        grants: Option<Arc<dyn ProjectCommandStore>>,
+    ) -> Self {
+        let inner = Inner {
+            auto: allowed,
+            ..Default::default()
+        };
+        Self {
+            events,
+            tracker,
+            grants,
+            inner: Mutex::new(inner),
+        }
+    }
+
+    /// Reports `run`'s pending count to the run tracker (under the registry lock, so states follow the requests).
+    fn pending_changed(&self, inner: &Inner, run: RunId) {
+        let pending = inner.pending.values().filter(|p| p.run == run).count();
+        self.tracker.approvals_pending(run, pending);
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Events are sent while the lock is held so `Requested` / `Resolved` can never be reordered.
+    fn emit(&self, event: SessionEvent) {
+        let _ = self.events.send(event);
+    }
+
+    fn settle(&self, inner: &Inner, id: ApprovalId, run: RunId, outcome: ApprovalOutcome) {
+        self.emit(SessionEvent::ApprovalResolved { run, id, outcome });
+        self.pending_changed(inner, run);
+    }
+
+    /// Tools of `run` may now ask.
+    pub(crate) fn begin_run(&self, run: RunId) {
+        self.lock().run = Some(run);
+    }
+
+    /// The run is over: nothing may be pending any more.
+    pub(crate) fn end_run(&self, run: RunId) {
+        let mut inner = self.lock();
+        if inner.run == Some(run) {
+            inner.run = None;
+        }
+        self.cancel_locked(&mut inner, Some(run));
+    }
+
+    /// Denies the pending requests of `run` right away (a cancel does not wait for the tool future to unwind).
+    pub(crate) fn cancel_run(&self, run: RunId) {
+        let mut inner = self.lock();
+        self.cancel_locked(&mut inner, Some(run));
+    }
+
+    /// Session closed: deny everything and refuse new requests.
+    pub(crate) fn close(&self) {
+        let mut inner = self.lock();
+        inner.closed = true;
+        inner.run = None;
+        self.cancel_locked(&mut inner, None);
+    }
+
+    fn cancel_locked(&self, inner: &mut Inner, run: Option<RunId>) {
+        let mut ids: Vec<ApprovalId> = inner
+            .pending
+            .iter()
+            .filter(|(_, p)| run.is_none_or(|r| p.run == r))
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        for id in ids {
+            if let Some(pending) = inner.pending.remove(&id) {
+                // Dropping the sender wakes the waiting tool with a denial.
+                inner.settled.insert(id, Settled::Cancelled);
+                self.settle(inner, id, pending.run, ApprovalOutcome::Cancelled);
+            }
+        }
+    }
+
+    /// Exact commands remembered during this session, in insertion order.
+    pub(crate) fn session_allowlist(&self) -> Vec<String> {
+        self.lock().session.clone()
+    }
+
+    /// Drop one session allowlist entry. `false` when it was not remembered this session.
+    ///
+    /// This does not rewrite the project allowlist. A command loaded from settings at open stays allowed
+    /// until [`forget_project_command`](Self::forget_project_command) removes it.
+    pub(crate) fn remove_session_allowance(&self, command: &str) -> bool {
+        let mut inner = self.lock();
+        let before = inner.session.len();
+        inner.session.retain(|existing| existing != command);
+        let removed = inner.session.len() != before;
+        if removed {
+            inner.auto.retain(|existing| existing != command);
+        }
+        removed
+    }
+
+    /// Remove `command` from the persisted project allowlist and from this session's auto-allow set.
+    pub(crate) fn forget_project_command(&self, command: &str) -> Result<bool, ApprovalError> {
+        let grants = self.grants.as_ref().ok_or(ApprovalError::NotPersisted)?;
+        let removed = grants.forget(command).map_err(store_error)?;
+        let mut inner = self.lock();
+        let before = inner.auto.len();
+        inner.session.retain(|existing| existing != command);
+        inner.auto.retain(|existing| existing != command);
+        Ok(removed || inner.auto.len() != before)
+    }
+
+    /// Applies the user's answer. The first valid reply wins.
+    ///
+    /// A blank edit, a missing project store, or a failed settings write leaves the request pending.
+    /// `Remember::Project` writes the user settings file before the reply is accepted.
+    pub(crate) fn respond(&self, run: RunId, id: ApprovalId, reply: ApprovalReply) -> Result<(), ApprovalError> {
+        let requested = {
+            let inner = self.lock();
+            classify(&inner, run, id)?;
+            inner
+                .pending
+                .get(&id)
+                .map(|pending| pending.command.clone())
+                .ok_or(ApprovalError::Stale)?
+        };
+        let prepared = match self.prepare(&requested, reply) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let inner = self.lock();
+                classify(&inner, run, id)?;
+                return Err(error);
+            }
+        };
+        let mut inner = self.lock();
+        classify(&inner, run, id)?;
+        let Some(pending) = inner.pending.remove(&id) else {
+            return Err(ApprovalError::Stale);
+        };
+        if pending.reply.send(prepared.resolution.clone()).is_err() {
+            // The tool future is already gone (cancelled); nobody will act on the answer.
+            inner.settled.insert(id, Settled::Cancelled);
+            self.settle(&inner, id, pending.run, ApprovalOutcome::Cancelled);
+            return Err(ApprovalError::Stale);
+        }
+        if prepared.remember
+            && let RunResolution::Allow { command, .. } = &prepared.resolution
+        {
+            remember_exact(&mut inner.session, command);
+            remember_exact(&mut inner.auto, command);
+        }
+        inner.settled.insert(id, Settled::Answered);
+        let outcome = match prepared.resolution {
+            RunResolution::Allow { .. } => ApprovalOutcome::Allowed,
+            RunResolution::Deny => ApprovalOutcome::Denied,
+        };
+        self.settle(&inner, id, pending.run, outcome);
+        Ok(())
+    }
+
+    /// Validate the reply and, for [`Remember::Project`], persist it. Does not settle the request.
+    fn prepare(&self, requested: &str, reply: ApprovalReply) -> Result<Prepared, ApprovalError> {
+        match reply {
+            ApprovalReply::Deny => Ok(Prepared {
+                resolution: RunResolution::Deny,
+                remember: false,
+            }),
+            ApprovalReply::Allow { command, remember } => {
+                let executed = match command {
+                    Some(edited) if edited.trim().is_empty() => return Err(ApprovalError::EmptyCommand),
+                    Some(edited) => edited,
+                    None => requested.to_owned(),
+                };
+                let note = (executed != requested).then(|| edited_command_note(&executed));
+                if remember == Remember::Project {
+                    let grants = self.grants.as_ref().ok_or(ApprovalError::NotPersisted)?;
+                    grants.remember(&executed).map_err(store_error)?;
+                }
+                Ok(Prepared {
+                    resolution: RunResolution::Allow {
+                        command: executed,
+                        note,
+                    },
+                    remember: remember != Remember::Once,
+                })
+            }
+        }
+    }
+
+    /// Drops a request whose tool future ended without an answer (cancel drops the future).
+    fn abandon(&self, id: ApprovalId) {
+        let mut inner = self.lock();
+        if let Some(pending) = inner.pending.remove(&id) {
+            inner.settled.insert(id, Settled::Cancelled);
+            self.settle(&inner, id, pending.run, ApprovalOutcome::Cancelled);
+        }
+    }
+
+    fn is_allowlisted(&self, command: &str) -> bool {
+        self.lock().auto.iter().any(|allowed| allowed == command)
+    }
+
+    /// Registers the request and announces it. `None` when the session is closed, idle or unobserved.
+    fn open_request(
+        &self,
+        call_id: &str,
+        command: &str,
+        cwd: &Path,
+    ) -> Option<(ApprovalId, oneshot::Receiver<RunResolution>)> {
+        let mut inner = self.lock();
+        let run = inner.run.filter(|_| !inner.closed)?;
+        inner.next += 1;
+        let id = inner.next;
+        let (reply, answer) = oneshot::channel();
+        let request = ApprovalRequest {
+            id,
+            run,
+            call_id: call_id.to_owned(),
+            command: command.to_owned(),
+            cwd: cwd.to_path_buf(),
+        };
+        // Nobody can answer if the event stream is gone; deny instead of waiting forever.
+        self.events.send(SessionEvent::ApprovalRequested(request)).ok()?;
+        inner.pending.insert(
+            id,
+            Pending {
+                run,
+                command: command.to_owned(),
+                reply,
+            },
+        );
+        self.pending_changed(&inner, run);
+        Some((id, answer))
+    }
+}
+
+/// Removes the request if the waiting tool future is dropped before an answer arrives.
+struct PendingGuard<'a> {
+    approvals: &'a Approvals,
+    id: ApprovalId,
+}
+
+impl Drop for PendingGuard<'_> {
+    fn drop(&mut self) {
+        self.approvals.abandon(self.id);
+    }
+}
+
+#[async_trait]
+impl RunApproval for Approvals {
+    /// Synchronous callers can only use the allowlist; they can never prompt.
+    fn approve(&self, command: &str, _cwd: &Path) -> bool {
+        self.is_allowlisted(command)
+    }
+
+    async fn approve_call(&self, command: &str, cwd: &Path, call: &ToolCtx) -> bool {
+        matches!(self.resolve(command, cwd, call).await, RunResolution::Allow { .. })
+    }
+
+    async fn resolve(&self, command: &str, cwd: &Path, call: &ToolCtx) -> RunResolution {
+        if self.is_allowlisted(command) {
+            return RunResolution::Allow {
+                command: command.to_owned(),
+                note: None,
+            };
+        }
+        let Some((id, answer)) = self.open_request(&call.call_id, command, cwd) else {
+            return RunResolution::Deny;
+        };
+        let _guard = PendingGuard { approvals: self, id };
+        tokio::select! {
+            biased;
+            () = call.cancel.cancelled() => RunResolution::Deny,
+            answer = answer => answer.unwrap_or(RunResolution::Deny),
+        }
+    }
+}
+
+fn classify(inner: &Inner, run: RunId, id: ApprovalId) -> Result<(), ApprovalError> {
+    if id == 0 || id > inner.next {
+        return Err(ApprovalError::Unknown);
+    }
+    match inner.pending.get(&id) {
+        Some(pending) if pending.run != run => Err(ApprovalError::Stale),
+        Some(_) => Ok(()),
+        None => Err(match inner.settled.get(&id) {
+            Some(Settled::Answered) => ApprovalError::AlreadyAnswered,
+            _ => ApprovalError::Stale,
+        }),
+    }
+}
+
+fn remember_exact(list: &mut Vec<String>, command: &str) {
+    if !list.iter().any(|existing| existing == command) {
+        list.push(command.to_owned());
+    }
+}
+
+fn store_error(error: ProjectStoreError) -> ApprovalError {
+    match error {
+        ProjectStoreError::RevisionConflict { expected, actual } => {
+            ApprovalError::RevisionConflict { expected, actual }
+        }
+        ProjectStoreError::Failed => ApprovalError::Persist,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::edited_command_note;
+
+    #[test]
+    fn an_edit_note_is_one_line_and_does_not_quote_a_long_command() {
+        let short = edited_command_note("cargo test");
+        assert_eq!(short, "The user edited the command before it ran. Executed: cargo test");
+        assert!(!short.contains('\n'));
+
+        let long = "x".repeat(200);
+        let note = edited_command_note(&long);
+        assert!(!note.contains('\n'));
+        assert!(!note.contains(&long));
+        assert!(note.contains("200 chars"));
+        assert!(!note.contains("diff"));
+    }
+}

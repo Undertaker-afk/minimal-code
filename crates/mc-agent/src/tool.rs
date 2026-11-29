@@ -1,5 +1,7 @@
 //! The interface concrete tools plug into (`mc-tools` implements it; this crate only schedules).
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use mc_core::PathKey;
 use serde_json::Value;
@@ -41,12 +43,137 @@ pub struct LedgerInfo {
     pub result_tok: Option<u32>,
 }
 
+/// Typed state of a developer command result, independent of its rendered text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandState {
+    /// The process is still running as a background job (see [`CommandResult::job_id`]).
+    Running,
+    /// The process exited; [`CommandResult::exit_code`] holds its status.
+    Exited,
+    /// No process was launched: bad input, spawn failure, unknown job.
+    LaunchFailed,
+    /// The user or policy denied approval; no process was launched.
+    Denied,
+    /// The run was cancelled before a process exited.
+    Cancelled,
+}
+
+impl CommandState {
+    /// Stable lowercase name for clients that do not want to parse `Debug`.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Exited => "exited",
+            Self::LaunchFailed => "launch_failed",
+            Self::Denied => "denied",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// Typed facts about a command result, carried alongside the rendered text.
+///
+/// Renderers can bind these fields directly instead of parsing the `exit N · Xs`
+/// header. Launch failures and cancellation are separate from an exit status:
+/// only [`CommandState::Exited`] ever carries an `exit_code`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandResult {
+    pub state: CommandState,
+    /// Process exit status. `Some` only when `state` is [`CommandState::Exited`].
+    pub exit_code: Option<i32>,
+    /// Wall time covered by this result, from the moment the call started.
+    pub duration: Duration,
+    /// Command output was elided while capturing or shaping.
+    pub truncated: bool,
+    /// Background job to continue, present only while [`CommandState::Running`].
+    pub job_id: Option<u64>,
+    /// Exact command line that ran, or the line the user was asked to approve.
+    pub executed: Option<String>,
+}
+
+impl CommandResult {
+    pub fn exited(exit_code: i32, duration: Duration, truncated: bool) -> Self {
+        Self {
+            state: CommandState::Exited,
+            exit_code: Some(exit_code),
+            duration,
+            truncated,
+            job_id: None,
+            executed: None,
+        }
+    }
+
+    pub fn running(job_id: u64, duration: Duration, truncated: bool) -> Self {
+        Self {
+            state: CommandState::Running,
+            exit_code: None,
+            duration,
+            truncated,
+            job_id: Some(job_id),
+            executed: None,
+        }
+    }
+
+    pub fn launch_failed(duration: Duration) -> Self {
+        Self {
+            state: CommandState::LaunchFailed,
+            exit_code: None,
+            duration,
+            truncated: false,
+            job_id: None,
+            executed: None,
+        }
+    }
+
+    pub fn denied(duration: Duration) -> Self {
+        Self {
+            state: CommandState::Denied,
+            exit_code: None,
+            duration,
+            truncated: false,
+            job_id: None,
+            executed: None,
+        }
+    }
+
+    pub fn cancelled(duration: Duration) -> Self {
+        Self {
+            state: CommandState::Cancelled,
+            exit_code: None,
+            duration,
+            truncated: false,
+            job_id: None,
+            executed: None,
+        }
+    }
+
+    /// Record the exact command line this result refers to.
+    pub fn with_executed(mut self, command: impl Into<String>) -> Self {
+        self.executed = Some(command.into());
+        self
+    }
+
+    /// Milliseconds, saturated for clients that use integer durations.
+    pub fn duration_ms(&self) -> u64 {
+        u64::try_from(self.duration.as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// True only for a clean exit with status 0.
+    pub fn succeeded(&self) -> bool {
+        self.state == CommandState::Exited && self.exit_code == Some(0)
+    }
+}
+
 /// Outcome of one tool call: the text the model sees plus ledger facts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolResult {
     pub text: String,
     pub is_error: bool,
     pub ledger: LedgerInfo,
+    /// Typed command facts, `None` for non-command tools and synthesized results.
+    pub command: Option<CommandResult>,
+    /// One-line note the loop appends as a transcript system entry after this result.
+    pub system_note: Option<String>,
 }
 
 impl ToolResult {
@@ -55,6 +182,8 @@ impl ToolResult {
             text: text.into(),
             is_error: false,
             ledger: LedgerInfo::default(),
+            command: None,
+            system_note: None,
         }
     }
 
@@ -63,12 +192,64 @@ impl ToolResult {
             text: text.into(),
             is_error: true,
             ledger: LedgerInfo::default(),
+            command: None,
+            system_note: None,
         }
     }
 
     pub fn with_ledger(mut self, ledger: LedgerInfo) -> Self {
         self.ledger = ledger;
         self
+    }
+
+    /// Attach typed command facts without changing the rendered text.
+    pub fn with_command(mut self, command: CommandResult) -> Self {
+        self.command = Some(command);
+        self
+    }
+
+    /// Attach the one-line system note the model should see after this result.
+    pub fn with_system_note(mut self, note: impl Into<String>) -> Self {
+        self.system_note = Some(note.into());
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_exited_results_carry_an_exit_code() {
+        let exited = CommandResult::exited(7, Duration::from_millis(1500), true);
+        assert_eq!(exited.state, CommandState::Exited);
+        assert_eq!(exited.exit_code, Some(7));
+        assert!(exited.truncated);
+        assert_eq!(exited.duration_ms(), 1500);
+        assert!(!exited.succeeded());
+        assert_eq!(CommandState::Exited.label(), "exited");
+
+        for other in [
+            CommandResult::running(3, Duration::from_secs(1), false),
+            CommandResult::launch_failed(Duration::ZERO),
+            CommandResult::denied(Duration::ZERO),
+            CommandResult::cancelled(Duration::ZERO),
+        ] {
+            assert_eq!(other.exit_code, None);
+            assert!(!other.succeeded());
+        }
+        assert_eq!(CommandState::LaunchFailed.label(), "launch_failed");
+        assert_eq!(CommandState::Denied.label(), "denied");
+        assert_eq!(CommandState::Cancelled.label(), "cancelled");
+    }
+
+    #[test]
+    fn command_metadata_is_optional_and_does_not_change_text() {
+        let result =
+            ToolResult::ok("exit 0 · 1s\nok").with_command(CommandResult::exited(0, Duration::from_secs(1), false));
+        assert_eq!(result.text, "exit 0 · 1s\nok");
+        assert!(result.command.as_ref().is_some_and(CommandResult::succeeded));
+        assert_eq!(ToolResult::error("nope").command, None);
     }
 }
 
