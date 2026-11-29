@@ -22,7 +22,7 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 | `sidebar_size.rs` | Breite und Ausblenden der Seitenleiste |
 | `settings.rs` | Durchsuchbarer Einstellungsdialog für Design und Anbieter, nur im Arbeitsspeicher |
 | `settings/catalog.rs` | Models.dev-Katalog: einmaliger HTTPS-Abruf, tolerantes Parsen mit Grenzen, Einträge für die Auswahllisten |
-| `chat_view.rs` | Startseite und Chatansicht |
+| `chat_view.rs` | Startseite und Chatansicht; virtualisierter Verlauf (`MessageScroller`): nur sichtbare Zeilen werden gebaut, er folgt neuen Zeilen nur am Ende, jeder Chat behält seine Leseposition |
 | `composer.rs` | Eingabefeld; Senden wird während eines aktiven Mock-Laufs zu Stopp |
 | `attachments.rs` | Dateien anhängen (nur die Pfade, noch kein Versand) |
 | `chat.rs` | Chats und Nachrichten mit stabilen Chat-IDs und Entwürfen (nur im Speicher) |
@@ -34,7 +34,8 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 | `approval_view.rs` | Freigabekarte mit vollständigem Befehl und Arbeitsordner, horizontal scrollbar; „Allow once“ nur per Klick oder Tippen, nur Mock-Zustand |
 | `changes.rs` | Lokale Dateiänderungen mit vollständigen Zeilenzählern; begrenzte Patch-Vorschau und Test für Zeilen-/Byte-Limits |
 | `changes_view.rs` | Ruhige Changes-Karte im Verlauf und Panel rechts neben dem Chat mit dem virtualisierten Diff aus GPUI Component: einklappbare Dateien, Unified/Split, Zeilenumbruch, Syntaxfarben, hervorgehobene Wörter |
-| `activity.rs` | Kleine Punkt-Animationen: Denken, Subagent, Bearbeiten, Suchen |
+| `activity.rs` | Kleine Punkt-Animationen: Denken, Subagent, Bearbeiten, Suchen; jede fordert ihre Bilder selbst an, pausiert bei inaktivem Fenster |
+| `status_delay.rs` | Laufanzeige ohne Flackern: erscheint erst nach 400 ms, bleibt mindestens 400 ms; Freigaben und Fehler sofort |
 | `dot_matrix.rs` | Animierter Hintergrund der Startseite, Logo, Milchglas |
 | `mock.rs` | Beispiel-Chats, nur mit `--mock` |
 

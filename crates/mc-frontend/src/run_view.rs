@@ -38,7 +38,7 @@ impl App {
         chat: &Chat,
         messages: &[Message],
         live_offset: Option<usize>,
-        millis: f32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let chat_id = chat.id();
@@ -93,11 +93,11 @@ impl App {
                 .flex()
                 .flex_col()
                 .children(summary)
-                .children(visible.map(|(_, call)| self.tool_row(chat_id, call, millis, cx))),
+                .children(visible.map(|(_, call)| self.tool_row(chat_id, call, window, cx))),
         )
     }
 
-    fn tool_row(&self, chat_id: ChatId, call: &ToolCall, millis: f32, cx: &mut Context<Self>) -> Div {
+    fn tool_row(&self, chat_id: ChatId, call: &ToolCall, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let colors = palette(cx);
         let call_id = call.id.clone();
         let id = format!("tool-{chat_id:?}-{}", call.id);
@@ -113,6 +113,16 @@ impl App {
         } else {
             call.summary.clone()
         };
+        let pulse = (call.state == ToolState::Running).then(|| {
+            activity::pulse(
+                format!("{id}-pulse"),
+                activity_kind,
+                control::ICON,
+                colors.text,
+                window,
+                cx,
+            )
+        });
         let header = Button::new(SharedString::from(id.clone()))
             .ghost()
             .w_full()
@@ -135,9 +145,7 @@ impl App {
                     .w_full()
                     .min_w_0()
                     .text_size(px(text::SM))
-                    .when(call.state == ToolState::Running, |this| {
-                        this.child(activity::indicator(activity_kind, control::ICON, millis, colors.text))
-                    })
+                    .children(pulse)
                     .when(call.state != ToolState::Running, |this| {
                         this.child(icon(disclosure(call.expanded)))
                     })
@@ -208,7 +216,14 @@ fn disclosure(expanded: bool) -> IconName {
     }
 }
 
-pub(crate) fn activity_line(kind: Activity, label: String, millis: f32, colors: &Palette) -> Div {
+pub(crate) fn activity_line(
+    id: SharedString,
+    kind: Activity,
+    label: String,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) -> Div {
+    let colors = palette(cx);
     div()
         .flex()
         .items_center()
@@ -216,7 +231,7 @@ pub(crate) fn activity_line(kind: Activity, label: String, millis: f32, colors: 
         .min_h(px(control::ROW))
         .text_size(px(text::SM))
         .text_color(colors.text_muted)
-        .child(activity::indicator(kind, control::ICON, millis, colors.text))
+        .child(activity::pulse(id, kind, control::ICON, colors.text, window, cx))
         .child(label)
 }
 

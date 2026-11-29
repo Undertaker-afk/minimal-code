@@ -4,7 +4,12 @@
 //! https://github.com/icantcodefyi/dot-matrix-animations (icons 28, 35, 55, 56).
 //! The website states "MIT. use anywhere"; a license file was not found.
 
+use std::time::{Duration, Instant};
+
 use gpui_kit::*;
+
+/// About 30 frames per second, like the start page's dots.
+const FRAME: Duration = Duration::from_millis(33);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Activity {
@@ -113,8 +118,62 @@ fn ease(x: f32) -> f32 {
     bezier(0., 1., (low + high) / 2.)
 }
 
+/// One running indicator. It asks for its own frames instead of the app
+/// redrawing on a timer. It stops once it is no longer drawn and pauses while
+/// the window is inactive; activating the window draws it again.
+pub struct Pulse {
+    activity: Activity,
+    size: f32,
+    ink: Hsla,
+    started: Instant,
+    next_frame: Option<Task<()>>,
+}
+
+impl Render for Pulse {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if window.is_window_active() && self.next_frame.is_none() {
+            self.next_frame = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(FRAME).await;
+                // Fails only when the indicator is gone, then there is nothing to draw.
+                let _ = this.update(cx, |this, cx| {
+                    this.next_frame = None;
+                    cx.notify();
+                });
+            }));
+        }
+        let millis = self.started.elapsed().as_secs_f32() * 1000.;
+        indicator(self.activity, self.size, millis, self.ink)
+    }
+}
+
+/// The animation of `activity` as a square of `size`. The same `id` in the
+/// next frame continues the same animation.
+pub fn pulse(
+    id: impl Into<ElementId>,
+    activity: Activity,
+    size: f32,
+    ink: Hsla,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Pulse> {
+    let pulse = window.use_keyed_state(id, cx, |_, _| Pulse {
+        activity,
+        size,
+        ink,
+        started: Instant::now(),
+        next_frame: None,
+    });
+    // The theme or the step may have changed since the last frame.
+    pulse.update(cx, |pulse, _| {
+        pulse.activity = activity;
+        pulse.size = size;
+        pulse.ink = ink;
+    });
+    pulse
+}
+
 /// The animation of `activity` as a square of `size`, at `millis` since the start.
-pub fn indicator(activity: Activity, size: f32, millis: f32, ink: Hsla) -> impl IntoElement {
+fn indicator(activity: Activity, size: f32, millis: f32, ink: Hsla) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
