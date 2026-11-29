@@ -245,6 +245,17 @@ impl SessionHandle {
         (done, events)
     }
 
+    /// Splits the handle into the cloneable [`Session`] and its single-consumer event stream, so the stream can
+    /// move to an event-pump task while the session stays with the UI. [`from_parts`](Self::from_parts) reverses it.
+    pub fn into_parts(self) -> (Session, SessionEvents) {
+        (self.session, self.events)
+    }
+
+    /// Rejoins a [`Session`] and the [`SessionEvents`] it was opened with. The caller must pass the matching stream.
+    pub fn from_parts(session: Session, events: SessionEvents) -> Self {
+        Self { session, events }
+    }
+
     pub fn session(&self) -> &Session {
         &self.session
     }

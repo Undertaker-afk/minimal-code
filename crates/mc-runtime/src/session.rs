@@ -1005,9 +1005,19 @@ struct Channel {
 /// A live agent session on one workspace: one prompt in flight, steer, queue, cancel, mode and model controls,
 /// snapshots and resume.
 ///
-/// Dropping the session cancels any run and closes it; prefer [`Session::shutdown`] to also wait for the run to
+/// Dropping the last clone cancels any run and closes the session; prefer [`Session::shutdown`] to also wait for the run to
 /// unwind and for pending snapshots to be written.
+///
+/// `Session` is a cheap handle: clones share one session, and only dropping the last clone closes it.
+/// [`Session::shutdown`] works from any clone and closes it for all of them.
+#[derive(Clone)]
 pub struct Session {
+    shared: Arc<Shared>,
+    _guard: Arc<CloseGuard>,
+}
+
+/// Owned by every clone of a [`Session`] through one `Arc`; its drop (the last clone going away) closes the session.
+struct CloseGuard {
     shared: Arc<Shared>,
 }
 
@@ -1265,7 +1275,10 @@ impl Session {
             let mut s = shared.lock();
             shared.save_locked(&mut s);
         }
-        (Self { shared }, SessionEvents { rx: channel.rx })
+        let guard = Arc::new(CloseGuard {
+            shared: Arc::clone(&shared),
+        });
+        (Self { shared, _guard: guard }, SessionEvents { rx: channel.rx })
     }
 
     /// Stable ID of this session; the key for [`SessionSnapshotStore::load_snapshot`].
@@ -1887,7 +1900,7 @@ impl Session {
     }
 }
 
-impl Drop for Session {
+impl Drop for CloseGuard {
     fn drop(&mut self) {
         let (run, was_closed) = {
             let mut s = self.shared.lock();
