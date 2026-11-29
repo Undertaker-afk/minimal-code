@@ -154,9 +154,12 @@ pub const SETTINGS_CONTENT_WIDTH: f32 = 760.;
 pub const SETTINGS_FIELD_WIDTH: f32 = 252.;
 pub const SETTINGS_STACK_BELOW: f32 = 560.;
 
-/// The diff dialog fits within the minimum window, including its title/close row.
-pub const DIFF_DIALOG_MAX_WIDTH: f32 = 1100.;
-pub const DIFF_DIALOG_HEIGHT: f32 = 0.60;
+/// The changes panel sits beside the chat only while both keep these widths;
+/// otherwise it takes the whole page.
+pub const CHANGES_CHAT_MIN_WIDTH: f32 = 420.;
+pub const CHANGES_PANEL_MIN_WIDTH: f32 = 440.;
+/// The fill behind changed words, over the tinted line.
+pub const DIFF_WORD_OPACITY: f32 = 0.22;
 
 /// The shadow of floating panes: one wide and soft, one close and darker.
 pub fn float_shadow(cx: &App) -> Vec<BoxShadow> {

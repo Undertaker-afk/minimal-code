@@ -122,6 +122,8 @@ impl App {
             .left_0()
             .size_full()
             .overflow_y_scroll()
+            // Code shows as typed: -> and => stay two characters.
+            .font_features(FontFeatures::disable_ligatures())
             .track_scroll(&self.messages_scroll)
             .child(
                 div().flex().justify_center().w_full().px(px(space::S6)).child(

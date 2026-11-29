@@ -7,6 +7,8 @@ repository.workspace = true
 
 [dependencies]
 gpui-kit = { version = "0.11.0", features = ["syntect"] }
+# Already built for GPUI Kit; used for the diff's word emphasis.
+similar = { version = "2.7", features = ["unicode"] }
 
 [build-dependencies]
 winresource = "0.1.34"

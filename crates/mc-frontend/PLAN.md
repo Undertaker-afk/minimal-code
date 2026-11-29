@@ -8,7 +8,7 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 - Mit Beispiel-Chats zum Design-Prüfen: `cargo run --release -p mc-frontend -- --mock`
 - Einstellungsdialog direkt öffnen: `cargo run --release -p mc-frontend -- --mock --show settings`
 - Helles Design beim Start: `cargo run --release -p mc-frontend -- --theme light --mock --show settings`
-- Diff direkt öffnen: `cargo run --release -p mc-frontend -- --mock --show diff`
+- Änderungsansicht direkt öffnen: `cargo run --release -p mc-frontend -- --mock --show diff`
 - Tests: `cargo test -p mc-frontend`
 - Ohne `--release` reagiert die App sehr träge.
 
@@ -31,7 +31,7 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 | `approval.rs` | Lokale Befehlsfreigabe pro Anfrage; einmalige Entscheidung, Stopp bleibt nicht freigegeben |
 | `approval_view.rs` | Freigabekarte mit vollständigem Befehl und Arbeitsordner, horizontal scrollbar; „Allow once“ nur per Klick oder Tippen, nur Mock-Zustand |
 | `changes.rs` | Lokale Dateiänderungen mit vollständigen Zeilenzählern; begrenzte Patch-Vorschau und Test für Zeilen-/Byte-Limits |
-| `changes_view.rs` | Changes-Karte im Verlauf; virtualisierte Unified-Diff-Ansicht aus GPUI Component mit Zeilennummern, Graustufen, horizontalem Scrollen und deaktiviertem Undo |
+| `changes_view.rs` | Ruhige Changes-Karte im Verlauf und Panel rechts neben dem Chat mit dem virtualisierten Diff aus GPUI Component: einklappbare Dateien, Unified/Split, Zeilenumbruch, Syntaxfarben, hervorgehobene Wörter |
 | `activity.rs` | Kleine Punkt-Animationen: Denken, Subagent, Bearbeiten, Suchen |
 | `dot_matrix.rs` | Animierter Hintergrund der Startseite, Logo, Milchglas |
 | `mock.rs` | Beispiel-Chats, nur mit `--mock` |
@@ -48,14 +48,20 @@ Aufeinanderfolgende Werkzeugschritte teilen sich eine aufklappbare Zusammenfassu
 Fehlgeschlagene Schritte und offene Freigaben bleiben im Verlauf sichtbar.
 Lange Werkzeugausgaben werden für die Anzeige begrenzt und als „truncated“ markiert.
 
-Im Mock-Chat „Parser crash“ listet die Changes-Karte `src/parser.rs` und
-`tests/commands.rs` mit hinzugefügten/entfernten Zeilen. Ein Klick öffnet den
-Unified-Diff am gewählten Dateikopf. JetBrains Mono, Plus-/Minuszeichen und
-gedämpfte grüne bzw. rote Zeilen machen Änderungen lesbar; lange Zeilen
-scrollen horizontal. Pro Datei werden höchstens 400 Patch-Zeilen / 48.000 Bytes
-geparst und angezeigt; gekürzte Ansichten tragen einen „truncated“-Hinweis,
-die Karte behält die vollständigen Zähler. Undo bleibt mit Backend-Hinweis
-deaktiviert. Ohne `--mock` bleiben Änderungen leer, auch bei `--show diff`.
+Im Mock-Chat „Parser crash“ zeigt die Changes-Karte die Gesamtzahlen und
+„Review changes“. Das öffnet rechts ein Panel; reicht die Seite nicht für Chat
+und Panel (z. B. beim kleinsten Fenster 760×480), füllt es die ganze Seite.
+X und Esc schließen es. Es gehört zu seinem Chat: Beim Wechseln bleibt es dort,
+beim Löschen verschwindet es. Jede Datei lässt sich einklappen; die Form des
+Icons unterscheidet neu, geändert, gelöscht und umbenannt. Der Diff hat
+Zeilennummern, farbige Syntax, grün bzw. rot hervorgehobene Zeilen und Wörter,
+aufklappbare unveränderte Zeilen, „Unified“/„Split“ und „Wrap“. Zeilen, die
+der Patch nicht enthält, werden nur gezählt. Ligaturen sind in Diff und Chat
+aus. Die Wort-Hervorhebung rechnet `changes.rs` selbst (`similar`), weil die
+eingebaute die neutralen Theme-Farben nähme. Pro Datei werden höchstens 400
+Patch-Zeilen / 48.000 Bytes geparst und angezeigt; gekürzte Ansichten tragen
+einen „truncated“-Hinweis, die Zähler bleiben vollständig. Ohne `--mock` gibt
+es keine Änderungen, auch bei `--show diff`.
 
 ## Chat-Verwaltung
 
@@ -89,7 +95,7 @@ Backend-Verbindung.
 
 ## Designregeln
 
-- Dark (Standard) und Light, jeweils schwarz-weiß ohne Akzent. In Diffs markieren Grün und Rot hinzugefügte und entfernte Zeilen, Vorzeichen und Zähler. Die Farben sind auf die Diff-Ansicht und die Zähler der Changes-Karte begrenzt.
+- Dark (Standard) und Light, jeweils schwarz-weiß ohne Akzent. In Diffs markieren Grün und Rot hinzugefügte und entfernte Zeilen, Vorzeichen und Zähler. Die Farben sind auf die Diff-Ansicht und die Änderungszähler begrenzt; Code behält farbige Syntax.
 - Werte nur aus `theme.rs`, keine losen Zahlen für Farben, Ecken, Abstände.
 - Der Rahmen (Titelleiste, Seitenleiste) ist dunkler als die Seite und tritt zurück.
 - Alle Texte in der App sind Englisch.
@@ -104,7 +110,7 @@ Backend-Verbindung.
 ## Tastenkürzel
 
 Ctrl+N neuer Chat · Ctrl+K suchen/Befehle · Ctrl+, Einstellungen · Ctrl+B Seitenleiste · Enter senden ·
-Shift+Enter neue Zeile · Esc schließt das Menü oder die Einstellungen
+Shift+Enter neue Zeile · Esc schließt das Menü, die Einstellungen oder die Änderungsansicht
 
 ## Nächste Schritte
 
@@ -112,7 +118,7 @@ Shift+Enter neue Zeile · Esc schließt das Menü oder die Einstellungen
 2. Steuern während die KI arbeitet: Esc, Enter, Tab, `/btw` (§21.5).
 3. `ask` als Pop-up, `plan` als Checkliste (§21.2).
 4. Sitzungen speichern, fortsetzen, verzweigen (§21.8).
-5. Backend-Anbindung der Diffs, Freigaben und Undo; Worktree pro Sitzung (§21.7, §21.10).
+5. Backend-Anbindung der Diffs und Freigaben, Undo; Worktree pro Sitzung (§21.7, §21.10).
 
 Offener Punkt: Der Original-Plan nennt `tree-sitter` für Syntax. Die Anzeige
 im Chat nutzt `syntect` (möglichst jede Sprache); der Agenten-Kern kann bei

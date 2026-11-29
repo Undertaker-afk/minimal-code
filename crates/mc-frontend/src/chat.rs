@@ -118,6 +118,8 @@ pub struct Chat {
     pub messages: Vec<Message>,
     /// UI-only diffs; populated by mock data until snapshot events are connected.
     pub changes: Vec<ChangedFile>,
+    /// The review panel of these changes, while it is open.
+    pub changes_panel: Option<crate::changes_view::ChangesPanel>,
     /// First message of the active run. Only mock data starts runs for now.
     pub active_run: Option<usize>,
     pub expanded_tool_groups: HashSet<String>,
@@ -133,6 +135,7 @@ impl Chat {
             project_folder: None,
             messages,
             changes: Vec::new(),
+            changes_panel: None,
             active_run: None,
             expanded_tool_groups: HashSet::new(),
         }

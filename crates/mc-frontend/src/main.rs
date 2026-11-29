@@ -334,7 +334,7 @@ impl Render for App {
         self.animate(window, cx);
         let sidebar_width = self.sidebar_width(window);
         let page = match self.chats.active() {
-            Some(chat) => self.chat_page(chat, window, cx),
+            Some(chat) => self.chat_with_changes(chat, window, cx),
             None => self.start_page(window, cx),
         };
 
@@ -375,6 +375,7 @@ impl Render for App {
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| this.new_chat(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &changes_view::CloseChanges, window, cx| this.close_changes(window, cx)))
             // The whole window follows the drag, also after the sidebar is gone.
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<SidebarEdge>, window, cx| {
                 this.sidebar_size.drag_to(
@@ -406,6 +407,7 @@ fn main() {
             ThemeMode::Dark
         };
         theme::install(mode, cx);
+        changes_view::bind_keys(cx);
         cx.bind_keys([
             KeyBinding::new("ctrl-k", OpenPalette, None),
             KeyBinding::new("ctrl-,", OpenSettings, None),
@@ -443,7 +445,7 @@ fn main() {
                 window.defer(cx, move |window, cx| {
                     app.update(cx, |this, cx| {
                         if let Some(id) = this.chats.active_id() {
-                            this.open_changes(id, 0, window, cx);
+                            this.open_changes(id, window, cx);
                         }
                     });
                 });

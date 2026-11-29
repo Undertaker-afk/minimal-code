@@ -260,14 +260,18 @@ fn parser_changes() -> Vec<ChangedFile> {
         ChangedFile::from_patch(
             "--- a/src/parser.rs
 +++ b/src/parser.rs
-@@ -1,4 +1,4 @@
+@@ -1,18 +1,28 @@
 -pub fn first_word(line: &str) -> &str {
 -    line.split_whitespace().next().unwrap()
 +pub fn first_word(line: &str) -> Option<&str> {
 +    line.split_whitespace().next()
  }
 \x20
-@@ -10,9 +10,19 @@
+ #[derive(Debug, PartialEq)]
+ pub enum Command<'a> {
+     Open(&'a str),
+     Help,
+     Unknown(&'a str),
  }
 \x20
 -pub fn parse(line: &str) -> Option<Command<'_>> {
