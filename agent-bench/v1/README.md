@@ -105,6 +105,31 @@ lokale SVG-Bilder). Demo-Daten: 50 Produkte, Kunden, Bestellungen; Admin-Login w
 und nach jeder der 10 Lösungen (Array oder Seitenobjekt bei `/products`, Promo-Feld nutzt
 `POST /carts/:id/discounts` falls vorhanden, beide Fehlerformate).
 
+## Screenshots der Storefront / storefront screenshots
+
+| Seite / page | Bild / image |
+|---|---|
+| account addresses | ![account addresses](screenshots/shot-account-addresses.png) |
+| account notifications | ![account notifications](screenshots/shot-account-notifications.png) |
+| account orders | ![account orders](screenshots/shot-account-orders.png) |
+| account privacy | ![account privacy](screenshots/shot-account-privacy.png) |
+| account | ![account](screenshots/shot-account.png) |
+| admin analytics mobile | ![admin analytics mobile](screenshots/shot-admin-analytics-mobile.png) |
+| admin analytics | ![admin analytics](screenshots/shot-admin-analytics.png) |
+| admin audit | ![admin audit](screenshots/shot-admin-audit.png) |
+| admin customers | ![admin customers](screenshots/shot-admin-customers.png) |
+| admin flags | ![admin flags](screenshots/shot-admin-flags.png) |
+| admin orders | ![admin orders](screenshots/shot-admin-orders.png) |
+| after place | ![after place](screenshots/shot-after-place.png) |
+| cart | ![cart](screenshots/shot-cart.png) |
+| checkout | ![checkout](screenshots/shot-checkout.png) |
+| login | ![login](screenshots/shot-login.png) |
+| order paid | ![order paid](screenshots/shot-order-paid.png) |
+| product | ![product](screenshots/shot-product.png) |
+| shop mobile | ![shop mobile](screenshots/shot-shop-mobile.png) |
+| shop mobile2 | ![shop mobile2](screenshots/shot-shop-mobile2.png) |
+| shop | ![shop](screenshots/shot-shop.png) |
+
 ## Wie gemessen wird / how tokens are measured
 
 1. Der Runner exportiert `target/` aus dem Tag `bench-base` in ein frisches Temp-Verzeichnis
