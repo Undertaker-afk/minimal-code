@@ -91,6 +91,8 @@ fn is_spinner_line(line: &str) -> bool {
 pub fn normalize_cr(input: &str) -> String {
     let mut lines: Vec<&str> = Vec::new();
     for raw in input.split('\n') {
+        // A CRLF line ending is not a progress redraw: drop the final `\r` first.
+        let raw = raw.strip_suffix('\r').unwrap_or(raw);
         let line = raw.rfind('\r').map_or(raw, |pos| &raw[pos + 1..]);
         if is_spinner_line(line) {
             continue;
@@ -202,6 +204,12 @@ mod tests {
     fn cr_keeps_final_state_and_drops_spinners() {
         let out = normalize_cr("Download: 10%\rDownload: 99%\rDownload: 100%\n⠋\nok\n");
         assert_eq!(out, "Download: 100%\nok\n");
+    }
+
+    #[test]
+    fn cr_keeps_crlf_lines() {
+        assert_eq!(normalize_cr("scripted-ok\r\nsecond\r\n"), "scripted-ok\nsecond\n");
+        assert_eq!(normalize_cr("Download: 10%\rDownload: 100%\r\n"), "Download: 100%\n");
     }
 
     #[test]
