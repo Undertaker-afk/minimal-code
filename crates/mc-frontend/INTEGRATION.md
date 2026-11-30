@@ -89,7 +89,7 @@ Jeder Schritt lässt die App lauffähig und `cargo test -p mc-frontend` grün. A
 **Voraussetzung:** Die laufende Virtualisierung des Verlaufs (`chat_view.rs`, `run_view.rs`, `main.rs`) ist gemergt.
 Schritt 2 baut das Rendern um und würde sonst kollidieren.
 
-### Schritt 1: Abhängigkeit und Laufzeit (S)
+### Schritt 1: Abhängigkeit und Laufzeit (S) — erledigt
 - **Du bekommst:** nichts Sichtbares. Die App startet wie bisher.
 - **Dateien:** `Cargo.toml` (`mc-runtime`, `mc-agent`), `main.rs` (`DesktopRuntime` als GPUI-Global, erst bei der ersten Session starten; beim Beenden nach den Sessions droppen).
 - **Risiko:** Compile-Zeit (Abschnitt 2), Keyring-Entscheidung.
