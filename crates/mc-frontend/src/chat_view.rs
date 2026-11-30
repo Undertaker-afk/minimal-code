@@ -457,6 +457,7 @@ fn user_row(
                     .flex()
                     .items_center()
                     .gap(px(space::S1))
+                    .mb(px(-space::S6))
                     .children(toggle)
                     .child(copy),
             )
@@ -503,7 +504,8 @@ fn assistant_row(id: SharedString, text: SharedString, window: &mut Window, cx: 
                         .child(Clipboard::new(copy_id.clone()).value(code))
                 }),
         )
-        .child(div().flex().child(copy))
+        // The button uses the gap to the next row instead of adding a line.
+        .child(div().flex().mb(px(-space::S6)).child(copy))
 }
 
 #[cfg(test)]
