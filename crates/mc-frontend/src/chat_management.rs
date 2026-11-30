@@ -57,7 +57,6 @@ impl App {
                 .title("Rename chat")
                 .w(px(CHAT_DIALOG_WIDTH))
                 .close_button(false)
-                .overlay_closable(false)
                 // Enter reaches the dialog too; only a valid rename may close it.
                 .on_ok(|_, _, _| false)
                 .child(
@@ -121,7 +120,6 @@ impl App {
                 .title("Delete chat")
                 .w(px(CHAT_DIALOG_WIDTH))
                 .close_button(false)
-                .overlay_closable(false)
                 .child(
                     div().flex().flex_col().gap(px(space::S4)).child(prompt.clone()).child(
                         div()

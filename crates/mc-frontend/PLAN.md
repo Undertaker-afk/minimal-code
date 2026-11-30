@@ -175,6 +175,14 @@ Auf macOS gilt Cmd statt Ctrl.
 Ctrl+N neuer Chat · Ctrl+K suchen/Befehle · Ctrl+, Einstellungen · Ctrl+B Seitenleiste · Enter senden ·
 Shift+Enter neue Zeile · Esc schließt das Menü, die Einstellungen oder die Änderungsansicht
 
+Menüs und Dialoge schließen auch mit einem Klick daneben. Dafür gilt dieselbe
+Prüfung wie für Esc: Ungespeicherte Einstellungen bleiben offen.
+
+Ein Klick aufs Mausrad startet Autoscroll wie im Browser (`autoscroll.rs`; unter
+Linux aus, dort fügt die mittlere Taste ein). Es sendet normale Mausrad-Ereignisse
+am Startpunkt. Klick, Taste, Mausrad oder Fensterwechsel beenden es; nach
+Gedrückthalten und Ziehen endet es beim Loslassen.
+
 ## Nächste Schritte
 
 1. Echter Anbieter mit Einstellungen und Schlüssel (INTEGRATION.md, Schritt 4).
