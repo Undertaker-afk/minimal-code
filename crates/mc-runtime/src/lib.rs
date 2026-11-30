@@ -111,7 +111,7 @@ pub use session::{
     SessionError, SessionEvent, SessionEvents, SessionInfo, SessionOptions, UndoConflict, UndoFailure, UndoReport,
     UndoneAction, UndoneChange, cache_ttl_for,
 };
-pub use settings::{CREDENTIAL_SERVICE, CredentialStatus, RuntimeSettings, RuntimeSettingsError};
+pub use settings::{CREDENTIAL_SERVICE, CredentialStatus, ImportReport, RuntimeSettings, RuntimeSettingsError};
 pub use snapshot::{
     MemorySnapshotStore, PendingPrompt, QueueId, QueuedInput, QueuedPrompt, ResumeError, RunRecord, RunState,
     SNAPSHOT_VERSION, SessionId, SessionSnapshot, SessionSnapshotStore, SnapshotError, TitleWrite, TranscriptRecord,
