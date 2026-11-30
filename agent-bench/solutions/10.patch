@@ -1,0 +1,310 @@
+diff -ruN '--exclude=node_modules' a/README.md b/README.md
+--- a/README.md	2026-11-30 16:19:44.430195415 +0100
++++ b/README.md	2026-11-30 16:19:57.594469515 +0100
+@@ -97,6 +97,19 @@
+ 
+ All money values are integer cents. Currency is EUR.
+ 
++## Persistence
++
++`src/store.ts` defines a small `Store` interface (`get`/`put`/`list` per
++collection) with a `MemoryStore` and a `FileStore` (one JSON file, atomic
++temp-file + rename writes, serialized so concurrent puts are not lost).
++`openApp({ dataFile })` in `src/app.ts` wires the store into the inventory
++(collection `stock`) and the order service (collections `orders` and
++`idempotency`) and loads persisted state. The catalog stays in memory.
++
++`POST /carts/:id/checkout` accepts an `Idempotency-Key` header: repeating a
++request with the same key returns the original order without reserving stock
++again, also after the cart is gone or the process restarted.
++
+ ### Extension API (`/api`)
+ 
+ Authenticated routes take `Authorization: Bearer <token>` from `/api/auth/login`.
+diff -ruN '--exclude=node_modules' a/src/app.ts b/src/app.ts
+--- a/src/app.ts	1970-01-01 01:00:00.000000000 +0100
++++ b/src/app.ts	2026-11-30 16:19:44.442195655 +0100
+@@ -0,0 +1,18 @@
++import { createDeps, createServer, type AppDeps } from "./server";
++import { FileStore, MemoryStore } from "./store";
++
++export interface App {
++  handle: (req: Request) => Promise<Response>;
++  deps: AppDeps;
++  /** Wait for pending writes. */
++  close(): Promise<void>;
++}
++
++/** Build the app on a FileStore (with `dataFile`) or a MemoryStore, loading persisted state. */
++export async function openApp(opts: { dataFile?: string } = {}): Promise<App> {
++  const store = opts.dataFile ? new FileStore(opts.dataFile) : new MemoryStore();
++  const deps = createDeps(store);
++  await deps.inventory.load(store);
++  await deps.orders.load();
++  return { handle: createServer(deps), deps, close: () => store.flush() };
++}
+diff -ruN '--exclude=node_modules' a/src/inventory.ts b/src/inventory.ts
+--- a/src/inventory.ts	2026-11-30 16:19:44.418195175 +0100
++++ b/src/inventory.ts	2026-11-30 16:19:44.442195655 +0100
+@@ -1,3 +1,5 @@
++import type { Store } from "./store";
++
+ /** Something that persists stock changes, e.g. a database. May be slow. */
+ export interface StockWriter {
+   write(sku: string, available: number): Promise<void>;
+@@ -5,14 +7,26 @@
+ 
+ export const noopWriter: StockWriter = { async write() {} };
+ 
++/** Persists stock levels in the `stock` collection of a Store. */
++export function storeWriter(store: Store): StockWriter {
++  return { write: (sku, available) => store.put("stock", sku, { sku, available }) };
++}
++
+ export class Inventory {
+   private stock = new Map<string, number>();
+ 
+   constructor(private readonly writer: StockWriter = noopWriter) {}
+ 
+-  setStock(sku: string, qty: number): void {
++  /** Load persisted stock levels written by `storeWriter`. */
++  async load(store: Store): Promise<void> {
++    for (const row of await store.list<{ sku: string; available: number }>("stock")) this.stock.set(row.sku, row.available);
++  }
++
++  /** Sets stock in memory immediately; the returned promise resolves once persisted. */
++  setStock(sku: string, qty: number): Promise<void> {
+     if (!Number.isInteger(qty) || qty < 0) throw new Error("qty must be a non-negative integer");
+     this.stock.set(sku, qty);
++    return this.writer.write(sku, qty);
+   }
+ 
+   available(sku: string): number {
+diff -ruN '--exclude=node_modules' a/src/orders.ts b/src/orders.ts
+--- a/src/orders.ts	2026-11-30 16:19:44.418195175 +0100
++++ b/src/orders.ts	2026-11-30 16:19:44.442195655 +0100
+@@ -1,6 +1,7 @@
+ import type { Cart, CartTotals } from "./cart";
+ import type { CartLine } from "./discounts";
+ import type { Inventory } from "./inventory";
++import { MemoryStore, type Store } from "./store";
+ 
+ export interface Order {
+   id: string;
+@@ -10,14 +11,54 @@
+   createdAt: string;
+ }
+ 
+-let nextOrderId = 1;
+-
+ export class OrderService {
+   private orders = new Map<string, Order>();
++  private nextId = 1;
++  private inflight = new Map<string, Promise<Order>>();
++
++  constructor(
++    private readonly inventory: Inventory,
++    private readonly now: () => Date = () => new Date(),
++    private readonly store: Store = new MemoryStore(),
++  ) {}
++
++  /** Load persisted orders and continue the id sequence after the highest one. */
++  async load(): Promise<void> {
++    for (const o of await this.store.list<Order>("orders")) {
++      this.orders.set(o.id, o);
++      const n = Number(o.id.slice(1));
++      if (Number.isInteger(n) && n >= this.nextId) this.nextId = n + 1;
++    }
++  }
+ 
+-  constructor(private readonly inventory: Inventory, private readonly now: () => Date = () => new Date()) {}
++  /** The order an idempotency key already produced, if any. */
++  async findByIdempotencyKey(key: string): Promise<Order | undefined> {
++    const pending = this.inflight.get(key);
++    if (pending) return pending;
++    const id = await this.store.get<string>("idempotency", key);
++    return id ? this.orders.get(id) : undefined;
++  }
++
++  async checkout(cart: Cart, idempotencyKey?: string): Promise<Order> {
++    if (idempotencyKey === undefined) return this.doCheckout(cart);
++    const key = idempotencyKey;
++    const pending = this.inflight.get(key);
++    if (pending) return pending;
++    // Register synchronously so concurrent calls with the same key share one checkout.
++    const p = (async () => {
++      const id = await this.store.get<string>("idempotency", key);
++      const done = id ? this.orders.get(id) : undefined;
++      return done ?? this.doCheckout(cart, key);
++    })();
++    this.inflight.set(key, p);
++    try {
++      return await p;
++    } finally {
++      if (this.inflight.get(key) === p) this.inflight.delete(key);
++    }
++  }
+ 
+-  async checkout(cart: Cart): Promise<Order> {
++  private async doCheckout(cart: Cart, idempotencyKey?: string): Promise<Order> {
+     if (cart.isEmpty()) throw new Error("cart is empty");
+     const lines = cart.items();
+     const reserved: CartLine[] = [];
+@@ -30,13 +71,15 @@
+       reserved.push(line);
+     }
+     const order: Order = {
+-      id: `o${nextOrderId++}`,
++      id: `o${this.nextId++}`,
+       cartId: cart.id,
+       lines,
+       totals: cart.calcualteTotals(),
+       createdAt: this.now().toISOString(),
+     };
+     this.orders.set(order.id, order);
++    await this.store.put("orders", order.id, order);
++    if (idempotencyKey !== undefined) await this.store.put("idempotency", idempotencyKey, order.id);
+     return order;
+   }
+ 
+diff -ruN '--exclude=node_modules' a/src/server.ts b/src/server.ts
+--- a/src/server.ts	2026-11-30 16:19:44.418195175 +0100
++++ b/src/server.ts	2026-11-30 16:19:57.594469515 +0100
+@@ -1,8 +1,9 @@
+ import { Cart } from "./cart";
+ import { Catalog } from "./catalog";
+ import { handleExtensions } from "./http/extensions";
+-import { Inventory } from "./inventory";
++import { Inventory, storeWriter } from "./inventory";
+ import { OrderService } from "./orders";
++import { MemoryStore, type Store } from "./store";
+ 
+ export interface AppDeps {
+   catalog: Catalog;
+@@ -10,10 +11,10 @@
+   orders: OrderService;
+ }
+ 
+-export function createDeps(): AppDeps {
++export function createDeps(store: Store = new MemoryStore()): AppDeps {
+   const catalog = new Catalog();
+-  const inventory = new Inventory();
+-  return { catalog, inventory, orders: new OrderService(inventory) };
++  const inventory = new Inventory(storeWriter(store));
++  return { catalog, inventory, orders: new OrderService(inventory, undefined, store) };
+ }
+ 
+ function json(body: unknown, status = 200): Response {
+@@ -44,6 +45,11 @@
+           carts.set(cart.id, cart);
+           return json({ id: cart.id }, 201);
+         }
++        const idemKey = req.headers.get("idempotency-key");
++        if (req.method === "POST" && parts[2] === "checkout" && idemKey) {
++          const existing = await deps.orders.findByIdempotencyKey(idemKey);
++          if (existing) return json(existing, 200);
++        }
+         const cart = parts[1] ? carts.get(parts[1]) : undefined;
+         if (!cart) return json({ error: "cart not found" }, 404);
+         if (req.method === "GET" && parts.length === 2) {
+@@ -56,7 +62,7 @@
+           return json({ id: cart.id, items: cart.items(), totals: cart.calcualteTotals() });
+         }
+         if (req.method === "POST" && parts[2] === "checkout") {
+-          const order = await deps.orders.checkout(cart);
++          const order = await deps.orders.checkout(cart, idemKey ?? undefined);
+           carts.delete(cart.id);
+           return json(order, 201);
+         }
+diff -ruN '--exclude=node_modules' a/src/store.ts b/src/store.ts
+--- a/src/store.ts	1970-01-01 01:00:00.000000000 +0100
++++ b/src/store.ts	2026-11-30 16:19:44.442195655 +0100
+@@ -0,0 +1,71 @@
++import { existsSync, readFileSync } from "node:fs";
++import { rename, writeFile, unlink } from "node:fs/promises";
++import { basename, dirname, join } from "node:path";
++
++/** Minimal document store: collections of JSON values addressed by id. */
++export interface Store {
++  get<T>(collection: string, id: string): Promise<T | undefined>;
++  put<T>(collection: string, id: string, value: T): Promise<void>;
++  list<T>(collection: string): Promise<T[]>;
++}
++
++type Data = Record<string, Record<string, unknown>>;
++
++export class MemoryStore implements Store {
++  protected data: Data = {};
++
++  async get<T>(collection: string, id: string): Promise<T | undefined> {
++    const v = this.data[collection]?.[id];
++    return v === undefined ? undefined : (structuredClone(v) as T);
++  }
++
++  async put<T>(collection: string, id: string, value: T): Promise<void> {
++    (this.data[collection] ??= {})[id] = structuredClone(value);
++  }
++
++  async list<T>(collection: string): Promise<T[]> {
++    return Object.values(this.data[collection] ?? {}).map((v) => structuredClone(v) as T);
++  }
++
++  /** Resolves when all pending writes are durable. */
++  async flush(): Promise<void> {}
++}
++
++/**
++ * All collections in one JSON file. Every put updates memory and schedules a
++ * write; writes are serialized and atomic (temp file + rename), and each put
++ * resolves only after a write that includes it has finished.
++ */
++export class FileStore extends MemoryStore {
++  private writing: Promise<void> = Promise.resolve();
++  private seq = 0;
++
++  constructor(private readonly path: string) {
++    super();
++    if (existsSync(path)) this.data = JSON.parse(readFileSync(path, "utf8")) as Data;
++  }
++
++  override async put<T>(collection: string, id: string, value: T): Promise<void> {
++    await super.put(collection, id, value);
++    await this.persist();
++  }
++
++  private persist(): Promise<void> {
++    const next = this.writing.then(async () => {
++      const tmp = join(dirname(this.path), `.${basename(this.path)}.${process.pid}.${this.seq++}.tmp`);
++      try {
++        await writeFile(tmp, JSON.stringify(this.data));
++        await rename(tmp, this.path);
++      } catch (e) {
++        await unlink(tmp).catch(() => {});
++        throw e;
++      }
++    });
++    this.writing = next.catch(() => {});
++    return next;
++  }
++
++  override async flush(): Promise<void> {
++    await this.writing;
++  }
++}
+diff -ruN '--exclude=node_modules' a/tests/persistence.test.ts b/tests/persistence.test.ts
+--- a/tests/persistence.test.ts	1970-01-01 01:00:00.000000000 +0100
++++ b/tests/persistence.test.ts	2026-11-30 16:19:44.442195655 +0100
+@@ -0,0 +1,13 @@
++import { expect, test } from "bun:test";
++import { mkdtempSync, rmSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { FileStore } from "../src/store";
++
++test("FileStore reopen", async () => {
++  const d = mkdtempSync(join(tmpdir(), "sk-"));
++  const s = new FileStore(join(d, "x.json"));
++  await s.put("a", "1", { v: 1 });
++  expect(await new FileStore(join(d, "x.json")).get("a", "1")).toEqual({ v: 1 });
++  rmSync(d, { recursive: true });
++});

@@ -1,0 +1,96 @@
+diff -ruN '--exclude=node_modules' target/README.md .sol/06/README.md
+--- a/README.md	2026-11-30 15:40:46.076233273 +0100
++++ b/README.md	2026-11-30 15:44:33.230936970 +0100
+@@ -25,7 +25,7 @@
+ | Method | Path | Description |
+ |---|---|---|
+ | GET | `/health` | liveness |
+-| GET | `/products` | list all products |
++| GET | `/products` | list products: `category`, `minPrice`/`maxPrice` (cents), `q`, `sort` (`price_asc`, `price_desc`, `name`), `limit` (1–100, default 20), `offset`; returns `{ items, total, limit, offset }` |
+ | GET | `/products/:sku` | one product |
+ | POST | `/carts` | create cart, returns `{ id }` |
+ | POST | `/carts/:id/items` | body `{ sku, qty }` |
+diff -ruN '--exclude=node_modules' target/src/server.ts .sol/06/src/server.ts
+--- a/src/server.ts	2026-11-30 15:40:46.088233160 +0100
++++ b/src/server.ts	2026-11-30 15:44:33.230936970 +0100
+@@ -15,6 +15,42 @@
+   return { catalog, inventory, orders: new OrderService(inventory) };
+ }
+ 
++const SORTS = ["price_asc", "price_desc", "name"] as const;
++
++class BadRequest extends Error {}
++
++function intParam(params: URLSearchParams, name: string, def: number | undefined, min: number, max = Number.MAX_SAFE_INTEGER): number | undefined {
++  const raw = params.get(name);
++  if (raw === null) return def;
++  if (!/^-?\d+$/.test(raw)) throw new BadRequest(`${name} must be an integer`);
++  const n = Number(raw);
++  if (n < min || n > max) throw new BadRequest(`${name} must be between ${min} and ${max}`);
++  return n;
++}
++
++export function queryProducts(catalog: Catalog, params: URLSearchParams) {
++  const limit = intParam(params, "limit", 20, 1, 100)!;
++  const offset = intParam(params, "offset", 0, 0)!;
++  const minPrice = intParam(params, "minPrice", undefined, 0);
++  const maxPrice = intParam(params, "maxPrice", undefined, 0);
++  if (minPrice !== undefined && maxPrice !== undefined && minPrice > maxPrice) throw new BadRequest("minPrice must be <= maxPrice");
++  const sort = params.get("sort");
++  if (sort !== null && !(SORTS as readonly string[]).includes(sort)) throw new BadRequest(`sort must be one of ${SORTS.join(", ")}`);
++  const category = params.get("category");
++  const q = params.get("q");
++  let items = q !== null ? catalog.search(q) : catalog.all();
++  items = items.filter(
++    (p) =>
++      (category === null || p.category === category) &&
++      (minPrice === undefined || p.price >= minPrice) &&
++      (maxPrice === undefined || p.price <= maxPrice),
++  );
++  if (sort === "price_asc") items = [...items].sort((a, b) => a.price - b.price);
++  if (sort === "price_desc") items = [...items].sort((a, b) => b.price - a.price);
++  if (sort === "name") items = [...items].sort((a, b) => a.name.localeCompare(b.name));
++  return { items: items.slice(offset, offset + limit), total: items.length, limit, offset };
++}
++
+ function json(body: unknown, status = 200): Response {
+   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+ }
+@@ -30,7 +66,14 @@
+       if (req.method === "GET" && url.pathname === "/health") return json({ ok: true });
+ 
+       if (parts[0] === "products") {
+-        if (req.method === "GET" && parts.length === 1) return json(deps.catalog.all());
++        if (req.method === "GET" && parts.length === 1) {
++          try {
++            return json(queryProducts(deps.catalog, url.searchParams));
++          } catch (e) {
++            if (e instanceof BadRequest) return json({ error: e.message }, 400);
++            throw e;
++          }
++        }
+         if (req.method === "GET" && parts.length === 2) {
+           const p = deps.catalog.get(parts[1]);
+           return p ? json(p) : json({ error: "not found" }, 404);
+diff -ruN '--exclude=node_modules' target/tests/server.test.ts .sol/06/tests/server.test.ts
+--- a/tests/server.test.ts	2026-11-30 15:41:05.744066855 +0100
++++ b/tests/server.test.ts	2026-11-30 15:44:33.230936970 +0100
+@@ -23,7 +23,7 @@
+ test("lists products", async () => {
+   const r = await call("GET", "/products");
+   expect(r.status).toBe(200);
+-  expect((await r.json()).length).toBe(8);
++  expect((await r.json()).total).toBe(8);
+ });
+ 
+ test("cart to order", async () => {
+@@ -35,3 +35,9 @@
+   expect(order.totals.total).toBe(780);
+   expect((await call("GET", `/orders/${order.id}`)).status).toBe(200);
+ });
++
++test("products query", async () => {
++  const body = await (await call("GET", "/products?sort=price_desc&limit=1")).json();
++  expect(body.items[0].sku).toBe("KET-001");
++  expect((await call("GET", "/products?limit=0")).status).toBe(400);
++});

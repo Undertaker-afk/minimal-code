@@ -1,0 +1,68 @@
+diff -ruN '--exclude=node_modules' target/src/csv.ts .sol/03/src/csv.ts
+--- a/src/csv.ts	2026-11-30 15:40:46.080233235 +0100
++++ b/src/csv.ts	2026-11-30 15:44:10.283126636 +0100
+@@ -9,11 +9,35 @@
+ }
+ 
+ /**
+- * Split one CSV line into fields.
+- * TODO: quoted fields ("a, b") are not supported yet.
++ * Split one CSV line into fields. Supports double-quoted fields with `""` escapes.
+  */
+ export function splitLine(line: string): string[] {
+-  return line.split(",").map((f) => f.trim());
++  const fields: string[] = [];
++  let i = 0;
++  for (;;) {
++    while (i < line.length && (line[i] === " " || line[i] === "\t")) i++;
++    let field = "";
++    if (line[i] === '"') {
++      i++;
++      for (;;) {
++        if (i >= line.length) throw new Error("unterminated quote");
++        if (line[i] === '"') {
++          if (line[i + 1] === '"') { field += '"'; i += 2; continue; }
++          i++;
++          break;
++        }
++        field += line[i++];
++      }
++      while (i < line.length && line[i] !== ",") i++;
++    } else {
++      const end = line.indexOf(",", i);
++      field = (end === -1 ? line.slice(i) : line.slice(i, end)).trim();
++      i = end === -1 ? line.length : end;
++    }
++    fields.push(field);
++    if (i >= line.length) return fields;
++    i++; // skip comma
++  }
+ }
+ 
+ /**
+@@ -31,7 +55,12 @@
+   };
+   const iSku = idx("sku"), iName = idx("name"), iCat = idx("category"), iPrice = idx("price"), iTags = idx("tags");
+   return lines.slice(1).map((line, n) => {
+-    const f = splitLine(line);
++    let f: string[];
++    try {
++      f = splitLine(line);
++    } catch (e) {
++      throw new Error(`line ${n + 2}: ${(e as Error).message}`);
++    }
+     const price = Number(f[iPrice]);
+     if (!Number.isFinite(price) || price < 0) throw new Error(`line ${n + 2}: invalid price "${f[iPrice]}"`);
+     return {
+diff -ruN '--exclude=node_modules' target/tests/csv.test.ts .sol/03/tests/csv.test.ts
+--- a/tests/csv.test.ts	2026-11-30 15:41:05.740066845 +0100
++++ b/tests/csv.test.ts	2026-11-30 15:44:10.287126603 +0100
+@@ -16,3 +16,8 @@
+ test("rejects missing column", () => {
+   expect(() => parseProducts("sku,name,price\nX,Y,1")).toThrow(/missing column: category/);
+ });
++
++test("quoted fields", () => {
++  const ps = parseProducts(`sku,name,category,price,tags\nX,"Mug, large",kitchen,1,`);
++  expect(ps[0].name).toBe("Mug, large");
++});

@@ -1,0 +1,38 @@
+diff -ruN '--exclude=node_modules' target/src/discounts.ts .sol/04/src/discounts.ts
+--- a/src/discounts.ts	2026-11-30 15:40:46.084233198 +0100
++++ b/src/discounts.ts	2026-11-30 15:44:10.295126537 +0100
+@@ -27,7 +27,7 @@
+       return percentOf(base, d.percent);
+     }
+     case "fixed":
+-      if (d.minSubtotal !== undefined && subtotal <= d.minSubtotal) return 0;
++      if (d.minSubtotal !== undefined && subtotal < d.minSubtotal) return 0;
+       return d.amount;
+   }
+ }
+@@ -40,8 +40,8 @@
+   const subtotal = lines.reduce((a, l) => a + lineTotal(l), 0);
+   let discount = 0;
+   for (const d of discounts) discount += discountAmount(d, lines, subtotal);
+-  const total = subtotal - discount;
+-  return { subtotal, discount, total };
++  discount = Math.min(discount, subtotal);
++  return { subtotal, discount, total: subtotal - discount };
+ }
+ 
+ export function validateDiscount(d: Discount): void {
+diff -ruN '--exclude=node_modules' target/tests/cart.test.ts .sol/04/tests/cart.test.ts
+--- a/tests/cart.test.ts	2026-11-30 15:41:05.740066845 +0100
++++ b/tests/cart.test.ts	2026-11-30 15:44:10.295126537 +0100
+@@ -36,4 +36,11 @@
+     cart.applyDiscount({ kind: "fixed", code: "FIVE", amount: 500 });
+     expect(() => cart.applyDiscount({ kind: "fixed", code: "FIVE", amount: 500 })).toThrow(/already applied/);
+   });
++
++  test("fixed discount never makes total negative", () => {
++    const cart = new Cart(catalog);
++    cart.addItem("CHO-001");
++    cart.applyDiscount({ kind: "fixed", code: "BIG", amount: 1000 });
++    expect(cart.calcualteTotals()).toEqual({ subtotal: 280, discount: 280, total: 0 });
++  });
+ });

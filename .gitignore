@@ -18,8 +18,10 @@ graphify-out/*
 !graphify-out/graph.json
 !graphify-out/GRAPH_REPORT.md
 
-# Rust build output
-target/
+# Rust build output (repo root only; agent-bench/target is source)
+/target/
+!agent-bench/target/
+!agent-bench/target/**
 
 /forward.ps1
 /foreward.ps1
@@ -27,3 +29,8 @@ target/
 # Local model overlay with provider keys (never commit)
 models.local.toml
 *.local.toml
+
+# agent-bench runtime
+agent-bench/results/
+agent-bench/**/node_modules/
+agent-bench/*.key
