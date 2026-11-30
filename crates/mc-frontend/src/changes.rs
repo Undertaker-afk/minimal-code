@@ -1,9 +1,10 @@
-//! UI-only file changes. Paths and before/after hunks can later come from
-//! edit results and retained store snapshots; no backend is connected here.
+//! The backend's uncommitted changes as diff previews: one per file, with
+//! bounded hunks, full line counts and the changed words of paired lines.
 
 use std::ops::Range;
 
 use gpui_kit::component::diff::{DiffFile, DiffLinePosition, DiffParseOptions, DiffSide};
+use mc_runtime::{FileSnapshot, UncommittedChange};
 use similar::{ChangeTag, TextDiff};
 
 const MAX_PATCH_LINES: usize = 400;
@@ -55,6 +56,81 @@ impl ChangedFile {
             truncated,
         })
     }
+}
+
+/// The backend's change list, one entry per call, as one preview per file.
+/// Several edits of a file show as one diff from before the first to after
+/// the last. A file whose diff cannot be shown is left out.
+pub fn from_backend(changes: &[UncommittedChange]) -> Vec<ChangedFile> {
+    let mut paths: Vec<&str> = Vec::new();
+    for change in changes {
+        if !paths.contains(&path_of(change)) {
+            paths.push(path_of(change));
+        }
+    }
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let edits: Vec<_> = changes.iter().filter(|change| path_of(change) == path).collect();
+            match edits.as_slice() {
+                [first, .., last] => merged(first, last),
+                [one] => single(one),
+                [] => None,
+            }
+        })
+        .collect()
+}
+
+// shortcut: a renamed file and its later edits group under different paths;
+// chain them by `old_path` once renames happen in practice.
+fn path_of(change: &UncommittedChange) -> &str {
+    change
+        .new_path
+        .as_deref()
+        .or(change.old_path.as_deref())
+        .unwrap_or_default()
+}
+
+/// A path as a unified diff header names it.
+fn side(path: Option<&str>, prefix: &str) -> String {
+    path.map_or_else(|| "/dev/null".to_owned(), |path| format!("{prefix}{path}"))
+}
+
+/// The counts come from the backend: they include lines its bounded patch leaves out.
+fn single(change: &UncommittedChange) -> Option<ChangedFile> {
+    // The backend sends no patch for bytes that are not UTF-8: show the file without hunks.
+    let header = format!(
+        "--- {}\n+++ {}\n",
+        side(change.old_path.as_deref(), "a/"),
+        side(change.new_path.as_deref(), "b/")
+    );
+    let patch = if change.patch.is_empty() {
+        &header
+    } else {
+        &change.patch
+    };
+    let mut file = ChangedFile::from_patch(patch).ok()?;
+    file.added = change.added_lines;
+    file.removed = change.removed_lines;
+    file.truncated |= change.truncated;
+    Some(file)
+}
+
+fn merged(first: &UncommittedChange, last: &UncommittedChange) -> Option<ChangedFile> {
+    fn text(snapshot: Option<&FileSnapshot>) -> Option<&str> {
+        snapshot.map_or(Some(""), |file| std::str::from_utf8(&file.bytes).ok())
+    }
+    let (Some(before), Some(after)) = (text(first.before.as_ref()), text(last.after.as_ref())) else {
+        return single(last);
+    };
+    let patch = TextDiff::from_lines(before, after)
+        .unified_diff()
+        .header(
+            &side(first.old_path.as_deref(), "a/"),
+            &side(last.new_path.as_deref(), "b/"),
+        )
+        .to_string();
+    ChangedFile::from_patch(&patch).ok()
 }
 
 type ChangedLines = (Vec<DiffLinePosition>, Vec<(DiffLinePosition, Range<usize>)>);
@@ -175,7 +251,61 @@ fn bounded_patch(patch: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChangedFile, DiffSide, MAX_PATCH_BYTES, MAX_PATCH_LINES, bounded_patch, word_changes};
+    use super::{ChangedFile, DiffSide, MAX_PATCH_BYTES, MAX_PATCH_LINES, bounded_patch, from_backend, word_changes};
+    use mc_runtime::{ChangeKind, FileSnapshot, UncommittedChange};
+
+    fn edit(call: &str, path: &str, before: &str, after: &str, patch: &str) -> UncommittedChange {
+        let snapshot = |text: &str| Some(FileSnapshot::from_bytes(text.as_bytes().to_vec(), None, None));
+        UncommittedChange {
+            call_id: call.into(),
+            tool: "edit".into(),
+            kind: ChangeKind::Modified,
+            old_path: Some(path.into()),
+            new_path: Some(path.into()),
+            before: snapshot(before),
+            after: snapshot(after),
+            patch: patch.into(),
+            patch_bytes: patch.len(),
+            patch_lines: patch.lines().count(),
+            // Deliberately not what the patch shows: the backend counts the full diff.
+            added_lines: 7,
+            removed_lines: 5,
+            truncated: true,
+            truncation_reason: None,
+        }
+    }
+
+    #[test]
+    fn backend_changes_become_one_preview_per_file() {
+        let patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+two\n";
+        let files = from_backend(&[
+            edit("c1", "a.txt", "one\n", "two\n", patch),
+            edit("c2", "b.txt", "x\n", "y\n", ""),
+            edit("c3", "a.txt", "two\n", "three\nfour\n", ""),
+        ]);
+        let shown: Vec<_> = files
+            .iter()
+            .map(|file| {
+                (
+                    file.preview.path().to_string(),
+                    file.added,
+                    file.removed,
+                    file.truncated,
+                )
+            })
+            .collect();
+        // a.txt: one diff over both edits, counted from it. b.txt: no patch
+        // (not UTF-8 for the backend), still listed with the backend's counts.
+        assert_eq!(shown, [("a.txt".into(), 2, 1, false), ("b.txt".into(), 7, 5, true)]);
+        let single = from_backend(&[edit("c1", "a.txt", "one\n", "two\n", patch)]);
+        assert_eq!((single[0].added, single[0].removed, single[0].truncated), (7, 5, true));
+        // Edited and put back: nothing left to show.
+        let undone = from_backend(&[
+            edit("c1", "a.txt", "one\n", "two\n", patch),
+            edit("c2", "a.txt", "two\n", "one\n", ""),
+        ]);
+        assert!(undone.is_empty());
+    }
 
     #[test]
     fn word_emphasis_marks_only_what_differs_in_paired_lines() {

@@ -282,6 +282,8 @@ fn rows(chat: &Chat, show_activity: bool) -> Vec<Row> {
     let live = chat.live();
     let approvals = &chat.view.approvals;
     let mut placed = vec![false; approvals.len()];
+    // `Some(false)` until the changes card has its place.
+    let mut changes = (!chat.changes.is_empty()).then_some(false);
     let mut rows = Vec::new();
     let mut start = 0;
     for group in chat.view.rows.chunk_by(|a, b| is_tool(a) && is_tool(b)) {
@@ -306,11 +308,17 @@ fn rows(chat: &Chat, show_activity: bool) -> Vec<Row> {
                     rows.push(Row::Approval(index));
                 }
             }
+            // The card follows the call that changed a file last; it lists all of the chat's changes.
+            if changes == Some(false) && tools().any(|tool| Some(&tool.call_id) == chat.view.changes_call.as_ref()) {
+                changes = Some(true);
+                rows.push(Row::Changes);
+            }
         }
         start += len;
     }
     rows.extend((0..approvals.len()).filter(|index| !placed[*index]).map(Row::Approval));
-    if !chat.changes.is_empty() {
+    // An undo names no call of the transcript.
+    if changes == Some(false) {
         rows.push(Row::Changes);
     }
     if show_activity && live == Some(Live::Thinking) {

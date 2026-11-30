@@ -69,7 +69,7 @@ pub struct Chat {
     pub files: HashMap<usize, Vec<String>>,
     /// When the run of an outcome row ended, by row position.
     pub ended: HashMap<usize, SystemTime>,
-    /// UI-only diffs; populated by mock data until snapshot events are connected.
+    /// `view.changes` as diff previews, one per file; rebuilt on each `ChangesUpdated`.
     pub changes: Vec<ChangedFile>,
     /// The review panel of these changes, while it is open.
     pub changes_panel: Option<crate::changes_view::ChangesPanel>,
@@ -130,6 +130,9 @@ impl Chat {
     pub fn apply(&mut self, event: &SessionEvent) {
         let before = self.view.rows.len();
         mc_runtime::apply(&mut self.view, event);
+        if matches!(event, SessionEvent::ChangesUpdated { .. }) {
+            self.changes = crate::changes::from_backend(&self.view.changes);
+        }
         let rows = &self.view.rows;
         if rows.len() > before {
             let now = SystemTime::now();
@@ -678,6 +681,13 @@ mod tests {
             }
         ));
         assert!(chat.ended.contains_key(&outcome));
+        // One changed file, counted by the backend.
+        let files: Vec<_> = chat
+            .changes
+            .iter()
+            .map(|file| (file.preview.path().to_string(), file.added, file.removed))
+            .collect();
+        assert_eq!(files, [("note.txt".to_owned(), 1, 1)]);
         assert_eq!(texts(&chat), [fixtures::BUILD_TURN_PROMPT]);
         assert!(!chat.is_running());
         assert_eq!((chat.status(), chat.live()), (None, None));

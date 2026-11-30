@@ -31,7 +31,7 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 | `run.rs` | Wörter und Anzeigegrenzen für die Werkzeugzeilen und Abschlussgründe des Backends; Ziel eines Aufrufs (Pfad, Befehl, Muster) aus seinen Argumenten |
 | `run_view.rs` | Zusammengefasste Werkzeugschritte mit einer aktuellen Aktivitätszeile, scrollbaren Details, Exit-Code und Laufabschluss; Fortsetzen noch deaktiviert |
 | `approval_view.rs` | Freigabekarte aus `ApprovalPrompt` (unter dem Werkzeugschritt ihres Aufrufs) mit vollständigem Befehl und Arbeitsordner, horizontal scrollbar; „Allow once“ nur per Klick oder Tippen |
-| `changes.rs` | Lokale Dateiänderungen mit vollständigen Zeilenzählern; begrenzte Patch-Vorschau und Test für Zeilen-/Byte-Limits |
+| `changes.rs` | `UncommittedChange` des Backends als Vorschau, eine pro Datei (mehrere Edits einer Datei als ein Diff); Zähler vom Backend, begrenzte Patch-Vorschau, Test für Zeilen-/Byte-Limits |
 | `changes_view.rs` | Ruhige Changes-Karte im Verlauf und Panel rechts neben dem Chat mit dem virtualisierten Diff aus GPUI Component: einklappbare Dateien, Unified/Split, Zeilenumbruch, Syntaxfarben, hervorgehobene Wörter |
 | `activity.rs` | Kleine Punkt-Animationen: Denken, Subagent, Bearbeiten, Suchen; jede fordert ihre Bilder selbst an, pausiert bei inaktivem Fenster |
 | `status_delay.rs` | Laufanzeige ohne Flackern: erscheint erst nach 400 ms, bleibt mindestens 400 ms; Freigaben und Fehler sofort |

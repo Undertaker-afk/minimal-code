@@ -7,11 +7,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use mc_runtime::{
-    AgentEvent, ApprovalRequest, CommandResult, FinishReason, ResultOrigin, RunId, RunState, RunSummary, SessionEvent,
-    Usage,
+    AgentEvent, ApprovalRequest, ChangeKind, CommandResult, FinishReason, ResultOrigin, RunId, RunState, RunSummary,
+    SessionEvent, UncommittedChange, Usage,
 };
 
-use crate::changes::ChangedFile;
 use crate::chat::{Chat, Chats};
 
 /// Builds one mock chat from prompts and the events of their runs.
@@ -123,6 +122,16 @@ impl Mock {
             usd: 0.0,
             undelivered: Vec::new(),
         }))
+    }
+
+    /// The full change list after `call_id` changed files.
+    pub(crate) fn changes(self, call_id: &str, changes: Vec<UncommittedChange>) -> Self {
+        let run = self.run;
+        self.event(SessionEvent::ChangesUpdated {
+            run,
+            call_id: call_id.to_owned(),
+            changes,
+        })
     }
 
     pub(crate) fn expand(mut self, call_id: &str) -> Self {
@@ -367,6 +376,7 @@ pub fn chats() -> Chats {
                     "edit",
                     "{\"input\":\"[src/parser.rs#7C1E]\\nPUT 1.=3:\\n+fn first_word(line: &str) -> Option<&str> {\\n+    line.split_whitespace().next()\\n+}\"}",
                 )
+                .changes("parser-edit", parser_changes())
         .chat()
         ,
     ])
@@ -436,15 +446,12 @@ fn aged(mut chat: Chat) -> Chat {
         _ => 2 * 60,
     };
     chat.updated -= Duration::from_secs(minutes * 60);
-    if chat.title == "Parser crash" {
-        chat.changes = parser_changes();
-    }
     chat
 }
 
-fn parser_changes() -> Vec<ChangedFile> {
+fn parser_changes() -> Vec<UncommittedChange> {
     vec![
-        ChangedFile::from_patch(
+        change(
             "--- a/src/parser.rs
 +++ b/src/parser.rs
 @@ -1,18 +1,28 @@
@@ -484,9 +491,8 @@ fn parser_changes() -> Vec<ChangedFile> {
          \"help\" => Command::Help,
          other => Command::Unknown(other),
 ",
-        )
-        .expect("valid mock diff"),
-        ChangedFile::from_patch(
+        ),
+        change(
             "--- a/tests/commands.rs
 +++ b/tests/commands.rs
 @@ -1,11 +1,20 @@
@@ -516,7 +522,33 @@ fn parser_changes() -> Vec<ChangedFile> {
 +    }
  }
 ",
-        )
-        .expect("valid mock diff"),
+        ),
     ]
+}
+
+/// One modified file as the backend reports it, from its unified patch.
+fn change(patch: &str) -> UncommittedChange {
+    let path = patch
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("--- a/"))
+        .unwrap_or_default();
+    let hunks = || patch.lines().skip_while(|line| !line.starts_with("@@"));
+    let count = |sign: char| hunks().filter(|line| line.starts_with(sign)).count();
+    UncommittedChange {
+        call_id: "parser-edit".into(),
+        tool: "edit".into(),
+        kind: ChangeKind::Modified,
+        old_path: Some(path.into()),
+        new_path: Some(path.into()),
+        before: None,
+        after: None,
+        patch: patch.into(),
+        patch_bytes: patch.len(),
+        patch_lines: patch.lines().count(),
+        added_lines: count('+'),
+        removed_lines: count('-'),
+        truncated: false,
+        truncation_reason: None,
+    }
 }
