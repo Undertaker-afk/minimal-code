@@ -1,0 +1,23 @@
+diff -ruN a/crates/depot-inventory/src/service.rs b/crates/depot-inventory/src/service.rs
+--- a/crates/depot-inventory/src/service.rs	2026-11-30 22:36:50.612003164 +0100
++++ b/crates/depot-inventory/src/service.rs	2026-11-30 22:36:50.616003153 +0100
+@@ -334,8 +334,9 @@
+                 "must be after current time",
+             ));
+         }
+-        self.sweep_expired_reservations(now)?;
+-        let available = self.available(&sku, &location, now);
++        let mut st = self.lock();
++        let _ = st.reservations.sweep_expired_at(now);
++        let available = st.available_at(&sku, &location, now);
+         if qty > available {
+             return Err(DomainError::InsufficientStock {
+                 sku: sku.to_string(),
+@@ -343,7 +344,6 @@
+                 available,
+             });
+         }
+-        let mut st = self.lock();
+         let rid = st.next_reservation_id();
+         let reservation = Reservation::new(
+             rid.clone(),

@@ -1,0 +1,111 @@
+diff -ruN a/crates/depot-api/src/request.rs b/crates/depot-api/src/request.rs
+--- a/crates/depot-api/src/request.rs	2026-11-30 22:14:22.263704378 +0100
++++ b/crates/depot-api/src/request.rs	2026-11-30 22:15:32.759508204 +0100
+@@ -156,6 +156,8 @@
+     pub headers: Headers,
+     /// Request body bytes.
+     pub body: Vec<u8>,
++    /// Trailer fields sent after a chunked body (empty otherwise).
++    pub trailers: Headers,
+ }
+ 
+ impl Request {
+@@ -179,6 +181,7 @@
+             version: "HTTP/1.1".to_string(),
+             headers: Headers::new(),
+             body: Vec::new(),
++            trailers: Headers::new(),
+         })
+     }
+ 
+@@ -224,7 +227,7 @@
+             headers.append(name, value);
+         }
+ 
+-        let body = read_body(reader, &headers, limits)?;
++        let (body, trailers) = read_body(reader, &headers, limits)?;
+         let (path_str, raw_query) = {
+             let (p, q) = url::split_path_and_query(&target);
+             let p = if p.is_empty() { "/" } else { p };
+@@ -243,6 +246,7 @@
+             version,
+             headers,
+             body,
++            trailers,
+         })
+     }
+ 
+@@ -411,7 +415,7 @@
+     reader: &mut R,
+     headers: &Headers,
+     limits: &ParseLimits,
+-) -> Result<Vec<u8>, ParseError> {
++) -> Result<(Vec<u8>, Headers), ParseError> {
+     let chunked = headers.is_chunked();
+     let content_lengths = headers.get_all("content-length");
+ 
+@@ -469,7 +473,7 @@
+         }
+         let mut body = vec![0u8; len];
+         reader.read_exact(&mut body)?;
+-        return Ok(body);
++        return Ok((body, Headers::new()));
+     }
+ 
+     if headers
+@@ -482,11 +486,27 @@
+         ));
+     }
+ 
+-    Ok(Vec::new())
++    Ok((Vec::new(), Headers::new()))
+ }
+ 
+-fn read_chunked_body<R: Read>(reader: &mut R, limits: &ParseLimits) -> Result<Vec<u8>, ParseError> {
++/// Header fields that must never appear in a chunked trailer (RFC 9110 §6.5.1): they control
++/// framing, routing or how the body is interpreted, so a sender cannot defer them.
++const FORBIDDEN_TRAILERS: &[&str] = &[
++    "content-length",
++    "transfer-encoding",
++    "host",
++    "content-type",
++    "content-encoding",
++    "trailer",
++    "authorization",
++];
++
++fn read_chunked_body<R: Read>(
++    reader: &mut R,
++    limits: &ParseLimits,
++) -> Result<(Vec<u8>, Headers), ParseError> {
+     let mut body: Vec<u8> = Vec::new();
++    let mut trailers = Headers::new();
+     loop {
+         let mut total = 0usize;
+         let size_line = read_crlf_line(reader, limits.max_chunk_line, &mut total)?;
+@@ -507,13 +527,22 @@
+                 if trailer.is_empty() {
+                     break;
+                 }
+-                let _ = parse_header_line(&trailer).map_err(|e| {
++                if trailers.len() >= limits.max_headers {
++                    return Err(ParseError::LimitExceeded("too many trailer fields"));
++                }
++                let (name, value) = parse_header_line(&trailer).map_err(|e| {
+                     ParseError::BadChunkedBody(format!("invalid trailer: {e}"))
+                 })?;
++                if FORBIDDEN_TRAILERS.contains(&name.to_ascii_lowercase().as_str()) {
++                    return Err(ParseError::BadChunkedBody(format!(
++                        "field {name:?} is not allowed in a trailer"
++                    )));
++                }
++                trailers.append(name, value);
+             }
+-            return Ok(body);
++            return Ok((body, trailers));
+         }
+-        if chunk_size > limits.max_body_bytes {
++        if body.len().saturating_add(chunk_size) > limits.max_body_bytes {
+             return Err(ParseError::LimitExceeded("body too large"));
+         }
+         let mut chunk = vec![0u8; chunk_size];

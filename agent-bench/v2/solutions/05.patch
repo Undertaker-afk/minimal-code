@@ -1,0 +1,11 @@
+diff -ruN a/crates/depot-shipping/src/parcel.rs b/crates/depot-shipping/src/parcel.rs
+--- a/crates/depot-shipping/src/parcel.rs	2026-11-30 19:39:27.789635816 +0100
++++ b/crates/depot-shipping/src/parcel.rs	2026-11-30 20:13:59.787838178 +0100
+@@ -259,6 +259,7 @@
+         }
+         let cm3 = self.dimensions.volume_cm3() as u128;
+         let grams = (cm3 * 1000).div_ceil(divisor as u128);
++        let grams = grams.div_ceil(100) * 100;
+         u32::try_from(grams).map_err(|_| DomainError::invalid("volumetric_weight", "overflow"))
+     }
+ 

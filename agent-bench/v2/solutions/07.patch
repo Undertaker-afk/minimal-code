@@ -1,0 +1,58 @@
+diff -ruN a/crates/depot-auth/src/rbac.rs b/crates/depot-auth/src/rbac.rs
+--- a/crates/depot-auth/src/rbac.rs	2026-11-30 20:19:47.291951797 +0100
++++ b/crates/depot-auth/src/rbac.rs	2026-11-30 19:47:45.135546241 +0100
+@@ -249,23 +249,19 @@
+     denied_permissions: &[Permission],
+     target: &str,
+ ) -> DomainResult<PermissionDecision> {
++    for deny in denied_permissions {
++        if deny.grants(target) {
++            return Ok(PermissionDecision {
++                allowed: false,
++                matched_permission: Some(deny.as_str().to_string()),
++                matched_role: None,
++            });
++        }
++    }
+     for rn in granted_roles {
+         let perms = rbac.effective_permissions(rn)?;
+         for p in &perms {
+             if p.grants(target) {
+-                let directly_granted = rbac
+-                    .get_role(rn)
+-                    .map(|r| r.permissions.iter().any(|dp| dp.grants(target)))
+-                    .unwrap_or(false);
+-                if directly_granted {
+-                    if let Some(deny) = denied_permissions.iter().find(|d| d.grants(target)) {
+-                        return Ok(PermissionDecision {
+-                            allowed: false,
+-                            matched_permission: Some(deny.as_str().to_string()),
+-                            matched_role: None,
+-                        });
+-                    }
+-                }
+                 return Ok(PermissionDecision {
+                     allowed: true,
+                     matched_permission: Some(p.as_str().to_string()),
+@@ -274,20 +270,7 @@
+             }
+         }
+     }
+-    for deny in denied_permissions {
+-        if deny.grants(target) {
+-            return Ok(PermissionDecision {
+-                allowed: false,
+-                matched_permission: Some(deny.as_str().to_string()),
+-                matched_role: None,
+-            });
+-        }
+-    }
+-    Ok(PermissionDecision {
+-        allowed: false,
+-        matched_permission: None,
+-        matched_role: None,
+-    })
++    Ok(PermissionDecision { allowed: false, matched_permission: None, matched_role: None })
+ }
+ 
+ /// Convenience wildcard builder.

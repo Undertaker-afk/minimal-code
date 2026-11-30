@@ -1,0 +1,23 @@
+diff -ruN a/crates/depot-store/src/cache.rs b/crates/depot-store/src/cache.rs
+--- a/crates/depot-store/src/cache.rs	2026-11-30 20:40:56.697214292 +0100
++++ b/crates/depot-store/src/cache.rs	2026-11-30 19:42:19.161085863 +0100
+@@ -150,9 +150,7 @@
+             return None;
+         }
+         if let Some(entry) = self.entries.get_mut(key) {
+-            if entry.last_accessed_at == entry.inserted_at {
+-                entry.last_accessed_at = now;
+-            }
++            entry.last_accessed_at = now;
+             self.stats.hits += 1;
+             Some(entry.value.clone())
+         } else {
+@@ -244,7 +242,7 @@
+     fn is_key_expired(&self, key: &K, now: Timestamp) -> bool {
+         self.entries
+             .get(key)
+-            .map(|e| now.millis() > e.expires_at.millis())
++            .map(|e| is_expired(e.expires_at, now))
+             .unwrap_or(false)
+     }
+ 

@@ -1,0 +1,18 @@
+diff -ruN a/crates/depot-scheduler/src/cron.rs b/crates/depot-scheduler/src/cron.rs
+--- a/crates/depot-scheduler/src/cron.rs	2026-11-30 21:54:53.449540215 +0100
++++ b/crates/depot-scheduler/src/cron.rs	2026-11-30 21:54:53.477540241 +0100
+@@ -387,11 +387,12 @@
+         (start, end)
+     } else {
+         let v = parse_u16(name, token, base, min, max, names)?;
+-        (v, v)
++        // `v/step` is shorthand for `v-max/step`.
++        if step.is_some() { (v, max) } else { (v, v) }
+     };
+ 
+     if let Some(step_v) = step {
+-        let mut cur = min;
++        let mut cur = range_start;
+         while cur <= range_end {
+             out.push(cur);
+             match cur.checked_add(step_v) {
