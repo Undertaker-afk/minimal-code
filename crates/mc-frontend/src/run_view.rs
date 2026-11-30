@@ -10,10 +10,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::activity::Activity;
-use crate::chat::{Author, Chat, ChatId, Message};
-use crate::run::{FinishReason, ToolCall, ToolKind, ToolState, bounded, end_time, split_path, work_summary};
+use crate::chat::{Chat, ChatId};
+use crate::run::{
+    ToolKind, bounded, can_resume, end_time, finish_label, is_running, split_path, summary, work_summary,
+};
 use crate::theme::{CODE_FONT_FAMILY, COPIED_MS, Palette, TOOL_OUTPUT_HEIGHT, control, palette, radius, space, text};
 use crate::{App, activity};
+use mc_runtime::{DisplayRow, FinishReason, ToolRow, ToolRowState};
 
 /// Copies `value` and shows a check mark for a moment. Always visible and
 /// reachable with Tab, not only on hover.
@@ -85,17 +88,17 @@ impl App {
     pub(crate) fn tool_group(
         &self,
         chat: &Chat,
-        messages: &[Message],
+        rows: &[DisplayRow],
         live_offset: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let chat_id = chat.id();
-        let calls = messages.iter().map(|message| match &message.author {
-            Author::Tool(call) => call,
-            _ => unreachable!("tool group contains only tools"),
+        let calls = rows.iter().filter_map(|row| match row {
+            DisplayRow::Tool(call) => Some(call),
+            _ => None,
         });
-        let first_id = &calls.clone().next()?.id;
+        let first_id = &calls.clone().next()?.call_id;
         let expanded = chat.expanded_tool_groups.contains(first_id);
         let summary = work_summary(calls.clone()).map(|summary| {
             let first_id = first_id.clone();
@@ -127,9 +130,9 @@ impl App {
         let mut visible = calls
             .enumerate()
             .filter(|(offset, call)| match call.state {
-                ToolState::Running => live_offset == Some(*offset),
-                ToolState::Failed => true,
-                ToolState::Succeeded => expanded,
+                ToolRowState::Streaming | ToolRowState::Running => live_offset == Some(*offset),
+                ToolRowState::Failed => true,
+                ToolRowState::Succeeded => expanded,
             })
             .peekable();
         if summary.is_none() && visible.peek().is_none() {
@@ -143,27 +146,36 @@ impl App {
                 .flex_col()
                 .gap(px(space::S1))
                 .children(summary)
-                .children(visible.map(|(_, call)| self.tool_row(chat_id, call, window, cx))),
+                .children(visible.map(|(_, call)| {
+                    let expanded = chat.expanded_tools.contains(&call.call_id);
+                    self.tool_row(chat_id, call, expanded, window, cx)
+                })),
         )
     }
 
-    fn tool_row(&self, chat_id: ChatId, call: &ToolCall, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn tool_row(
+        &self,
+        chat_id: ChatId,
+        call: &ToolRow,
+        expanded: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let colors = palette(cx);
-        let call_id = call.id.clone();
-        let id = format!("tool-{chat_id:?}-{}", call.id);
+        let call_id = call.call_id.clone();
+        let id = format!("tool-{chat_id:?}-{}", call.call_id);
         let kind = ToolKind::from_name(&call.name);
         let (running_label, activity_kind) = kind.running();
-        let verb = if call.state == ToolState::Running {
-            running_label
-        } else {
-            kind.label()
-        };
+        let running = is_running(call);
+        let failed = call.state == ToolRowState::Failed;
+        let verb = if running { running_label } else { kind.label() };
+        let target = summary(&call.name, &call.arguments);
         let description = if kind == ToolKind::Other {
-            format!("{} {}", call.name, call.summary)
+            format!("{} {target}", call.name)
         } else {
-            call.summary.clone()
+            target.clone()
         };
-        let pulse = (call.state == ToolState::Running).then(|| {
+        let pulse = running.then(|| {
             activity::pulse(
                 format!("{id}-pulse"),
                 activity_kind,
@@ -174,9 +186,9 @@ impl App {
             )
         });
         // Files show their name bright and the folder muted; paths and commands in code type.
-        let target = match kind {
+        let target_view = match kind {
             ToolKind::Read | ToolKind::Edit => {
-                let (name, folder) = split_path(&call.summary);
+                let (name, folder) = split_path(&target);
                 div()
                     .flex()
                     .items_center()
@@ -220,12 +232,8 @@ impl App {
             .rounded(px(radius::SM))
             .accessibility_label(format!(
                 "{verb} {description}. {}{} details",
-                if call.state == ToolState::Failed {
-                    "Failed. "
-                } else {
-                    ""
-                },
-                if call.expanded { "Collapse" } else { "Expand" }
+                if failed { "Failed. " } else { "" },
+                if expanded { "Collapse" } else { "Expand" }
             ))
             .child(
                 div()
@@ -237,8 +245,8 @@ impl App {
                     .text_size(px(text::SM))
                     .children(pulse)
                     .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).child(verb))
-                    .child(target)
-                    .when(call.state == ToolState::Failed, |this| {
+                    .child(target_view)
+                    .when(failed, |this| {
                         this.child(
                             div()
                                 .flex()
@@ -249,12 +257,8 @@ impl App {
                                 .child("Failed"),
                         )
                     })
-                    .when(call.state != ToolState::Running, |this| {
-                        this.child(
-                            div()
-                                .text_color(colors.text_muted)
-                                .child(icon(disclosure(call.expanded))),
-                        )
+                    .when(!running, |this| {
+                        this.child(div().text_color(colors.text_muted).child(icon(disclosure(expanded))))
                     }),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -269,7 +273,7 @@ impl App {
             .flex_col()
             .gap(px(space::S2))
             .child(header)
-            .when(call.expanded, |this| {
+            .when(expanded, |this| {
                 this.child(
                     div()
                         .w_full()
@@ -376,9 +380,13 @@ pub(crate) fn outcome_row(id: SharedString, reason: &FinishReason, ended: System
                         .gap(px(space::S2))
                         .min_w_0()
                         .child(icon(state_icon))
-                        .child(format!("{} · {}", reason.label(), end_time(ended, SystemTime::now()))),
+                        .child(format!(
+                            "{} · {}",
+                            finish_label(reason),
+                            end_time(ended, SystemTime::now())
+                        )),
                 )
-                .when(reason.can_resume(), |this| {
+                .when(can_resume(reason), |this| {
                     this.child(
                         Button::new(id.clone())
                             .outline()
@@ -386,10 +394,24 @@ pub(crate) fn outcome_row(id: SharedString, reason: &FinishReason, ended: System
                             .icon(IconName::Play)
                             .label("Resume")
                             .disabled(true)
-                            .tooltip("Resume needs the backend to be connected."),
+                            .tooltip("Resume is not connected yet."),
                     )
                 })
                 .child(rule()),
         )
         .children(detail.map(|detail| output(format!("{id}-detail").into(), detail, colors)))
+}
+
+/// A note from the backend inside a run, such as a guard, a budget warning or an error.
+pub(crate) fn notice_row(text: String, colors: &Palette) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S2))
+        .min_h(px(control::ROW))
+        .min_w_0()
+        .text_size(px(text::SM))
+        .text_color(colors.text_muted)
+        .child(icon(IconName::Info))
+        .child(div().min_w_0().child(text))
 }

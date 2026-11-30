@@ -1,11 +1,16 @@
 //! The chats of this session. They live in memory only.
+//!
+//! A chat's transcript is the backend's own projection: `mc_runtime::ChatView`,
+//! folded from session events by `mc_runtime::apply`. Mock chats are event
+//! lists replayed the same way. Only UI state is kept beside it.
 
-use crate::activity::Activity;
-use crate::approval::{Approval, Decision};
 use crate::changes::ChangedFile;
-use crate::run::{FinishReason, ToolCall, ToolState};
-use gpui_kit::SharedString;
-use std::collections::HashSet;
+use crate::run::is_running;
+use mc_runtime::{
+    AgentEvent, ApprovalDecision, ApprovalId, ApprovalOutcome, ApprovalPrompt, ChatView, DisplayRow, FinishReason,
+    ResultOrigin, RunState, RunSummary, SessionEvent, UserKind,
+};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -33,88 +38,6 @@ impl Draft {
     }
 }
 
-#[derive(Debug, PartialEq)]
-pub enum Author {
-    User,
-    Assistant,
-    /// A line that shows what the agent is doing right now.
-    Activity(Activity),
-    Tool(ToolCall),
-    Approval(Approval),
-    /// Where the chat's changed files are shown.
-    Changes,
-    /// With the moment the run ended.
-    Finished(FinishReason, SystemTime),
-}
-
-pub struct Message {
-    pub author: Author,
-    /// Shared, so handing it to a view each frame does not copy it.
-    pub text: SharedString,
-    /// Names of the files sent with a user's message.
-    pub files: Vec<String>,
-}
-
-impl Message {
-    pub fn approval(request: Approval) -> Self {
-        Self {
-            author: Author::Approval(request),
-            text: SharedString::default(),
-            files: Vec::new(),
-        }
-    }
-
-    pub fn changes() -> Self {
-        Self {
-            author: Author::Changes,
-            text: SharedString::default(),
-            files: Vec::new(),
-        }
-    }
-
-    pub fn tool(call: ToolCall) -> Self {
-        Self {
-            author: Author::Tool(call),
-            text: SharedString::default(),
-            files: Vec::new(),
-        }
-    }
-
-    pub fn finished(reason: FinishReason) -> Self {
-        Self {
-            author: Author::Finished(reason, SystemTime::now()),
-            text: SharedString::default(),
-            files: Vec::new(),
-        }
-    }
-
-    /// Only mock chats have these so far.
-    pub fn activity(kind: Activity, text: &str) -> Self {
-        Self {
-            author: Author::Activity(kind),
-            text: text.to_string().into(),
-            files: Vec::new(),
-        }
-    }
-
-    pub fn user(text: &str) -> Self {
-        Self {
-            author: Author::User,
-            text: text.to_string().into(),
-            files: Vec::new(),
-        }
-    }
-
-    /// Only mock chats have replies so far; no AI is connected.
-    pub fn assistant(text: &str) -> Self {
-        Self {
-            author: Author::Assistant,
-            text: text.to_string().into(),
-            files: Vec::new(),
-        }
-    }
-}
-
 /// What the sidebar reports about a chat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChatStatus {
@@ -126,40 +49,55 @@ pub enum ChatStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ChatId(pub usize);
 
+/// What the agent is doing right now in a running chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Live {
+    /// The tool row at this position of the chat's rows.
+    Tool(usize),
+    /// No tool runs and no text streams: the model is thinking.
+    Thinking,
+}
+
 pub struct Chat {
     id: ChatId,
     pub draft: Draft,
     pub project_folder: Option<PathBuf>,
     pub title: String,
-    /// Oldest first.
-    pub messages: Vec<Message>,
+    /// The transcript as the backend projects it.
+    pub view: ChatView,
+    /// Names of the files sent with a user row, by row position.
+    pub files: HashMap<usize, Vec<String>>,
+    /// When the run of an outcome row ended, by row position.
+    pub ended: HashMap<usize, SystemTime>,
     /// UI-only diffs; populated by mock data until snapshot events are connected.
     pub changes: Vec<ChangedFile>,
     /// The review panel of these changes, while it is open.
     pub changes_panel: Option<crate::changes_view::ChangesPanel>,
-    /// First message of the active run. Only mock data starts runs for now.
-    pub active_run: Option<usize>,
+    /// Tool rows, by call id, that show their details.
+    pub expanded_tools: HashSet<String>,
     pub expanded_tool_groups: HashSet<String>,
-    /// Long own messages, by position, that show all their lines.
+    /// Long own messages, by row position, that show all their lines.
     pub expanded_messages: HashSet<usize>,
     /// Shown in the "Pinned" group instead of its project's.
     pub pinned: bool,
-    /// When the chat was created or got its newest message.
+    /// When the chat was created or got its newest row.
     pub updated: SystemTime,
 }
 
 impl Chat {
-    /// Creates a chat from the first line of its title.
-    pub fn titled(title: &str, messages: Vec<Message>) -> Self {
+    /// Creates an empty chat from the first line of its title.
+    pub fn titled(title: &str) -> Self {
         Self {
             id: ChatId(0),
             title: title.lines().next().unwrap_or_default().trim().to_owned(),
             draft: Draft::default(),
             project_folder: None,
-            messages,
+            view: ChatView::new(String::new()),
+            files: HashMap::new(),
+            ended: HashMap::new(),
             changes: Vec::new(),
             changes_panel: None,
-            active_run: None,
+            expanded_tools: HashSet::new(),
             expanded_tool_groups: HashSet::new(),
             expanded_messages: HashSet::new(),
             pinned: false,
@@ -175,27 +113,60 @@ impl Chat {
         title_from(&self.title).to_string()
     }
 
+    /// The user's own message. The session does not echo prompts, so the host adds them.
+    pub fn push_prompt(&mut self, text: &str, files: Vec<String>) {
+        if !files.is_empty() {
+            self.files.insert(self.view.rows.len(), files);
+        }
+        // Unlike `ChatView::push_prompt`, a message of files only gets its row too.
+        self.view.rows.push(DisplayRow::User {
+            text: text.to_owned(),
+            kind: UserKind::Prompt,
+        });
+        self.updated = SystemTime::now();
+    }
+
+    /// Folds one session event into the transcript.
+    pub fn apply(&mut self, event: &SessionEvent) {
+        let before = self.view.rows.len();
+        mc_runtime::apply(&mut self.view, event);
+        let rows = &self.view.rows;
+        if rows.len() > before {
+            let now = SystemTime::now();
+            for (index, row) in rows.iter().enumerate().skip(before) {
+                if matches!(row, DisplayRow::Outcome { .. }) {
+                    self.ended.insert(index, now);
+                }
+            }
+            self.updated = now;
+        }
+    }
+
+    pub fn apply_all(&mut self, events: &[SessionEvent]) {
+        for event in events {
+            self.apply(event);
+        }
+    }
+
     pub fn search_terms(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.title.as_str()).chain(
-            self.messages
-                .iter()
-                .filter(|message| matches!(message.author, Author::User | Author::Assistant))
-                .map(|message| message.text.as_str()),
-        )
+        std::iter::once(self.title.as_str()).chain(self.view.rows.iter().filter_map(|row| match row {
+            DisplayRow::User { text, .. } | DisplayRow::Assistant { text, .. } => Some(text.as_str()),
+            _ => None,
+        }))
     }
 
     pub fn is_running(&self) -> bool {
-        self.active_run.is_some()
+        self.view.active_run.is_some()
+    }
+
+    fn pending_approval(&self) -> Option<&ApprovalPrompt> {
+        self.view.approvals.iter().find(|prompt| prompt.outcome.is_none())
     }
 
     /// A pending approval wins over running, running over an earlier failure.
     pub fn status(&self) -> Option<ChatStatus> {
-        if let Some(start) = self.active_run {
-            let waiting =
-                self.messages.iter().skip(start).any(
-                    |message| matches!(&message.author, Author::Approval(request) if request.decision().is_none()),
-                );
-            return Some(if waiting {
+        if self.is_running() {
+            return Some(if self.pending_approval().is_some() {
                 ChatStatus::WaitingForApproval
             } else {
                 ChatStatus::Running
@@ -203,58 +174,120 @@ impl Chat {
         }
         // A newer user message supersedes the last run's end.
         let end = self
-            .messages
+            .view
+            .rows
             .iter()
             .rev()
-            .find(|message| matches!(message.author, Author::User | Author::Finished(..)))?;
-        matches!(end.author, Author::Finished(FinishReason::Error(_), _)).then_some(ChatStatus::Failed)
+            .find(|row| matches!(row, DisplayRow::User { .. } | DisplayRow::Outcome { .. }))?;
+        matches!(
+            end,
+            DisplayRow::Outcome {
+                reason: FinishReason::Error(_),
+                ..
+            }
+        )
+        .then_some(ChatStatus::Failed)
     }
 
-    /// The newest live event owns the status line. A pending approval takes its place.
-    pub fn live_step(&self) -> Option<usize> {
-        let start = self.active_run?;
-        let (offset, message) =
-            self.messages
-                .get(start..)?
-                .iter()
-                .enumerate()
-                .rev()
-                .find(|(_, message)| match &message.author {
-                    Author::Activity(_) => true,
-                    Author::Tool(call) => call.state == ToolState::Running,
-                    Author::Approval(request) => request.decision().is_none(),
-                    _ => false,
-                })?;
-        (!matches!(message.author, Author::Approval(_))).then_some(start + offset)
+    /// What the running indicator shows. A pending approval takes its place.
+    pub fn live(&self) -> Option<Live> {
+        if !self.is_running() || self.pending_approval().is_some() {
+            return None;
+        }
+        let rows = &self.view.rows;
+        // The newest unfinished step of the tool calls at the end.
+        let tools = rows
+            .iter()
+            .rposition(|row| !matches!(row, DisplayRow::Tool(_)))
+            .map_or(0, |index| index + 1);
+        if let Some(index) = (tools..rows.len())
+            .rev()
+            .find(|&index| matches!(&rows[index], DisplayRow::Tool(tool) if is_running(tool)))
+        {
+            return Some(Live::Tool(index));
+        }
+        // Streaming text shows the work by itself.
+        if matches!(rows.last(), Some(DisplayRow::Assistant { .. })) && !self.view.thinking {
+            return None;
+        }
+        Some(Live::Thinking)
     }
 
-    /// Local mock cancellation, matching the backend's synthetic interrupted results.
-    pub fn stop(&mut self) -> bool {
-        let Some(start) = self.active_run.take() else {
+    /// Answers a pending approval of a chat without a session, with the events the backend would send.
+    fn answer_locally(&mut self, id: ApprovalId, decision: ApprovalDecision) -> bool {
+        let Some(prompt) = self.view.approval(id).filter(|prompt| prompt.outcome.is_none()) else {
             return false;
         };
-        for message in &mut self.messages[start..] {
-            if let Author::Approval(request) = &mut message.author {
-                request.answer(Decision::Stopped);
-            }
-            if let Author::Tool(call) = &mut message.author
-                && call.state == ToolState::Running
-            {
-                call.state = ToolState::Failed;
-                if !call.output.is_empty() {
-                    call.output.push('\n');
+        let run = prompt.run;
+        let outcome = match decision {
+            ApprovalDecision::Allow => ApprovalOutcome::Allowed,
+            ApprovalDecision::Deny => ApprovalOutcome::Denied,
+        };
+        self.apply_all(&[
+            SessionEvent::ApprovalResolved { run, id, outcome },
+            SessionEvent::RunState {
+                run,
+                state: RunState::Running,
+            },
+        ]);
+        true
+    }
+
+    /// Stops the run of a chat without a session, with the events the backend
+    /// sends for a cancelled run: open approvals cancelled, running tools
+    /// interrupted, then the run's end.
+    pub fn stop(&mut self) -> bool {
+        let Some(run) = self.view.active_run else {
+            return false;
+        };
+        let mut events: Vec<SessionEvent> = self
+            .view
+            .approvals
+            .iter()
+            .filter(|prompt| prompt.outcome.is_none())
+            .map(|prompt| SessionEvent::ApprovalResolved {
+                run: prompt.run,
+                id: prompt.id,
+                outcome: ApprovalOutcome::Cancelled,
+            })
+            .collect();
+        events.extend(self.view.rows.iter().filter_map(|row| match row {
+            DisplayRow::Tool(tool) if is_running(tool) => {
+                let mut text = tool.output.clone();
+                if !text.is_empty() {
+                    text.push('\n');
                 }
-                call.output.push_str("Interrupted by user.");
+                text.push_str("Interrupted by user.");
+                Some(SessionEvent::Agent {
+                    run,
+                    event: AgentEvent::ToolResult {
+                        id: tool.call_id.clone(),
+                        name: tool.name.clone(),
+                        text,
+                        is_error: true,
+                        origin: ResultOrigin::Interrupted,
+                        command: None,
+                        tokens: None,
+                    },
+                })
             }
-        }
-        let mut index = 0;
-        self.messages.retain(|message| {
-            let keep = index < start || !matches!(message.author, Author::Activity(_));
-            index += 1;
-            keep
+            _ => None,
+        }));
+        events.push(SessionEvent::RunState {
+            run,
+            state: RunState::Cancelled,
         });
-        self.messages.push(Message::finished(FinishReason::Interrupted));
-        self.updated = SystemTime::now();
+        events.push(SessionEvent::Agent {
+            run,
+            event: AgentEvent::Finished(RunSummary {
+                reason: FinishReason::Interrupted,
+                turns: self.view.turns,
+                usage: self.view.last_usage.unwrap_or_default(),
+                usd: self.view.usd,
+                undelivered: Vec::new(),
+            }),
+        });
+        self.apply_all(&events);
         true
     }
 }
@@ -436,14 +469,13 @@ impl Chats {
         self.active.and_then(|id| self.get_mut(id))
     }
 
-    pub fn answer_approval(&mut self, id: ChatId, index: usize, decision: Decision) -> bool {
+    /// Only the open chat's pending approval of its running run takes an answer, and only once.
+    pub fn answer_approval(&mut self, id: ChatId, approval: ApprovalId, decision: ApprovalDecision) -> bool {
         if self.active == Some(id)
             && let Some(chat) = self.active_mut()
             && chat.is_running()
-            && let Some(message) = chat.messages.get_mut(index)
-            && let Author::Approval(request) = &mut message.author
         {
-            return request.answer(decision);
+            return chat.answer_locally(approval, decision);
         }
         false
     }
@@ -451,12 +483,11 @@ impl Chats {
     pub fn toggle_tool(&mut self, id: ChatId, call_id: &str) -> bool {
         if self.active == Some(id)
             && let Some(chat) = self.active_mut()
-            && let Some(call) = chat.messages.iter_mut().find_map(|message| match &mut message.author {
-                Author::Tool(call) if call.id == call_id => Some(call),
-                _ => None,
-            })
+            && chat.view.tool(call_id).is_some()
         {
-            call.expanded = !call.expanded;
+            if !chat.expanded_tools.remove(call_id) {
+                chat.expanded_tools.insert(call_id.to_owned());
+            }
             return true;
         }
         false
@@ -554,17 +585,14 @@ impl Chats {
         if text.is_empty() && files.is_empty() {
             return false;
         }
-        let mut message = Message::user(text);
-        message.files = files;
         if let Some(chat) = self.active_mut() {
             chat.draft = Draft::default();
-            chat.messages.push(message);
-            chat.updated = SystemTime::now();
+            chat.push_prompt(text, files);
         } else {
             // A message of files only is named after the first one.
-            let title = if text.is_empty() { &message.files[0] } else { text };
-            let mut chat = Chat::titled(title, Vec::new());
-            chat.messages.push(message);
+            let title = if text.is_empty() { &files[0] } else { text };
+            let mut chat = Chat::titled(title);
+            chat.push_prompt(text, files);
             chat.project_folder = self.new_project_folder.clone();
             self.start_draft = Draft::default();
             self.push(chat);
@@ -580,10 +608,31 @@ fn title_from(text: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Chat, ChatId, Chats, title_from};
+    use super::{Chat, ChatId, ChatStatus, Chats, Live, title_from};
+    use crate::mock::Mock;
+    use mc_runtime::{
+        ApprovalDecision, ApprovalOutcome, DisplayRow, FinishReason, ToolRowState, UserKind, apply_all, fixtures,
+    };
 
+    /// The user's own messages, oldest first.
     fn texts(chat: &Chat) -> Vec<&str> {
-        chat.messages.iter().map(|m| m.text.as_str()).collect()
+        chat.view
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                DisplayRow::User { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A chat whose run waits for approval of `cargo test`.
+    fn waiting(title: &str) -> Chat {
+        Mock::new(title, None)
+            .user("go")
+            .start()
+            .approval("shared-call-id", "cargo test", ".")
+            .chat()
     }
 
     #[test]
@@ -594,6 +643,8 @@ mod tests {
         assert_eq!(chats.list().len(), 1);
         assert_eq!(chats.active().unwrap().title, "erste");
         assert_eq!(texts(chats.active().unwrap()), ["erste", "zweite"]);
+        // Without a session nothing runs: the message is all there is.
+        assert!(!chats.active().unwrap().is_running());
     }
 
     #[test]
@@ -605,74 +656,95 @@ mod tests {
     }
 
     #[test]
-    fn stop_only_finishes_the_open_mock_run_and_preserves_its_draft() {
-        use super::{Author, Message};
-        use crate::{
-            activity::Activity,
-            run::{FinishReason, ToolCall, ToolState},
-        };
+    fn the_recorded_build_turn_reduces_to_rows_the_views_read() {
+        let mut chat = Chat::titled("fixture");
+        chat.push_prompt(fixtures::BUILD_TURN_PROMPT, Vec::new());
+        chat.apply_all(&fixtures::build_turn());
 
+        let run = chat.view.tool(fixtures::RUN_CALL).unwrap();
+        assert_eq!((run.exit_code, run.state), (Some(0), ToolRowState::Succeeded));
+        assert_eq!(
+            chat.view.tool(fixtures::EDIT_CALL).unwrap().state,
+            ToolRowState::Succeeded
+        );
+        let approval = chat.view.approval(fixtures::APPROVAL_ID).unwrap();
+        assert_eq!(approval.outcome, Some(ApprovalOutcome::Allowed));
+        let outcome = chat.view.rows.len() - 1;
+        assert!(matches!(
+            chat.view.rows[outcome],
+            DisplayRow::Outcome {
+                reason: FinishReason::Done,
+                ..
+            }
+        ));
+        assert!(chat.ended.contains_key(&outcome));
+        assert_eq!(texts(&chat), [fixtures::BUILD_TURN_PROMPT]);
+        assert!(!chat.is_running());
+        assert_eq!((chat.status(), chat.live()), (None, None));
+
+        // The same rows as the backend's own reducer: the chat adds only UI state.
+        let mut view = mc_runtime::ChatView::new(String::new());
+        view.push_prompt(fixtures::BUILD_TURN_PROMPT);
+        apply_all(&mut view, &fixtures::build_turn());
+        assert_eq!(chat.view, view);
+    }
+
+    #[test]
+    fn stop_only_finishes_the_open_mock_run_and_preserves_its_draft() {
         let mut chats = Chats::default();
         chats.send("normal message", Vec::new());
         assert!(!chats.active().unwrap().is_running());
         assert!(!chats.active_mut().unwrap().stop());
 
-        let chat = chats.active_mut().unwrap();
-        chat.active_run = Some(chat.messages.len());
+        let mut chat = Mock::new("t", None)
+            .user("normal message")
+            .start()
+            .call("call", "run", r#"{"cmd":"cargo test"}"#)
+            .agent(mc_runtime::AgentEvent::ToolProgress {
+                id: "call".into(),
+                text: "running tests".into(),
+            })
+            .chat();
         chat.draft.text = "keep this draft".into();
-        chat.messages.push(Message::activity(Activity::Thinking, "Thinking …"));
-        chat.messages.push(Message::tool(ToolCall {
-            id: "call".into(),
-            name: "run".into(),
-            summary: "cargo test".into(),
-            arguments: "{\"cmd\":\"cargo test\"}".into(),
-            output: "running tests".into(),
-            exit_code: None,
-            state: ToolState::Running,
-            expanded: false,
-        }));
         assert!(chat.stop());
         assert!(!chat.stop());
         assert!(!chat.is_running());
         assert_eq!(chat.draft.text, "keep this draft");
-        assert_eq!(chat.messages.len(), 3);
-        let Author::Tool(call) = &chat.messages[1].author else {
-            panic!("missing tool result")
-        };
-        assert_eq!(call.state, ToolState::Failed);
-        assert_eq!(call.exit_code, None);
+        let call = chat.view.tool("call").unwrap();
+        assert_eq!((call.state, call.exit_code), (ToolRowState::Failed, None));
         assert_eq!(call.output, "running tests\nInterrupted by user.");
         assert!(matches!(
-            chat.messages[2].author,
-            Author::Finished(FinishReason::Interrupted, _)
+            chat.view.rows.last(),
+            Some(DisplayRow::Outcome {
+                reason: FinishReason::Interrupted,
+                ..
+            })
         ));
     }
 
     #[test]
     fn timeline_shows_one_current_step_and_keeps_completed_counts_after_stop() {
-        use super::{Author, Message};
-        use crate::{activity::Activity, approval::Approval, run::work_summary};
+        use crate::run::work_summary;
 
         let mut chats = crate::mock::chats();
         let chat = chats.active_mut().unwrap();
-        let live = chat.live_step().unwrap();
-        assert!(matches!(&chat.messages[live].author, Author::Tool(call) if call.name == "edit"));
-
-        let approval = chat.messages.len();
-        chat.messages.push(Message::approval(Approval::new("cargo test", ".")));
-        assert_eq!(chat.live_step(), None);
-        let Author::Approval(request) = &mut chat.messages[approval].author else {
-            panic!("missing approval");
+        let Some(Live::Tool(live)) = chat.live() else {
+            panic!("the mock edit is live");
         };
-        request.answer(crate::approval::Decision::Denied);
-        chat.messages
-            .push(Message::activity(Activity::Subagent, "Checking tests"));
-        assert_eq!(chat.live_step(), Some(approval + 1));
+        assert!(matches!(&chat.view.rows[live], DisplayRow::Tool(call) if call.name == "edit"));
 
+        // A pending approval takes the live step's place; after the answer the model thinks.
+        let mut chat = waiting("approval");
+        assert_eq!(chat.live(), None);
+        assert!(chat.answer_locally(1, ApprovalDecision::Deny));
+        assert!(!chat.answer_locally(1, ApprovalDecision::Allow));
+        assert_eq!(chat.live(), Some(Live::Tool(1)));
+
+        let chat = chats.active_mut().unwrap();
         assert!(chat.stop());
-        assert_eq!(chat.live_step(), None);
-        let calls = chat.messages.iter().filter_map(|message| match &message.author {
-            Author::Tool(call) => Some(call),
+        assert_eq!(chat.live(), None);
+        let calls = chat.view.rows.iter().filter_map(|row| match row {
+            DisplayRow::Tool(call) => Some(call),
             _ => None,
         });
         assert_eq!(
@@ -682,16 +754,54 @@ mod tests {
     }
 
     #[test]
-    fn a_short_project_list_never_hides_the_open_or_a_waiting_chat() {
-        use super::{Message, PROJECT_CHAT_LIMIT};
-        use crate::approval::Approval;
+    fn streaming_text_hides_the_thinking_line_until_the_next_step() {
+        let chat = Mock::new("t", None).user("go").start().chat();
+        assert_eq!(chat.live(), Some(Live::Thinking));
+        let chat = Mock::new("t", None).user("go").start().text("Looking").chat();
+        assert_eq!(chat.live(), None);
+        let chat = Mock::new("t", None)
+            .user("go")
+            .start()
+            .text("Looking")
+            .agent(mc_runtime::AgentEvent::Thinking)
+            .chat();
+        assert_eq!(chat.live(), Some(Live::Thinking));
+    }
 
-        let waiting = |title: &str| {
-            let mut chat = Chat::titled(title, vec![Message::approval(Approval::new("cargo test", "."))]);
-            chat.active_run = Some(0);
-            chat
-        };
-        let plain = |title: &str| Chat::titled(title, Vec::new());
+    #[test]
+    fn approvals_take_one_answer_and_stop_cancels_an_open_one() {
+        for first in [ApprovalDecision::Allow, ApprovalDecision::Deny] {
+            let mut chats = Chats::with(vec![waiting("approval")]);
+            let id = chats.active_id().unwrap();
+            assert_eq!(chats.active().unwrap().view.approval(1).unwrap().outcome, None);
+            assert!(chats.answer_approval(id, 1, first));
+            for later in [ApprovalDecision::Allow, ApprovalDecision::Deny] {
+                assert!(!chats.answer_approval(id, 1, later));
+            }
+            let expected = match first {
+                ApprovalDecision::Allow => ApprovalOutcome::Allowed,
+                ApprovalDecision::Deny => ApprovalOutcome::Denied,
+            };
+            assert_eq!(
+                chats.active().unwrap().view.approval(1).unwrap().outcome,
+                Some(expected)
+            );
+        }
+
+        let mut chats = Chats::with(vec![waiting("approval")]);
+        let id = chats.active_id().unwrap();
+        assert!(chats.active_mut().unwrap().stop());
+        let chat = chats.active().unwrap();
+        assert_eq!(chat.view.approval(1).unwrap().outcome, Some(ApprovalOutcome::Cancelled));
+        assert_eq!(chat.view.tool("shared-call-id").unwrap().state, ToolRowState::Failed);
+        assert!(!chats.answer_approval(id, 1, ApprovalDecision::Allow));
+    }
+
+    #[test]
+    fn a_short_project_list_never_hides_the_open_or_a_waiting_chat() {
+        use super::PROJECT_CHAT_LIMIT;
+
+        let plain = |title: &str| Chat::titled(title);
         // Oldest first; the group lists them newest first.
         let mut list = vec![waiting("old wait"), plain("open")];
         list.extend((0..7).map(|n| plain(&n.to_string())));
@@ -718,8 +828,10 @@ mod tests {
     fn files_alone_can_be_sent_and_name_the_chat() {
         let mut chats = Chats::default();
         assert!(chats.send("", vec!["notes.txt".into()]));
-        assert_eq!(chats.active().unwrap().title, "notes.txt");
-        assert_eq!(chats.active().unwrap().messages[0].files, ["notes.txt"]);
+        let chat = chats.active().unwrap();
+        assert_eq!(chat.title, "notes.txt");
+        assert!(matches!(&chat.view.rows[0], DisplayRow::User { text, kind: UserKind::Prompt } if text.is_empty()));
+        assert_eq!(chat.files[&0], ["notes.txt"]);
     }
 
     #[test]
@@ -803,32 +915,9 @@ mod tests {
 
     #[test]
     fn deletion_drops_stale_callbacks_and_keeps_surviving_drafts() {
-        use super::{Author, Message};
-        use crate::approval::{Approval, Decision};
-        use crate::run::{ToolCall, ToolState};
         use std::path::PathBuf;
 
-        let running_chat = |title: &str| {
-            let mut chat = Chat::titled(
-                title,
-                vec![
-                    Message::approval(Approval::new("cargo test", ".")),
-                    Message::tool(ToolCall {
-                        id: "shared-call-id".into(),
-                        name: "run".into(),
-                        summary: "cargo test".into(),
-                        arguments: String::new(),
-                        output: String::new(),
-                        exit_code: None,
-                        state: ToolState::Running,
-                        expanded: false,
-                    }),
-                ],
-            );
-            chat.active_run = Some(0);
-            chat
-        };
-        let mut chats = Chats::with(vec![running_chat("deleted"), running_chat("survivor")]);
+        let mut chats = Chats::with(vec![waiting("deleted"), waiting("survivor")]);
         let removed = chats.list()[0].id();
         let survivor = chats.active_id().unwrap();
         chats.draft_mut(None).unwrap().text = "start draft".into();
@@ -846,15 +935,15 @@ mod tests {
             .draft_mut(Some(survivor))
             .unwrap()
             .add_files(vec!["late.txt".into()]);
-        assert!(!chats.answer_approval(removed, 0, Decision::Allowed));
+        assert!(!chats.answer_approval(removed, 1, ApprovalDecision::Allow));
         assert!(!chats.toggle_tool(removed, "shared-call-id"));
         assert_eq!(chats.draft().text, "survivor draft");
         assert_eq!(chats.draft().attachments, [PathBuf::from("late.txt")]);
 
-        let messages = &chats.active().unwrap().messages;
-        assert!(matches!(&messages[0].author, Author::Approval(request) if request.decision().is_none()));
-        assert!(matches!(&messages[1].author, Author::Tool(call) if !call.expanded));
-        assert!(chats.answer_approval(survivor, 0, Decision::Denied));
+        let chat = chats.active().unwrap();
+        assert_eq!(chat.view.approval(1).unwrap().outcome, None);
+        assert!(chat.expanded_tools.is_empty());
+        assert!(chats.answer_approval(survivor, 1, ApprovalDecision::Deny));
         assert!(chats.toggle_tool(survivor, "shared-call-id"));
         chats.start_new();
         chats.send("new chat", Vec::new());
@@ -943,27 +1032,26 @@ mod tests {
 
     #[test]
     fn status_prefers_approval_over_running_and_clears_an_old_failure() {
-        use super::{Author, ChatStatus, Message};
-        use crate::approval::{Approval, Decision};
-        use crate::run::FinishReason;
-
-        let mut chat = Chat::titled("status", vec![Message::user("go")]);
-        assert_eq!(chat.status(), None);
-        chat.messages
-            .push(Message::finished(FinishReason::Error("offline".into())));
-        chat.messages.push(Message::changes());
-        assert_eq!(chat.status(), Some(ChatStatus::Failed));
-        chat.active_run = Some(chat.messages.len());
-        assert_eq!(chat.status(), Some(ChatStatus::Running));
-        chat.messages.push(Message::approval(Approval::new("cargo test", ".")));
+        let mock = Mock::new("status", None).user("go");
+        assert_eq!(mock.chat_ref().status(), None);
+        let mock = mock.start().finish(FinishReason::Error("offline".into()));
+        assert_eq!(mock.chat_ref().status(), Some(ChatStatus::Failed));
+        let mock = mock.start();
+        assert_eq!(mock.chat_ref().status(), Some(ChatStatus::Running));
+        let mut chat = mock.approval("call", "cargo test", ".").chat();
         assert_eq!(chat.status(), Some(ChatStatus::WaitingForApproval));
-        let Some(Author::Approval(request)) = chat.messages.last_mut().map(|message| &mut message.author) else {
-            panic!("missing approval");
-        };
-        request.answer(Decision::Denied);
+        assert!(chat.answer_locally(1, ApprovalDecision::Deny));
         assert_eq!(chat.status(), Some(ChatStatus::Running));
         chat.stop();
         assert_eq!(chat.status(), None);
+        // A newer message supersedes a failed run.
+        let mut failed = Mock::new("failed", None)
+            .user("go")
+            .start()
+            .finish(FinishReason::Error("offline".into()))
+            .chat();
+        failed.push_prompt("again", Vec::new());
+        assert_eq!(failed.status(), None);
     }
 
     #[test]
@@ -1007,7 +1095,7 @@ mod tests {
 
     #[test]
     fn a_long_project_lists_six_chats_and_always_the_open_one() {
-        let mut chats = Chats::with((0..9).map(|_| Chat::titled("chat", Vec::new())).collect());
+        let mut chats = Chats::with((0..9).map(|_| Chat::titled("chat")).collect());
         let shown = |chats: &Chats| -> Vec<usize> {
             let group = &chats.project_groups()[0];
             group.shown(chats.active_id()).iter().map(|chat| chat.id().0).collect()
@@ -1023,12 +1111,12 @@ mod tests {
 
     #[test]
     fn search_terms_preserve_full_titles_and_include_both_message_authors() {
-        use super::Message;
-
-        let mut chats = Chats::with(vec![Chat::titled(
-            "A very long title with a unique ending",
-            vec![Message::user("user phrase"), Message::assistant("assistant phrase")],
-        )]);
+        let mut chats = Chats::with(vec![
+            Mock::new("A very long title with a unique ending", None)
+                .user("user phrase")
+                .answer("assistant phrase")
+                .chat(),
+        ]);
         let chat = chats.active().unwrap();
         assert!(chat.sidebar_title().contains("ending"));
         assert_eq!(

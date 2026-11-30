@@ -14,13 +14,15 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::App;
+use crate::activity::Activity;
 use crate::attachments;
 use crate::backdrop;
-use crate::chat::{Author, Chat, ChatId, Message};
+use crate::chat::{Chat, ChatId, Live};
 use crate::composer::{COLUMN_WIDTH, FLOAT_GAP};
-use crate::run::ToolState;
+use crate::run::is_running;
 use crate::run_view::copy_button;
 use crate::theme::{MESSAGE_PREVIEW_LINES, control, palette, radius, space, text};
+use mc_runtime::DisplayRow;
 
 const HEADLINE: &str = "What should we work on?";
 
@@ -96,26 +98,45 @@ impl App {
         let Some(transcript) = self.transcripts.get(&chat.id()) else {
             return div();
         };
-        let Some(&Row { start, len }) = transcript.rows.get(index) else {
+        let Some(&row) = transcript.rows.get(index) else {
             return div();
         };
         let colors = palette(cx);
         let chat_id = chat.id();
-        let group = &chat.messages[start..start + len];
-        let id = SharedString::from(format!("reply-{chat_id:?}-{start}"));
-        let content = match &group[0].author {
-            Author::Tool(_) => {
-                let live_offset = chat.live_step().and_then(|step| step.checked_sub(start));
-                self.tool_group(chat, group, live_offset, window, cx)
-                    .unwrap_or_else(div)
-            }
-            Author::Approval(request) => self.approval_card(chat_id, start, request, cx),
-            Author::Changes => self.changes_card(chat_id, &chat.changes, cx),
-            Author::Finished(reason, ended) => crate::run_view::outcome_row(id, reason, *ended, colors),
-            Author::Activity(kind) => crate::run_view::activity_line(id, *kind, group[0].text.to_string(), window, cx),
-            _ => {
-                let expanded = chat.expanded_messages.contains(&start);
-                message_row(id, chat_id, start, &group[0], expanded, window, cx)
+        let content = match row {
+            Row::Approval(index) => self.approval_card(chat_id, &chat.view.approvals[index], cx),
+            Row::Changes => self.changes_card(chat_id, &chat.changes, cx),
+            Row::Thinking => crate::run_view::activity_line(
+                format!("thinking-{chat_id:?}").into(),
+                Activity::Thinking,
+                "Thinking …".into(),
+                window,
+                cx,
+            ),
+            Row::Rows { start, len } => {
+                let group = &chat.view.rows[start..start + len];
+                let id = SharedString::from(format!("reply-{chat_id:?}-{start}"));
+                match &group[0] {
+                    DisplayRow::Tool(_) => {
+                        let live_offset = match chat.live() {
+                            Some(Live::Tool(step)) => step.checked_sub(start),
+                            _ => None,
+                        };
+                        self.tool_group(chat, group, live_offset, window, cx)
+                            .unwrap_or_else(div)
+                    }
+                    DisplayRow::Outcome { reason, .. } => {
+                        let ended = chat.ended.get(&start).copied().unwrap_or(chat.updated);
+                        crate::run_view::outcome_row(id, reason, ended, colors)
+                    }
+                    DisplayRow::Notice { text, .. } => crate::run_view::notice_row(text.clone(), colors),
+                    DisplayRow::User { text, .. } => {
+                        let expanded = chat.expanded_messages.contains(&start);
+                        let files = chat.files.get(&start).map_or(&[][..], Vec::as_slice);
+                        user_row(id, chat_id, start, text.clone().into(), files, expanded, window, cx)
+                    }
+                    DisplayRow::Assistant { text, .. } => assistant_row(id, text.clone().into(), window, cx),
+                }
             }
         };
         div()
@@ -234,40 +255,66 @@ impl App {
     }
 }
 
-/// One entry of the message list: a message, or tool steps in a row that
-/// share one summary. Positions in the chat's messages.
+/// One entry of the message list.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Row {
-    start: usize,
-    len: usize,
+enum Row {
+    /// A row of the backend's transcript, or tool steps in a row that share
+    /// one summary: positions in the chat's rows.
+    Rows {
+        start: usize,
+        len: usize,
+    },
+    /// An approval card, by position in the chat's approvals. It follows the
+    /// tool steps of its call.
+    Approval(usize),
+    Changes,
+    /// The running indicator while no tool runs.
+    Thinking,
 }
 
-/// The rows of `chat` that show something. The activity line counts only
+fn is_tool(row: &DisplayRow) -> bool {
+    matches!(row, DisplayRow::Tool(_))
+}
+
+/// The rows of `chat` that show something. The thinking line counts only
 /// while it is live and its delay has passed.
 fn rows(chat: &Chat, show_activity: bool) -> Vec<Row> {
-    let live = chat.live_step();
+    let live = chat.live();
+    let approvals = &chat.view.approvals;
+    let mut placed = vec![false; approvals.len()];
     let mut rows = Vec::new();
     let mut start = 0;
-    for group in chat
-        .messages
-        .chunk_by(|a, b| matches!(a.author, Author::Tool(_)) && matches!(b.author, Author::Tool(_)))
-    {
+    for group in chat.view.rows.chunk_by(|a, b| is_tool(a) && is_tool(b)) {
         let len = group.len();
-        let shows = match &group[0].author {
-            Author::Activity(_) => show_activity && live == Some(start),
-            // Only running steps that are not live: the group draws nothing.
-            Author::Tool(_) => {
-                live.is_some_and(|step| (start..start + len).contains(&step))
-                    || group.iter().any(
-                        |message| matches!(&message.author, Author::Tool(call) if call.state != ToolState::Running),
-                    )
-            }
-            _ => true,
+        let tools = || {
+            group.iter().filter_map(|row| match row {
+                DisplayRow::Tool(tool) => Some(tool),
+                _ => None,
+            })
         };
+        // Only running steps that are not live: the group draws nothing.
+        let shows = !is_tool(&group[0])
+            || matches!(live, Some(Live::Tool(step)) if (start..start + len).contains(&step))
+            || tools().any(|tool| !is_running(tool));
         if shows {
-            rows.push(Row { start, len });
+            rows.push(Row::Rows { start, len });
+        }
+        if is_tool(&group[0]) {
+            for (index, approval) in approvals.iter().enumerate() {
+                if !placed[index] && tools().any(|tool| tool.call_id == approval.call_id) {
+                    placed[index] = true;
+                    rows.push(Row::Approval(index));
+                }
+            }
         }
         start += len;
+    }
+    rows.extend((0..approvals.len()).filter(|index| !placed[*index]).map(Row::Approval));
+    if !chat.changes.is_empty() {
+        rows.push(Row::Changes);
+    }
+    if show_activity && live == Some(Live::Thinking) {
+        rows.push(Row::Thinking);
     }
     rows
 }
@@ -330,120 +377,123 @@ fn is_long(text: &str) -> bool {
         || text.chars().nth(MESSAGE_PREVIEW_LINES * CHARS_PER_LINE).is_some()
 }
 
-/// The user's messages sit in a box on the right; replies run along the left.
-/// Both have a copy button below them.
-fn message_row(
+/// The user's messages sit in a box on the right, with a copy button below.
+#[expect(clippy::too_many_arguments, reason = "one row's data, drawn in one place")]
+fn user_row(
     id: SharedString,
     chat_id: ChatId,
     index: usize,
-    message: &Message,
+    text: SharedString,
+    files: &[String],
     expanded: bool,
     window: &mut Window,
     cx: &mut Context<App>,
 ) -> Div {
     let colors = palette(cx);
-    let copy = |name, window: &mut Window, cx: &mut Context<App>| {
-        copy_button(
-            format!("{id}-copy").into(),
-            message.text.clone(),
-            None,
-            name,
-            window,
-            cx,
-        )
-    };
-    match &message.author {
-        Author::User => {
-            let long = is_long(&message.text);
-            let toggle = long.then(|| {
-                Button::new(SharedString::from(format!("{id}-more")))
-                    .ghost()
-                    .h(px(control::ROW))
-                    .rounded(px(radius::SM))
-                    .text_size(px(text::SM))
-                    .text_color(colors.text_muted)
-                    .label(if expanded { "Show less" } else { "Show more" })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.chats.toggle_message(chat_id, index) {
-                            cx.notify();
-                        }
-                    }))
-            });
+    let copy = copy_button(
+        format!("{id}-copy").into(),
+        text.clone(),
+        None,
+        "Copy message",
+        window,
+        cx,
+    );
+    let long = is_long(&text);
+    let toggle = long.then(|| {
+        Button::new(SharedString::from(format!("{id}-more")))
+            .ghost()
+            .h(px(control::ROW))
+            .rounded(px(radius::SM))
+            .text_size(px(text::SM))
+            .text_color(colors.text_muted)
+            .label(if expanded { "Show less" } else { "Show more" })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.chats.toggle_message(chat_id, index) {
+                    cx.notify();
+                }
+            }))
+    });
+    div()
+        .flex()
+        .flex_col()
+        .items_end()
+        .child(
             div()
+                .max_w(px(COLUMN_WIDTH * 0.8))
+                .px(px(space::S4))
+                .py(px(space::S2))
+                .bg(colors.raised)
+                .rounded(px(radius::MD))
                 .flex()
                 .flex_col()
                 .items_end()
-                .child(
-                    div()
-                        .max_w(px(COLUMN_WIDTH * 0.8))
-                        .px(px(space::S4))
-                        .py(px(space::S2))
-                        .bg(colors.raised)
-                        .rounded(px(radius::MD))
-                        .flex()
-                        .flex_col()
-                        .items_end()
-                        .gap(px(space::S2))
-                        .children(message.files.iter().map(|name| attachments::chip(name.clone(), colors)))
-                        .when(!message.text.is_empty(), |this| {
-                            this.child(
-                                div()
-                                    .when(long && !expanded, |this| this.line_clamp(MESSAGE_PREVIEW_LINES))
-                                    // Selectable and copyable like a reply.
-                                    .child(SelectableText::new(
-                                        SharedString::from(format!("{id}-text")),
-                                        message.text.clone(),
-                                    )),
-                            )
-                        }),
-                )
-                .when(!message.text.is_empty(), |this| {
+                .gap(px(space::S2))
+                .children(files.iter().map(|name| attachments::chip(name.clone(), colors)))
+                .when(!text.is_empty(), |this| {
                     this.child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(space::S1))
-                            .children(toggle)
-                            .child(copy("Copy message", window, cx)),
+                            .when(long && !expanded, |this| this.line_clamp(MESSAGE_PREVIEW_LINES))
+                            // Selectable and copyable like a reply.
+                            .child(SelectableText::new(
+                                SharedString::from(format!("{id}-text")),
+                                text.clone(),
+                            )),
                     )
+                }),
+        )
+        .when(!text.is_empty(), |this| {
+            this.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S1))
+                    .children(toggle)
+                    .child(copy),
+            )
+        })
+}
+
+/// Replies run along the left as Markdown; fenced code is highlighted by its
+/// language. A copy button below copies the Markdown as written.
+fn assistant_row(id: SharedString, text: SharedString, window: &mut Window, cx: &mut Context<App>) -> Div {
+    let copy = copy_button(
+        format!("{id}-copy").into(),
+        text.clone(),
+        None,
+        "Copy reply",
+        window,
+        cx,
+    );
+    let copy_id = SharedString::from(format!("{id}-code"));
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(
+            TextView::markdown(id, text)
+                .selectable(true)
+                // Replies can carry text from anywhere: only web links open.
+                .on_link_click(|url, event, _, cx| {
+                    if is_web_link(url) && !event.is_right_click() {
+                        cx.open_url(url);
+                    }
                 })
-        }
-        // Replies are Markdown; fenced code is highlighted by its language.
-        Author::Assistant => {
-            let copy_id = SharedString::from(format!("{id}-code"));
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .child(
-                    TextView::markdown(id.clone(), message.text.clone())
-                        .selectable(true)
-                        // Replies can carry text from anywhere: only web links open.
-                        .on_link_click(|url, event, _, cx| {
-                            if is_web_link(url) && !event.is_right_click() {
-                                cx.open_url(url);
-                            }
-                        })
-                        .code_block_actions(move |block, _, cx| {
-                            let code = block.code();
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(space::S2))
-                                .pl(px(space::S2))
-                                .text_size(px(text::XS))
-                                .text_color(palette(cx).text_muted)
-                                .children(block.lang())
-                                // The library scopes this ID to the code block. An ID made
-                                // from the code would copy all of it every frame.
-                                .child(Clipboard::new(copy_id.clone()).value(code))
-                        }),
-                )
-                // The Markdown as written.
-                .child(div().flex().child(copy("Copy reply", window, cx)))
-        }
-        _ => unreachable!("these entries have their own views"),
-    }
+                .code_block_actions(move |block, _, cx| {
+                    let code = block.code();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::S2))
+                        .pl(px(space::S2))
+                        .text_size(px(text::XS))
+                        .text_color(palette(cx).text_muted)
+                        .children(block.lang())
+                        // The library scopes this ID to the code block. An ID made
+                        // from the code would copy all of it every frame.
+                        .child(Clipboard::new(copy_id.clone()).value(code))
+                }),
+        )
+        .child(div().flex().child(copy))
 }
 
 #[cfg(test)]
@@ -452,26 +502,45 @@ mod tests {
     use std::time::Instant;
 
     use super::{Row, changed_rows, is_long, is_web_link, rows};
-    use crate::chat::{Author, Chat, Message};
-    use crate::run::{ToolCall, ToolState};
+    use crate::mock::Mock;
+    use mc_runtime::DisplayRow;
 
     #[test]
     fn a_reply_never_joins_a_tool_group() {
-        let tool = |id: &str| {
-            Message::tool(ToolCall {
-                id: id.into(),
-                name: "read".into(),
-                summary: String::new(),
-                arguments: String::new(),
-                output: String::new(),
-                exit_code: None,
-                state: ToolState::Succeeded,
-                expanded: false,
-            })
-        };
-        let chat = Chat::titled("t", vec![tool("a"), tool("b"), Message::assistant("text"), tool("c")]);
-        let spans: Vec<_> = rows(&chat, false).iter().map(|row| (row.start, row.len)).collect();
-        assert_eq!(spans, [(0, 2), (2, 1), (3, 1)]);
+        let read = |mock: Mock, id: &str| mock.tool(id, "read", r#"{"path":"a.rs"}"#, "ok", None);
+        let mock = Mock::new("t", None).start();
+        let mock = read(read(mock, "a"), "b").text("text");
+        let chat = read(mock, "c").chat();
+        assert_eq!(
+            rows(&chat, false),
+            [
+                Row::Rows { start: 0, len: 2 },
+                Row::Rows { start: 2, len: 1 },
+                Row::Rows { start: 3, len: 1 }
+            ]
+        );
+    }
+
+    #[test]
+    fn an_approval_follows_its_call_and_the_thinking_line_waits_for_its_delay() {
+        let chat = Mock::new("t", None)
+            .user("go")
+            .start()
+            .approval("call", "cargo test", ".")
+            .text("after")
+            .chat();
+        // The waiting call alone draws nothing; its card takes its place.
+        assert_eq!(
+            rows(&chat, true),
+            [
+                Row::Rows { start: 0, len: 1 },
+                Row::Approval(0),
+                Row::Rows { start: 2, len: 1 }
+            ]
+        );
+        let thinking = Mock::new("t", None).user("go").start().chat();
+        assert_eq!(rows(&thinking, false), [Row::Rows { start: 0, len: 1 }]);
+        assert_eq!(rows(&thinking, true), [Row::Rows { start: 0, len: 1 }, Row::Thinking]);
     }
 
     #[test]
@@ -488,12 +557,11 @@ mod tests {
     #[test]
     fn the_long_chat_mock_is_long_and_reports_its_frame_work() {
         let chat = crate::mock::long_chat();
-        let count =
-            |wanted: fn(&Author) -> bool| chat.messages.iter().filter(|message| wanted(&message.author)).count();
-        let tools = count(|author| matches!(author, Author::Tool(_)));
-        let largest = chat.messages.iter().map(|message| message.text.len()).max().unwrap();
+        let all = &chat.view.rows;
+        let tools = all.iter().filter(|row| matches!(row, DisplayRow::Tool(_))).count();
+        let largest = chat.search_terms().map(str::len).max().unwrap();
         let text: usize = chat.search_terms().map(str::len).sum();
-        assert!(chat.messages.len() >= 2000);
+        assert!(all.len() >= 2000);
         assert!(tools >= 1000);
         assert!(largest >= 150_000);
 
@@ -508,7 +576,7 @@ mod tests {
         let started = Instant::now();
         for _ in 0..FRAMES {
             black_box(black_box(&chat).status());
-            black_box(black_box(&chat).live_step());
+            black_box(black_box(&chat).live());
         }
         let status = started.elapsed() / FRAMES;
         // What the library does per redraw while Ctrl+K has a query typed.
@@ -519,17 +587,17 @@ mod tests {
         );
         let search = started.elapsed();
         eprintln!(
-            "{} messages, {} rows, {tools} tool calls, {text} bytes searched, largest reply {largest} bytes\n\
-             rows + changed_rows: {per_frame:?} per frame; status + live_step: {status:?}; \
+            "{} transcript rows, {} list rows, {tools} tool calls, {text} bytes searched, largest reply {largest} bytes\n\
+             rows + changed_rows: {per_frame:?} per frame; status + live: {status:?}; \
              one Ctrl+K filter pass: {search:?}",
-            chat.messages.len(),
+            all.len(),
             old.len(),
         );
     }
 
     #[test]
     fn only_changed_rows_are_replaced() {
-        let row = |start, len| Row { start, len };
+        let row = |start, len| Row::Rows { start, len };
         let old = [row(0, 1), row(1, 3), row(4, 1)];
         assert_eq!(changed_rows(&old, &old), None);
         // A new message at the end, and the live line that leaves for it.

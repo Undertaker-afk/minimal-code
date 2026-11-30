@@ -1,13 +1,13 @@
-//! Explicit command approval in the transcript. All answers stay in mock state.
+//! Explicit command approval in the transcript, keyed by the backend's approval id.
 
 use gpui_kit::component::{Icon, IconName, button::Button, scroll::ScrollableElement};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::App;
-use crate::approval::{Approval, Decision};
 use crate::chat::ChatId;
 use crate::theme::{CODE_FONT_FAMILY, Palette, control, palette, radius, space, text};
+use mc_runtime::{ApprovalDecision, ApprovalId, ApprovalOutcome, ApprovalPrompt};
 
 fn detail(id: SharedString, label: &'static str, value: &str, colors: &Palette) -> Div {
     div()
@@ -35,20 +35,15 @@ fn detail(id: SharedString, label: &'static str, value: &str, colors: &Palette) 
 }
 
 impl App {
-    pub(crate) fn approval_card(
-        &self,
-        chat_id: ChatId,
-        message_index: usize,
-        request: &Approval,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    pub(crate) fn approval_card(&self, chat_id: ChatId, request: &ApprovalPrompt, cx: &mut Context<Self>) -> Div {
         let colors = palette(cx);
-        let id = format!("approval-{chat_id:?}-{message_index}");
-        let label = match request.decision() {
+        let id = format!("approval-{chat_id:?}-{}", request.id);
+        let approval = request.id;
+        let label = match request.outcome {
             None => "Run this command?",
-            Some(Decision::Allowed) => "Allowed once",
-            Some(Decision::Denied) => "Denied",
-            Some(Decision::Stopped) => "Not approved — run stopped",
+            Some(ApprovalOutcome::Allowed) => "Allowed once",
+            Some(ApprovalOutcome::Denied) => "Denied",
+            Some(ApprovalOutcome::Cancelled) => "Not approved — run stopped",
         };
         div()
             .w_full()
@@ -79,10 +74,10 @@ impl App {
             .child(detail(
                 format!("{id}-folder").into(),
                 "Working folder",
-                &request.working_folder,
+                &request.cwd.display().to_string(),
                 colors,
             ))
-            .when(request.decision().is_none(), |this| {
+            .when(request.outcome.is_none(), |this| {
                 this.child(
                     div()
                         .flex()
@@ -95,7 +90,7 @@ impl App {
                                 .icon(IconName::Ban)
                                 .label("Deny")
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.answer_approval(chat_id, message_index, Decision::Denied, cx);
+                                    this.answer_approval(chat_id, approval, ApprovalDecision::Deny, cx);
                                 })),
                         )
                         .child(
@@ -111,7 +106,7 @@ impl App {
                                     // Kit buttons can synthesize keyboard clicks.
                                     // Approval requires an explicit pointer click/tap.
                                     if matches!(event, ClickEvent::Mouse(_) | ClickEvent::Touch(_)) {
-                                        this.answer_approval(chat_id, message_index, Decision::Allowed, cx);
+                                        this.answer_approval(chat_id, approval, ApprovalDecision::Allow, cx);
                                     }
                                 })),
                         ),
@@ -125,8 +120,14 @@ impl App {
             )
     }
 
-    fn answer_approval(&mut self, chat_id: ChatId, message_index: usize, decision: Decision, cx: &mut Context<Self>) {
-        if self.chats.answer_approval(chat_id, message_index, decision) {
+    fn answer_approval(
+        &mut self,
+        chat_id: ChatId,
+        approval: ApprovalId,
+        decision: ApprovalDecision,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chats.answer_approval(chat_id, approval, decision) {
             cx.notify();
         }
     }

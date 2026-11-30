@@ -1,55 +1,191 @@
 //! Made-up chats for reviewing the design. Loaded only with `--mock`.
+//!
+//! Each chat is built like a real one: the user's prompts plus the session
+//! events of their runs, folded by the backend's reducer.
 
-use crate::activity::Activity;
-use crate::approval::Approval;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use mc_runtime::{
+    AgentEvent, ApprovalRequest, CommandResult, FinishReason, ResultOrigin, RunId, RunState, RunSummary, SessionEvent,
+    Usage,
+};
+
 use crate::changes::ChangedFile;
-use crate::chat::{Chat, Chats, Message};
-use crate::run::{FinishReason, ToolCall, ToolState};
+use crate::chat::{Chat, Chats};
+
+/// Builds one mock chat from prompts and the events of their runs.
+pub(crate) struct Mock {
+    chat: Chat,
+    run: RunId,
+    approvals: u64,
+}
+
+impl Mock {
+    pub(crate) fn new(title: &str, folder: Option<&str>) -> Self {
+        let mut chat = Chat::titled(title);
+        chat.project_folder = folder.map(Into::into);
+        Self {
+            chat,
+            run: 0,
+            approvals: 0,
+        }
+    }
+
+    pub(crate) fn event(mut self, event: SessionEvent) -> Self {
+        self.chat.apply(&event);
+        self
+    }
+
+    pub(crate) fn agent(self, event: AgentEvent) -> Self {
+        let run = self.run;
+        self.event(SessionEvent::Agent { run, event })
+    }
+
+    pub(crate) fn state(self, state: RunState) -> Self {
+        let run = self.run;
+        self.event(SessionEvent::RunState { run, state })
+    }
+
+    pub(crate) fn user(mut self, text: &str) -> Self {
+        self.chat.push_prompt(text, Vec::new());
+        self
+    }
+
+    pub(crate) fn start(mut self) -> Self {
+        self.run += 1;
+        let run = self.run;
+        self.event(SessionEvent::RunStarted { run }).state(RunState::Running)
+    }
+
+    pub(crate) fn text(self, text: &str) -> Self {
+        self.agent(AgentEvent::TextDelta(text.to_owned()))
+    }
+
+    /// A short run that only answers. Like the older mock, it leaves no end line.
+    pub(crate) fn answer(self, text: &str) -> Self {
+        self.start().text(text).state(RunState::Finished)
+    }
+
+    /// A tool call whose arguments arrived and which is executing.
+    pub(crate) fn call(self, id: &str, name: &str, arguments: &str) -> Self {
+        let (id, name) = (id.to_owned(), name.to_owned());
+        self.agent(AgentEvent::ToolStarted {
+            id: id.clone(),
+            name: name.clone(),
+        })
+        .agent(AgentEvent::ToolArgsDelta {
+            id: id.clone(),
+            delta: arguments.to_owned(),
+        })
+        .agent(AgentEvent::ToolRunning { id, name })
+    }
+
+    /// A finished tool call. `exit` makes it a command with that exit code.
+    pub(crate) fn tool(self, id: &str, name: &str, arguments: &str, output: &str, exit: Option<i32>) -> Self {
+        self.call(id, name, arguments).agent(AgentEvent::ToolResult {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            text: output.to_owned(),
+            is_error: false,
+            origin: ResultOrigin::Tool,
+            command: exit.map(|code| CommandResult::exited(code, Duration::from_millis(200), false)),
+            tokens: None,
+        })
+    }
+
+    /// A `run` call that waits for the user's approval.
+    pub(crate) fn approval(mut self, id: &str, command: &str, folder: &str) -> Self {
+        self.approvals += 1;
+        let request = ApprovalRequest {
+            id: self.approvals,
+            run: self.run,
+            call_id: id.to_owned(),
+            command: command.to_owned(),
+            cwd: PathBuf::from(folder),
+        };
+        let arguments = serde_json::json!({ "cmd": command }).to_string();
+        self.call(id, "run", &arguments)
+            .event(SessionEvent::ApprovalRequested(request))
+            .state(RunState::AwaitingApproval)
+    }
+
+    pub(crate) fn finish(self, reason: FinishReason) -> Self {
+        let state = match reason {
+            FinishReason::Done => RunState::Finished,
+            FinishReason::Interrupted => RunState::Cancelled,
+            _ => RunState::Failed,
+        };
+        self.state(state).agent(AgentEvent::Finished(RunSummary {
+            reason,
+            turns: 1,
+            usage: Usage::default(),
+            usd: 0.0,
+            undelivered: Vec::new(),
+        }))
+    }
+
+    pub(crate) fn expand(mut self, call_id: &str) -> Self {
+        self.chat.expanded_tools.insert(call_id.to_owned());
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn chat_ref(&self) -> &Chat {
+        &self.chat
+    }
+
+    pub(crate) fn chat(self) -> Chat {
+        aged(self.chat)
+    }
+}
 
 /// The newest chat comes last; it is open when the app starts.
 pub fn chats() -> Chats {
     Chats::with(vec![
-        chat(
+        Mock::new(
             "Release notes",
             None,
-            vec![
-                Message::user("Draft release notes from the last commits."),
-                Message::finished(FinishReason::Error("The provider did not answer.".into())),
-            ],
-        ),
-        chat(
+        )
+                .user("Draft release notes from the last commits.")
+                .start()
+                .finish(FinishReason::Error("The provider did not answer.".into()))
+        .chat()
+        ,
+        Mock::new(
             "Recipe app ideas",
             None,
-            vec![
-                Message::user("Any ideas for a small recipe app?"),
-                Message::assistant(
+        )
+                .user("Any ideas for a small recipe app?")
+                .start()
+                .text(
                     "Sure. Start small:\n\n\
                      1. Add and show recipes\n\
                      2. Search by ingredient\n\
                      3. Scale servings\n\n\
                      The shopping list can come later.",
-                ),
-                Message::finished(FinishReason::Done),
-            ],
-        ),
-        chat(
+                )
+                .finish(FinishReason::Done)
+        .chat()
+        ,
+        Mock::new(
             "Why does my Rust project build so slowly even though it is small?",
             Some("projects/rust-sandbox"),
-            vec![
-                Message::user(
+        )
+                .user(
                     "Why does my Rust project build so slowly even though it is small? \
                      The first build took several minutes, after that it is much \
                      faster. Is something set up wrong?",
-                ),
-                Message::assistant(
+                )
+                .answer(
                     "That is normal. On the first build Cargo also compiles every \
                      library your project uses. A graphical interface brings in a lot \
                      of them.\n\n\
                      After that only the changed parts are rebuilt. A release build \
                      takes longer to compile but runs faster.",
-                ),
-                Message::user("What is the difference between debug and release?"),
-                Message::assistant(
+                )
+                .user("What is the difference between debug and release?")
+                .answer(
                     "A debug build compiles quickly and is good for finding bugs. The \
                      compiler barely optimizes it.\n\n\
                      A release build is heavily optimized. It takes longer to build, \
@@ -59,9 +195,9 @@ pub fn chats() -> Chats {
                      cargo run\n\
                      cargo run --release\n\
                      ```",
-                ),
-                Message::user("Can I still make the debug build a bit faster?"),
-                Message::assistant(
+                )
+                .user("Can I still make the debug build a bit faster?")
+                .answer(
                     "Yes. You can optimize only the libraries, so your own code stays \
                      easy to debug. Put this into `Cargo.toml`:\n\n\
                      ```toml\n\
@@ -69,45 +205,46 @@ pub fn chats() -> Chats {
                      opt-level = 2\n\
                      ```\n\n\
                      The next build takes longer because every library is rebuilt.",
-                ),
-                Message::user("Do I have to rebuild everything afterwards?"),
-                Message::assistant(
+                )
+                .user("Do I have to rebuild everything afterwards?")
+                .answer(
                     "Cargo does that by itself on the next run. You do not have to \
                      delete anything.\n\n\
                      Later builds are short again as long as the libraries stay the \
                      same.",
-                ),
-                Message::user("Got it, I will try it."),
-                Message::tool(ToolCall {
-                    id: "build-test".into(),
-                    name: "run".into(),
-                    summary: "cargo test --test parser".into(),
-                    arguments: "{\"cmd\":\"cargo test --test parser\",\"timeout_ms\":15000}".into(),
-                    output: "exit 101 · 0.2s\nerror: no test target named `parser` in default-run packages\nhelp: available test targets: commands".into(),
-                    exit_code: Some(101),
-                    state: ToolState::Failed,
-                    expanded: true,
-                }),
-                Message::finished(FinishReason::Interrupted),
-            ],
-        ),
-        chat(
+                )
+                .user("Got it, I will try it.")
+                .start()
+                .tool(
+                    "build-test",
+                    "run",
+                    "{\"cmd\":\"cargo test --test parser\",\"timeout_ms\":15000}",
+                    "exit 101 · 0.2s\nerror: no test target named `parser` in default-run packages\nhelp: available test targets: commands",
+                    Some(101),
+                )
+                .expand("build-test")
+                .finish(FinishReason::Interrupted)
+        .chat()
+        ,
+        Mock::new(
             "Command approval",
             Some("projects/parser"),
-            vec![
-                Message::user("Please run the command parser tests."),
-                Message::approval(Approval::new(
+        )
+                .user("Please run the command parser tests.")
+                .start()
+                .approval(
+                    "approve-test",
                     "cargo test --test commands -- --nocapture",
                     "projects/parser",
-                )),
-            ],
-        ),
-        chat(
+                )
+        .chat()
+        ,
+        Mock::new(
             "Parser crash",
             Some("projects/parser"),
-            vec![
-                Message::user("My parser crashes on empty input. Can you help?"),
-                Message::assistant(
+        )
+                .user("My parser crashes on empty input. Can you help?")
+                .answer(
                     "The cause is probably this line:\n\n\
                      ```rust\n\
                      fn first_word(line: &str) -> &str {\n    \
@@ -121,9 +258,9 @@ pub fn chats() -> Chats {
                          line.split_whitespace().next()\n\
                      }\n\
                      ```",
-                ),
-                Message::user("Great. Can you write a test for it too?"),
-                Message::assistant(
+                )
+                .user("Great. Can you write a test for it too?")
+                .answer(
                     "Here you go:\n\n\
                      ```rust\n\
                      #[test]\n\
@@ -132,12 +269,12 @@ pub fn chats() -> Chats {
                      }\n\
                      ```\n\n\
                      The test checks a line made of spaces only.",
-                ),
-                Message::user(
+                )
+                .user(
                     "Now the parser should also understand commands with arguments, \
                      for example `open file.txt`.",
-                ),
-                Message::assistant(
+                )
+                .answer(
                     "Then a type for commands pays off. The compiler can check that \
                      you do not forget a case:\n\n\
                      ```rust\n\
@@ -158,9 +295,9 @@ pub fn chats() -> Chats {
                      }\n\
                      ```\n\n\
                      Here `None` means the line is empty, or `open` has no file name.",
-                ),
-                Message::user("Can the two cases be told apart?"),
-                Message::assistant(
+                )
+                .user("Can the two cases be told apart?")
+                .answer(
                     "Yes. Return a `Result` instead of an `Option` and describe the \
                      errors with a second type:\n\n\
                      ```rust\n\
@@ -174,9 +311,9 @@ pub fn chats() -> Chats {
                      let file = words.next().ok_or(ParseError::MissingFileName)?;\n\
                      ```\n\n\
                      Now every error can show its own clear message.",
-                ),
-                Message::user("How do I test all cases without repeating myself?"),
-                Message::assistant(
+                )
+                .user("How do I test all cases without repeating myself?")
+                .answer(
                     "With a small table of inputs and expected results:\n\n\
                      ```rust\n\
                      #[test]\n\
@@ -193,9 +330,9 @@ pub fn chats() -> Chats {
                      }\n\
                      ```\n\n\
                      A new case is then just one more line.",
-                ),
-                Message::user("And what about file names that contain spaces?"),
-                Message::assistant(
+                )
+                .user("And what about file names that contain spaces?")
+                .answer(
                     "Splitting at spaces is not enough then. The simplest fix is to \
                      take everything after the command name as the file name:\n\n\
                      ```rust\n\
@@ -207,42 +344,31 @@ pub fn chats() -> Chats {
                      ```\n\n\
                      If you want several arguments later, you need quoting. A ready-made \
                      library is usually the better choice then.",
-                ),
-                Message::user("Thanks!"),
-                Message::user("Please add that straight to my files."),
-                Message::activity(Activity::Thinking, "Thinking …"),
-                Message::tool(ToolCall {
-                    id: "parser-read".into(),
-                    name: "read".into(),
-                    summary: "src/parser.rs".into(),
-                    arguments: "{\"path\":\"src/parser.rs\"}".into(),
-                    output: "[src/parser.rs#7C1E]\n1:fn first_word(line: &str) -> &str {\n2:    line.split_whitespace().next().unwrap()\n3:}".into(),
-                    exit_code: None,
-                    state: ToolState::Succeeded,
-                    expanded: false,
-                }),
-                Message::tool(ToolCall {
-                    id: "parser-test".into(),
-                    name: "run".into(),
-                    summary: "cargo test".into(),
-                    arguments: "{\"cmd\":\"cargo test\"}".into(),
-                    output: "exit 0 · 0.4s\nrunning 2 tests\ntest tests::parses_help ... ok\ntest tests::parses_open ... ok\ntest result: ok. 2 passed; 0 failed".into(),
-                    exit_code: Some(0),
-                    state: ToolState::Succeeded,
-                    expanded: false,
-                }),
-                Message::tool(ToolCall {
-                    id: "parser-edit".into(),
-                    name: "edit".into(),
-                    summary: "src/parser.rs".into(),
-                    arguments: "{\"input\":\"[src/parser.rs#7C1E]\\nPUT 1.=3:\\n+fn first_word(line: &str) -> Option<&str> {\\n+    line.split_whitespace().next()\\n+}\"}".into(),
-                    output: String::new(),
-                    exit_code: None,
-                    state: ToolState::Running,
-                    expanded: false,
-                }),
-            ],
-        ),
+                )
+                .user("Thanks!")
+                .user("Please add that straight to my files.")
+                .start()
+                .tool(
+                    "parser-read",
+                    "read",
+                    "{\"path\":\"src/parser.rs\"}",
+                    "[src/parser.rs#7C1E]\n1:fn first_word(line: &str) -> &str {\n2:    line.split_whitespace().next().unwrap()\n3:}",
+                    None,
+                )
+                .tool(
+                    "parser-test",
+                    "run",
+                    "{\"cmd\":\"cargo test\"}",
+                    "exit 0 · 0.4s\nrunning 2 tests\ntest tests::parses_help ... ok\ntest tests::parses_open ... ok\ntest result: ok. 2 passed; 0 failed",
+                    Some(0),
+                )
+                .call(
+                    "parser-edit",
+                    "edit",
+                    "{\"input\":\"[src/parser.rs#7C1E]\\nPUT 1.=3:\\n+fn first_word(line: &str) -> Option<&str> {\\n+    line.split_whitespace().next()\\n+}\"}",
+                )
+        .chat()
+        ,
     ])
 }
 
@@ -265,58 +391,53 @@ pub fn long_chat() -> Chat {
         }
         text
     };
-    let mut messages = Vec::new();
+    let output = "mock output line\n".repeat(20);
+    let mut mock = Mock::new("Mock: very long chat (made-up data)", Some("projects/long-mock"));
     for turn in 0..TURNS {
-        messages.push(Message::user(&format!("Mock question {turn}: what happens next?")));
+        mock = mock.user(&format!("Mock question {turn}: what happens next?")).start();
         for step in 0..2 {
-            for (call, name) in ["read", "run", "edit"].into_iter().enumerate() {
-                messages.push(Message::tool(ToolCall {
-                    id: format!("long-{turn}-{step}-{call}"),
-                    name: name.into(),
-                    summary: format!("src/mock_{turn}.rs"),
-                    arguments: format!("{{\"mock\":{turn}}}"),
-                    output: "mock output line\n".repeat(20),
-                    exit_code: (name == "run").then_some(0),
-                    state: ToolState::Succeeded,
-                    expanded: false,
-                }));
+            let file = format!("src/mock_{turn}.rs");
+            let calls = [
+                ("read", serde_json::json!({ "path": file }), None),
+                (
+                    "run",
+                    serde_json::json!({ "cmd": format!("cargo test mock_{turn}") }),
+                    Some(0),
+                ),
+                (
+                    "edit",
+                    serde_json::json!({ "input": format!("[{file}#0000]\nPUT 1.=1:\n+mock\n") }),
+                    None,
+                ),
+            ];
+            for (call, (name, arguments, exit)) in calls.into_iter().enumerate() {
+                let id = format!("long-{turn}-{step}-{call}");
+                mock = mock.tool(&id, name, &arguments.to_string(), &output, exit);
             }
             let parts = match step {
                 1 if turn == HUGE_TURN => 300,
                 1 if turn % 10 == 0 => 8,
                 _ => step,
             };
-            messages.push(Message::assistant(&reply(turn, parts)));
+            mock = mock.text(&reply(turn, parts));
         }
-        messages.push(Message::finished(FinishReason::Done));
+        mock = mock.finish(FinishReason::Done);
     }
-    let mut chat = Chat::titled("Mock: very long chat (made-up data)", messages);
-    chat.project_folder = Some("projects/long-mock".into());
-    chat
+    mock.chat
 }
 
-fn chat(title: &str, folder: Option<&str>, messages: Vec<Message>) -> Chat {
-    let mut chat = Chat::titled(title, messages);
-    chat.project_folder = folder.map(Into::into);
+fn aged(mut chat: Chat) -> Chat {
     // Made-up ages, so the sidebar shows every kind of time.
-    let minutes = match title {
+    let minutes = match chat.title.as_str() {
         "Release notes" => 3 * 24 * 60,
         "Recipe app ideas" => 26 * 60,
         "Command approval" => 5,
         "Parser crash" => 0,
         _ => 2 * 60,
     };
-    chat.updated -= std::time::Duration::from_secs(minutes * 60);
-    if matches!(title, "Parser crash" | "Command approval") {
-        chat.active_run = chat
-            .messages
-            .iter()
-            .rposition(|message| matches!(message.author, crate::chat::Author::User))
-            .map(|index| index + 1);
-    }
-    if title == "Parser crash" {
+    chat.updated -= Duration::from_secs(minutes * 60);
+    if chat.title == "Parser crash" {
         chat.changes = parser_changes();
-        chat.messages.push(Message::changes());
     }
     chat
 }

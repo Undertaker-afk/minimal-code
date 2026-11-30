@@ -1,27 +1,32 @@
-//! UI-only counterparts of agent tool events and finish reasons. No backend is connected.
+//! Words and display limits for the backend's tool rows and finish reasons.
 
 use std::time::SystemTime;
 
+use mc_runtime::{BudgetKind, FinishReason, ToolRow, ToolRowState};
+use serde_json::Value;
+
 use crate::activity::Activity;
 
-#[derive(Debug, PartialEq)]
-pub enum ToolState {
-    Running,
-    Succeeded,
-    Failed,
+/// Streaming its arguments or executing: the step is not done yet.
+pub fn is_running(tool: &ToolRow) -> bool {
+    matches!(tool.state, ToolRowState::Streaming | ToolRowState::Running)
 }
 
-#[derive(Debug, PartialEq)]
-pub struct ToolCall {
-    /// Matches ToolStarted / ToolArgsDelta / ToolResult's id.
-    pub id: String,
-    pub name: String,
-    pub summary: String,
-    pub arguments: String,
-    pub output: String,
-    pub exit_code: Option<i32>,
-    pub state: ToolState,
-    pub expanded: bool,
+/// What a tool call works on, read from its arguments: a path, a command or a
+/// pattern. Empty while the arguments are still streaming.
+pub fn summary(name: &str, arguments: &str) -> String {
+    let Ok(args) = serde_json::from_str::<Value>(arguments) else {
+        return String::new();
+    };
+    let field = |key: &str| args.get(key).and_then(Value::as_str);
+    let target = match name {
+        "run" => field("cmd"),
+        "search" => field("pattern"),
+        // A LinePatch starts with its file: `[src/parser.rs#7C1E]`.
+        "edit" => field("input").and_then(|input| input.strip_prefix('[')?.split(['#', ']']).next()),
+        _ => field("path"),
+    };
+    target.unwrap_or_default().to_owned()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -80,9 +85,9 @@ impl ToolKind {
     }
 }
 
-pub fn work_summary<'a>(calls: impl Iterator<Item = &'a ToolCall>) -> Option<String> {
+pub fn work_summary<'a>(calls: impl Iterator<Item = &'a ToolRow>) -> Option<String> {
     let mut counts = std::collections::BTreeMap::new();
-    for call in calls.filter(|call| call.state == ToolState::Succeeded) {
+    for call in calls.filter(|call| call.state == ToolRowState::Succeeded) {
         *counts.entry(ToolKind::from_name(&call.name)).or_insert(0) += 1;
     }
     if counts.is_empty() {
@@ -103,49 +108,31 @@ pub fn work_summary<'a>(calls: impl Iterator<Item = &'a ToolCall>) -> Option<Str
     Some(format!("Worked: {}", parts.join(", ")))
 }
 
-// Keep the real backend's vocabulary, including outcomes not yet in the mock chats.
-#[expect(dead_code, reason = "UI mirror of mc_agent::BudgetKind for later event binding")]
-#[derive(Debug, PartialEq)]
-pub enum BudgetKind {
-    Usd,
-    Tokens,
-    Turns,
+pub fn finish_label(reason: &FinishReason) -> &'static str {
+    match reason {
+        FinishReason::Done => "Finished",
+        FinishReason::Interrupted => "Stopped by user",
+        FinishReason::Budget(BudgetKind::Usd) => "Cost budget reached",
+        FinishReason::Budget(BudgetKind::Tokens) => "Token budget reached",
+        FinishReason::Budget(BudgetKind::Turns) => "Turn limit reached",
+        FinishReason::Refused => "Refused",
+        FinishReason::Truncated => "Output limit reached",
+        FinishReason::NeedsUser(_) => "Blocked — needs your input",
+        // The backend also uses Error for unrecoverable guard failures.
+        FinishReason::Error(_) => "Provider or agent error",
+    }
 }
 
-#[expect(dead_code, reason = "UI mirror of mc_agent::FinishReason for later event binding")]
-#[derive(Debug, PartialEq)]
-pub enum FinishReason {
-    Done,
-    Interrupted,
-    Budget(BudgetKind),
-    Refused,
-    Truncated,
-    NeedsUser(String),
-    Error(String),
-}
-
-impl FinishReason {
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Done => "Finished",
-            Self::Interrupted => "Stopped by user",
-            Self::Budget(BudgetKind::Usd) => "Cost budget reached",
-            Self::Budget(BudgetKind::Tokens) => "Token budget reached",
-            Self::Budget(BudgetKind::Turns) => "Turn limit reached",
-            Self::Refused => "Refused",
-            Self::Truncated => "Output limit reached",
-            Self::NeedsUser(_) => "Blocked — needs your input",
-            // The backend also uses Error for unrecoverable guard failures.
-            Self::Error(_) => "Provider or agent error",
-        }
-    }
-
-    pub fn can_resume(&self) -> bool {
-        matches!(
-            self,
-            Self::Interrupted | Self::Budget(_) | Self::Truncated | Self::NeedsUser(_) | Self::Error(_)
-        )
-    }
+/// The backend's `finish_can_continue` rule.
+pub fn can_resume(reason: &FinishReason) -> bool {
+    matches!(
+        reason,
+        FinishReason::Interrupted
+            | FinishReason::Budget(_)
+            | FinishReason::Truncated
+            | FinishReason::NeedsUser(_)
+            | FinishReason::Error(_)
+    )
 }
 
 /// Bound both line count and bytes before layout, including a single huge line.
@@ -200,8 +187,23 @@ pub fn end_time(at: SystemTime, now: SystemTime) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{bounded, end_time, split_path};
+    use super::{bounded, end_time, split_path, summary};
     use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn the_summary_is_the_path_command_or_pattern_from_the_arguments() {
+        assert_eq!(summary("read", r#"{"path":"src/a.rs"}"#), "src/a.rs");
+        assert_eq!(summary("write", r#"{"path":"b.txt","content":"x"}"#), "b.txt");
+        assert_eq!(summary("run", r#"{"cmd":"cargo test"}"#), "cargo test");
+        assert_eq!(summary("search", r#"{"pattern":"fn main"}"#), "fn main");
+        assert_eq!(
+            summary("edit", r#"{"input":"[src/p.rs#7C1E]\nPUT 1.=1:\n+x\n"}"#),
+            "src/p.rs"
+        );
+        // Still streaming, or not what the tool expects.
+        assert_eq!(summary("read", r#"{"path":"src/a"#), "");
+        assert_eq!(summary("edit", r#"{"input":"PUT"}"#), "");
+    }
 
     #[test]
     fn output_caps_lines_and_long_unicode_without_losing_short_results() {

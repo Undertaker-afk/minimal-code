@@ -25,19 +25,18 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 | `chat_view.rs` | Startseite und Chatansicht; virtualisierter Verlauf (`MessageScroller`): nur sichtbare Zeilen werden gebaut, er folgt neuen Zeilen nur am Ende, jeder Chat behält seine Leseposition |
 | `composer.rs` | Eingabefeld; Senden wird während eines aktiven Mock-Laufs zu Stopp |
 | `attachments.rs` | Dateien anhängen per Dialog, Ziehen aufs Fenster oder Einfügen (nur die Pfade, eingefügte Bilder im Speicher, noch kein Versand); Meldungen bei Fehlern |
-| `chat.rs` | Chats und Nachrichten mit stabilen Chat-IDs und Entwürfen (nur im Speicher) |
+| `chat.rs` | Chats mit stabilen Chat-IDs und Entwürfen (nur im Speicher). Der Verlauf ist `mc_runtime::ChatView`, gefaltet aus Session-Events mit `mc_runtime::apply`; daneben nur UI-Zustand (Dateinamen, Endzeiten, aufgeklappte Werkzeuge). Ohne Session antwortet und stoppt ein Mock-Lauf mit den Events, die das Backend senden würde |
 | `chat_management.rs` | Dialoge zum Umbenennen und Löschen |
 | `shortcuts.rs` | Einziger Ort für Tastenkürzel und ihre Beschriftung: Cmd auf macOS, sonst Ctrl |
-| `run.rs` | Lokale Werkzeugaufrufe und Abschlussgründe nach den Backend-Begriffen; begrenzte Ausgabe, keine Backend-Abhängigkeit |
+| `run.rs` | Wörter und Anzeigegrenzen für die Werkzeugzeilen und Abschlussgründe des Backends; Ziel eines Aufrufs (Pfad, Befehl, Muster) aus seinen Argumenten |
 | `run_view.rs` | Zusammengefasste Werkzeugschritte mit einer aktuellen Aktivitätszeile, scrollbaren Details, Exit-Code und Laufabschluss; Fortsetzen noch deaktiviert |
-| `approval.rs` | Lokale Befehlsfreigabe pro Anfrage; einmalige Entscheidung, Stopp bleibt nicht freigegeben |
-| `approval_view.rs` | Freigabekarte mit vollständigem Befehl und Arbeitsordner, horizontal scrollbar; „Allow once“ nur per Klick oder Tippen, nur Mock-Zustand |
+| `approval_view.rs` | Freigabekarte aus `ApprovalPrompt` (unter dem Werkzeugschritt ihres Aufrufs) mit vollständigem Befehl und Arbeitsordner, horizontal scrollbar; „Allow once“ nur per Klick oder Tippen |
 | `changes.rs` | Lokale Dateiänderungen mit vollständigen Zeilenzählern; begrenzte Patch-Vorschau und Test für Zeilen-/Byte-Limits |
 | `changes_view.rs` | Ruhige Changes-Karte im Verlauf und Panel rechts neben dem Chat mit dem virtualisierten Diff aus GPUI Component: einklappbare Dateien, Unified/Split, Zeilenumbruch, Syntaxfarben, hervorgehobene Wörter |
 | `activity.rs` | Kleine Punkt-Animationen: Denken, Subagent, Bearbeiten, Suchen; jede fordert ihre Bilder selbst an, pausiert bei inaktivem Fenster |
 | `status_delay.rs` | Laufanzeige ohne Flackern: erscheint erst nach 400 ms, bleibt mindestens 400 ms; Freigaben und Fehler sofort |
 | `dot_matrix.rs` | Animierter Hintergrund der Startseite, Logo, Milchglas |
-| `mock.rs` | Beispiel-Chats, nur mit `--mock` |
+| `mock.rs` | Beispiel-Chats, nur mit `--mock`: Prompts plus Session-Events, durch denselben Reducer gespielt |
 
 Mit `--mock` öffnet „Parser crash“ einen aktiven Lauf mit Werkzeugaufrufen;
 Stopp beendet ihn nur lokal. Der Build-Chat zeigt einen fehlgeschlagenen Befehl
