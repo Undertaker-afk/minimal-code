@@ -1,0 +1,11 @@
+{
+  "name": "shopkeep",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "Tiny shop backend: catalog, carts, discounts, inventory and an HTTP API.",
+  "scripts": {
+    "test": "bun test",
+    "start": "bun run src/main.ts"
+  }
+}

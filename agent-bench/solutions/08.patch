@@ -1,0 +1,73 @@
+diff -ruN '--exclude=node_modules' target/src/inventory.ts .sol/08/src/inventory.ts
+--- a/src/inventory.ts	2026-11-30 15:40:46.084233198 +0100
++++ b/src/inventory.ts	2026-11-30 15:45:01.038702391 +0100
+@@ -7,6 +7,8 @@
+ 
+ export class Inventory {
+   private stock = new Map<string, number>();
++  /** Tail of the per-SKU operation queue. Operations on one SKU run strictly in call order. */
++  private queues = new Map<string, Promise<unknown>>();
+ 
+   constructor(private readonly writer: StockWriter = noopWriter) {}
+ 
+@@ -19,22 +21,37 @@
+     return this.stock.get(sku) ?? 0;
+   }
+ 
++  private serialize<T>(sku: string, op: () => Promise<T>): Promise<T> {
++    const prev = this.queues.get(sku) ?? Promise.resolve();
++    const run = prev.then(op, op);
++    const tail = run.catch(() => {});
++    this.queues.set(sku, tail);
++    tail.then(() => {
++      if (this.queues.get(sku) === tail) this.queues.delete(sku);
++    });
++    return run;
++  }
++
+   /**
+    * Reserve `qty` units. Resolves to true if reserved, false if not enough stock.
+    */
+   async reserve(sku: string, qty: number): Promise<boolean> {
+     if (!Number.isInteger(qty) || qty <= 0) throw new Error("qty must be a positive integer");
+-    const current = this.available(sku);
+-    if (current < qty) return false;
+-    await this.writer.write(sku, current - qty);
+-    this.stock.set(sku, current - qty);
+-    return true;
++    return this.serialize(sku, async () => {
++      const current = this.available(sku);
++      if (current < qty) return false;
++      await this.writer.write(sku, current - qty);
++      this.stock.set(sku, current - qty);
++      return true;
++    });
+   }
+ 
+   /** Give units back, e.g. after a failed checkout. */
+   async release(sku: string, qty: number): Promise<void> {
+-    const current = this.available(sku);
+-    await this.writer.write(sku, current + qty);
+-    this.stock.set(sku, current + qty);
++    return this.serialize(sku, async () => {
++      const current = this.available(sku);
++      await this.writer.write(sku, current + qty);
++      this.stock.set(sku, current + qty);
++    });
+   }
+ }
+diff -ruN '--exclude=node_modules' target/tests/inventory.test.ts .sol/08/tests/inventory.test.ts
+--- a/tests/inventory.test.ts	2026-11-30 15:41:05.740066845 +0100
++++ b/tests/inventory.test.ts	2026-11-30 15:45:01.038702391 +0100
+@@ -10,3 +10,11 @@
+   await inv.release("A", 2);
+   expect(inv.available("A")).toBe(3);
+ });
++
++test("concurrent reserve does not oversell", async () => {
++  const inv = new Inventory({ write: () => new Promise((r) => setTimeout(r, Math.random() * 5)) });
++  inv.setStock("A", 3);
++  const res = await Promise.all(Array.from({ length: 8 }, () => inv.reserve("A", 1)));
++  expect(res.filter(Boolean)).toHaveLength(3);
++  expect(inv.available("A")).toBe(0);
++});

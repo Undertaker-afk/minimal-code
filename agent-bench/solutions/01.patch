@@ -1,0 +1,64 @@
+diff -ruN target/src/cart.ts /tmp/s01/src/cart.ts
+--- a/src/cart.ts	2026-11-30 16:01:18.379308625 +0100
++++ b/src/cart.ts	2026-11-30 16:51:35.442209789 +0100
+@@ -48,7 +48,7 @@
+     return this.lines.size === 0;
+   }
+ 
+-  calcualteTotals(): CartTotals {
++  calculateTotals(): CartTotals {
+     return applyDiscounts(this.items(), this.discounts);
+   }
+ }
+diff -ruN target/src/orders.ts /tmp/s01/src/orders.ts
+--- a/src/orders.ts	2026-11-30 16:01:18.379308625 +0100
++++ b/src/orders.ts	2026-11-30 16:51:35.442209789 +0100
+@@ -33,7 +33,7 @@
+       id: `o${nextOrderId++}`,
+       cartId: cart.id,
+       lines,
+-      totals: cart.calcualteTotals(),
++      totals: cart.calculateTotals(),
+       createdAt: this.now().toISOString(),
+     };
+     this.orders.set(order.id, order);
+diff -ruN target/src/server.ts /tmp/s01/src/server.ts
+--- a/src/server.ts	2026-11-30 16:06:00.465762945 +0100
++++ b/src/server.ts	2026-11-30 16:51:35.442209789 +0100
+@@ -47,13 +47,13 @@
+         const cart = parts[1] ? carts.get(parts[1]) : undefined;
+         if (!cart) return json({ error: "cart not found" }, 404);
+         if (req.method === "GET" && parts.length === 2) {
+-          return json({ id: cart.id, items: cart.items(), totals: cart.calcualteTotals() });
++          return json({ id: cart.id, items: cart.items(), totals: cart.calculateTotals() });
+         }
+         if (req.method === "POST" && parts[2] === "items") {
+           const body = (await req.json()) as { sku?: string; qty?: number };
+           if (!body.sku) return json({ error: "sku required" }, 400);
+           cart.addItem(body.sku, body.qty ?? 1);
+-          return json({ id: cart.id, items: cart.items(), totals: cart.calcualteTotals() });
++          return json({ id: cart.id, items: cart.items(), totals: cart.calculateTotals() });
+         }
+         if (req.method === "POST" && parts[2] === "checkout") {
+           const order = await deps.orders.checkout(cart);
+diff -ruN target/tests/cart.test.ts /tmp/s01/tests/cart.test.ts
+--- a/tests/cart.test.ts	2026-11-30 16:01:18.379308625 +0100
++++ b/tests/cart.test.ts	2026-11-30 16:51:35.442209789 +0100
+@@ -16,7 +16,7 @@
+     cart.addItem("TEA-001");
+     cart.addItem("MUG-001");
+     expect(cart.items()).toHaveLength(2);
+-    expect(cart.calcualteTotals()).toEqual({ subtotal: 3 * 450 + 1200, discount: 0, total: 2550 });
++    expect(cart.calculateTotals()).toEqual({ subtotal: 3 * 450 + 1200, discount: 0, total: 2550 });
+   });
+ 
+   test("unknown sku throws", () => {
+@@ -28,7 +28,7 @@
+     cart.addItem("TEA-001", 2); // 900
+     cart.addItem("MUG-001"); // 1200
+     cart.applyDiscount({ kind: "percentage", code: "TEA10", percent: 10, category: "tea" });
+-    expect(cart.calcualteTotals()).toEqual({ subtotal: 2100, discount: 90, total: 2010 });
++    expect(cart.calculateTotals()).toEqual({ subtotal: 2100, discount: 90, total: 2010 });
+   });
+ 
+   test("same code twice is rejected", () => {

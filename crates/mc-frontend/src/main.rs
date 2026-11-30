@@ -4,6 +4,7 @@
 mod activity;
 mod approval_view;
 mod attachments;
+mod autoscroll;
 mod backdrop;
 mod changes;
 mod changes_view;
@@ -157,6 +158,10 @@ struct App {
     sidebar_size: SidebarSize,
     /// The dragged width of the changes panel; half the page until then.
     changes_width: Option<f32>,
+    /// Set while the page scrolls after a click on the mouse wheel.
+    autoscroll: Option<autoscroll::Autoscroll>,
+    autoscroll_sending: bool,
+    autoscroll_runs: u64,
     /// The input field's last measured height; the messages leave room for it.
     composer_height: Rc<Cell<f32>>,
 }
@@ -171,6 +176,19 @@ impl App {
         });
         // Redraw on every change so the send button follows the text.
         cx.observe(&prompt, |_, _, cx| cx.notify()).detach();
+        // Autoscroll ends with any key and when the window loses the focus.
+        let app = cx.weak_entity();
+        cx.intercept_keystrokes(move |event, _, cx| {
+            app.update(cx, |this, cx| this.autoscroll_key(&event.keystroke.key, cx))
+                .ok();
+        })
+        .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.stop_autoscroll(cx);
+            }
+        })
+        .detach();
         cx.subscribe_in(&prompt, window, |this, _, event, window, cx| {
             if let InputEvent::PressEnter { secondary, shift } = *event
                 && this.send_key.sends(secondary, shift)
@@ -191,6 +209,9 @@ impl App {
             dot_field: cx.new(|cx| dot_matrix::DotField::new(window, cx)),
             sidebar_size: SidebarSize::default(),
             changes_width: None,
+            autoscroll: None,
+            autoscroll_sending: false,
+            autoscroll_runs: 0,
             composer_height: Rc::new(Cell::new(120.)),
         };
         app.focus_prompt(window, cx);
@@ -647,10 +668,13 @@ impl Render for App {
             .font_family(cx.theme().font_family.clone())
             .text_size(px(text::BASE))
             .text_color(colors.text)
+            // First, so it hears every click before anything else does.
+            .child(self.autoscroll_listener(cx))
             .child(self.title_bar(cx))
             .child(body)
             // Last, so it lies over everything.
             .child(self.drop_area(cx))
+            .children(self.autoscroll_mark(cx))
     }
 }
 

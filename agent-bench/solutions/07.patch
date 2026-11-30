@@ -1,0 +1,131 @@
+diff -ruN '--exclude=node_modules' a/README.md b/README.md
+--- a/README.md	2026-11-30 16:19:44.342193655 +0100
++++ b/README.md	2026-11-30 16:19:44.354193895 +0100
+@@ -91,6 +91,7 @@
+ | GET | `/products/:sku` | one product |
+ | POST | `/carts` | create cart, returns `{ id }` |
+ | POST | `/carts/:id/items` | body `{ sku, qty }` |
++| POST | `/carts/:id/discounts` | body: a discount (`percentage`, `fixed` or `bxgy` `{ sku, buy, get }`); 400 invalid, 409 duplicate code |
+ | GET | `/carts/:id` | cart with totals |
+ | POST | `/carts/:id/checkout` | reserve stock and create order |
+ | GET | `/orders/:id` | one order |
+diff -ruN '--exclude=node_modules' a/src/cart.ts b/src/cart.ts
+--- a/src/cart.ts	2026-11-30 16:19:44.334193494 +0100
++++ b/src/cart.ts	2026-11-30 16:19:44.354193895 +0100
+@@ -40,6 +40,10 @@
+     this.discounts.push(d);
+   }
+ 
++  hasDiscount(code: string): boolean {
++    return this.discounts.some((x) => x.code === code);
++  }
++
+   items(): CartLine[] {
+     return [...this.lines.values()].map((l) => ({ ...l }));
+   }
+diff -ruN '--exclude=node_modules' a/src/discounts.ts b/src/discounts.ts
+--- a/src/discounts.ts	2026-11-30 16:19:44.334193494 +0100
++++ b/src/discounts.ts	2026-11-30 16:19:44.354193895 +0100
+@@ -9,7 +9,8 @@
+ 
+ export type Discount =
+   | { kind: "percentage"; code: string; percent: number; category?: string }
+-  | { kind: "fixed"; code: string; amount: Cents; minSubtotal?: Cents };
++  | { kind: "fixed"; code: string; amount: Cents; minSubtotal?: Cents }
++  | { kind: "bxgy"; code: string; sku: string; buy: number; get: number };
+ 
+ export function lineTotal(line: CartLine): Cents {
+   return line.unitPrice * line.qty;
+@@ -29,6 +30,11 @@
+     case "fixed":
+       if (d.minSubtotal !== undefined && subtotal <= d.minSubtotal) return 0;
+       return d.amount;
++    case "bxgy": {
++      const line = lines.find((l) => l.sku === d.sku);
++      if (!line) return 0;
++      return Math.floor(line.qty / (d.buy + d.get)) * d.get * line.unitPrice;
++    }
+   }
+ }
+ 
+@@ -44,8 +50,37 @@
+   return { subtotal, discount, total };
+ }
+ 
++const isPosInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v > 0;
++const isNonEmpty = (v: unknown): v is string => typeof v === "string" && v.length > 0;
++
++/** Validate untrusted JSON and return a clean Discount. Throws on invalid input. */
++export function parseDiscount(input: unknown): Discount {
++  if (typeof input !== "object" || input === null || Array.isArray(input)) throw new Error("discount must be an object");
++  const o = input as Record<string, unknown>;
++  if (!isNonEmpty(o.code)) throw new Error("discount code required");
++  switch (o.kind) {
++    case "percentage": {
++      if (typeof o.percent !== "number" || !(o.percent > 0 && o.percent <= 100)) throw new Error("percent must be in (0, 100]");
++      if (o.category !== undefined && !isNonEmpty(o.category)) throw new Error("category must be a non-empty string");
++      return { kind: "percentage", code: o.code, percent: o.percent, ...(o.category !== undefined ? { category: o.category as string } : {}) };
++    }
++    case "fixed": {
++      if (!isPosInt(o.amount)) throw new Error("amount must be a positive integer");
++      if (o.minSubtotal !== undefined && !isPosInt(o.minSubtotal)) throw new Error("minSubtotal must be a positive integer");
++      return { kind: "fixed", code: o.code, amount: o.amount, ...(o.minSubtotal !== undefined ? { minSubtotal: o.minSubtotal as number } : {}) };
++    }
++    case "bxgy":
++      if (!isNonEmpty(o.sku)) throw new Error("sku required");
++      if (!isPosInt(o.buy) || !isPosInt(o.get)) throw new Error("buy and get must be positive integers");
++      return { kind: "bxgy", code: o.code, sku: o.sku, buy: o.buy, get: o.get };
++    default:
++      throw new Error("unknown discount kind");
++  }
++}
++
+ export function validateDiscount(d: Discount): void {
+   if (!d.code) throw new Error("discount code required");
+   if (d.kind === "percentage" && (d.percent <= 0 || d.percent > 100)) throw new Error("percent must be in (0, 100]");
+   if (d.kind === "fixed" && (!Number.isInteger(d.amount) || d.amount <= 0)) throw new Error("amount must be a positive integer");
++  if (d.kind === "bxgy" && (!d.sku || !isPosInt(d.buy) || !isPosInt(d.get))) throw new Error("invalid buy-x-get-y discount");
+ }
+diff -ruN '--exclude=node_modules' a/src/server.ts b/src/server.ts
+--- a/src/server.ts	2026-11-30 16:19:44.334193494 +0100
++++ b/src/server.ts	2026-11-30 16:19:57.594469515 +0100
+@@ -1,5 +1,6 @@
+ import { Cart } from "./cart";
+ import { Catalog } from "./catalog";
++import { parseDiscount, type Discount } from "./discounts";
+ import { handleExtensions } from "./http/extensions";
+ import { Inventory } from "./inventory";
+ import { OrderService } from "./orders";
+@@ -55,6 +56,17 @@
+           cart.addItem(body.sku, body.qty ?? 1);
+           return json({ id: cart.id, items: cart.items(), totals: cart.calcualteTotals() });
+         }
++        if (req.method === "POST" && parts[2] === "discounts" && parts.length === 3) {
++          let d: Discount;
++          try {
++            d = parseDiscount(await req.json());
++          } catch (e) {
++            return json({ error: (e as Error).message }, 400);
++          }
++          if (cart.hasDiscount(d.code)) return json({ error: `discount already applied: ${d.code}` }, 409);
++          cart.applyDiscount(d);
++          return json({ id: cart.id, items: cart.items(), totals: cart.calcualteTotals() });
++        }
+         if (req.method === "POST" && parts[2] === "checkout") {
+           const order = await deps.orders.checkout(cart);
+           carts.delete(cart.id);
+diff -ruN '--exclude=node_modules' a/tests/cart.test.ts b/tests/cart.test.ts
+--- a/tests/cart.test.ts	2026-11-30 16:19:44.342193655 +0100
++++ b/tests/cart.test.ts	2026-11-30 16:19:44.358193975 +0100
+@@ -36,4 +36,11 @@
+     cart.applyDiscount({ kind: "fixed", code: "FIVE", amount: 500 });
+     expect(() => cart.applyDiscount({ kind: "fixed", code: "FIVE", amount: 500 })).toThrow(/already applied/);
+   });
++
++  test("buy 2 get 1", () => {
++    const cart = new Cart(catalog);
++    cart.addItem("TEA-002", 3);
++    cart.applyDiscount({ kind: "bxgy", code: "B2G1", sku: "TEA-002", buy: 2, get: 1 });
++    expect(cart.calcualteTotals().total).toBe(780);
++  });
+ });

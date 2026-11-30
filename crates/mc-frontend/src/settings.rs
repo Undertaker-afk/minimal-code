@@ -923,7 +923,6 @@ impl App {
                 .p_0()
                 .overflow_hidden()
                 .close_button(false)
-                .overlay_closable(false)
                 // Enter must not close the dialog, but still reach focused buttons.
                 .on_ok(|_, _, cx| {
                     cx.propagate();

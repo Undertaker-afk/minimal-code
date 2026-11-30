@@ -1,0 +1,67 @@
+/* Design tokens: dark, quiet surfaces; red is reserved for primary calls to action. */
+:root {
+  color-scheme: dark;
+
+  --canvas: #07080a;
+  --surface-1: #0f1012;
+  --surface-2: #16171a;
+  --surface-3: #1d1e22;
+  --line: rgba(255, 255, 255, 0.08);
+  --line-strong: rgba(255, 255, 255, 0.16);
+
+  --text: #ededef;
+  --muted: #9c9ca3;
+  --faint: #6e6e76;
+
+  --accent: #ff6363;
+  --accent-hover: #ff7a7a;
+  --on-accent: #16070a;
+  --danger: #ff8a8a;
+  --success: #6fd3a0;
+  --warning: #f2c46d;
+  --info: #8fb8ff;
+
+  --font: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.5rem;
+  --text-2xl: clamp(1.75rem, 1.4rem + 1.4vw, 2.25rem);
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+
+  --radius-sm: 8px;
+  --radius: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --fast: 150ms;
+  --slow: 250ms;
+
+  --focus: 0 0 0 2px var(--canvas), 0 0 0 4px rgba(237, 237, 239, 0.7);
+  --content: 1200px;
+  --gutter: 16px;
+}
+
+@media (min-width: 768px) {
+  :root {
+    --gutter: 32px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --fast: 0ms;
+    --slow: 0ms;
+  }
+}

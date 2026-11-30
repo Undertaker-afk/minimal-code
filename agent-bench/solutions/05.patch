@@ -1,0 +1,115 @@
+diff -ruN '--exclude=node_modules' target/src/cache.ts .sol/05/src/cache.ts
+--- a/src/cache.ts	2026-11-30 15:40:46.080233235 +0100
++++ b/src/cache.ts	2026-11-30 15:44:20.283044519 +0100
+@@ -1,30 +1,59 @@
+-/** Minimal LRU cache. */
++export interface LruCacheOptions {
++  /** Default time-to-live in ms. Without it entries never expire. */
++  ttlMs?: number;
++  /** Clock in ms, defaults to Date.now. */
++  now?: () => number;
++}
++
++interface Entry<V> {
++  value: V;
++  expiresAt: number; // Infinity = never
++}
++
++/** Minimal LRU cache with optional TTL. */
+ export class LruCache<K, V> {
+-  private map = new Map<K, V>();
++  private map = new Map<K, Entry<V>>();
++  private readonly ttlMs?: number;
++  private readonly now: () => number;
+ 
+-  constructor(private readonly capacity: number) {
++  constructor(private readonly capacity: number, options: LruCacheOptions = {}) {
+     if (capacity < 1) throw new Error("capacity must be >= 1");
++    this.ttlMs = options.ttlMs;
++    this.now = options.now ?? Date.now;
++  }
++
++  private live(key: K): Entry<V> | undefined {
++    const e = this.map.get(key);
++    if (!e) return undefined;
++    if (this.now() >= e.expiresAt) {
++      this.map.delete(key);
++      return undefined;
++    }
++    return e;
+   }
+ 
+   get(key: K): V | undefined {
+-    if (!this.map.has(key)) return undefined;
+-    const value = this.map.get(key)!;
++    const e = this.live(key);
++    if (!e) return undefined;
+     this.map.delete(key);
+-    this.map.set(key, value);
+-    return value;
++    this.map.set(key, e);
++    return e.value;
+   }
+ 
+-  set(key: K, value: V): void {
+-    if (this.map.has(key)) this.map.delete(key);
+-    this.map.set(key, value);
+-    if (this.map.size > this.capacity) {
++  set(key: K, value: V, ttlMs?: number): void {
++    const ttl = ttlMs ?? this.ttlMs;
++    const expiresAt = ttl === undefined ? Infinity : this.now() + ttl;
++    this.map.delete(key);
++    this.map.set(key, { value, expiresAt });
++    if (this.map.size > this.capacity) this.prune();
++    while (this.map.size > this.capacity) {
+       const oldest = this.map.keys().next().value as K;
+       this.map.delete(oldest);
+     }
+   }
+ 
+   has(key: K): boolean {
+-    return this.map.has(key);
++    return this.live(key) !== undefined;
+   }
+ 
+   delete(key: K): boolean {
+@@ -35,7 +64,23 @@
+     this.map.clear();
+   }
+ 
++  /** Remove expired entries, returns how many were removed. */
++  prune(): number {
++    const t = this.now();
++    let removed = 0;
++    for (const [k, e] of this.map) {
++      if (t >= e.expiresAt) {
++        this.map.delete(k);
++        removed++;
++      }
++    }
++    return removed;
++  }
++
+   get size(): number {
+-    return this.map.size;
++    const t = this.now();
++    let n = 0;
++    for (const e of this.map.values()) if (t < e.expiresAt) n++;
++    return n;
+   }
+ }
+diff -ruN '--exclude=node_modules' target/tests/cache.test.ts .sol/05/tests/cache.test.ts
+--- a/tests/cache.test.ts	2026-11-30 15:41:05.740066845 +0100
++++ b/tests/cache.test.ts	2026-11-30 15:44:20.283044519 +0100
+@@ -11,3 +11,11 @@
+   expect(c.has("b")).toBe(false);
+   expect(c.size).toBe(2);
+ });
++
++test("ttl with fake clock", () => {
++  let t = 0;
++  const c = new LruCache<string, number>(5, { ttlMs: 10, now: () => t });
++  c.set("a", 1);
++  t = 10;
++  expect(c.get("a")).toBeUndefined();
++});

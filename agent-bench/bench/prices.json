@@ -1,0 +1,13 @@
+{
+  "_comment": "USD per million tokens. input = uncached input. Edit freely; unknown models get usd=null. Claude rows from minimal-code PLAN.md §2.1. tnt-flo flash rows are placeholders (0 = free via the gateway's free tier) — set real list prices to compare $/task across providers.",
+  "claude-opus-5-5":   { "input": 4.00, "output": 20.00, "cacheWrite": 5.00,  "cacheRead": 0.20 },
+  "claude-sonnet-5-5": { "input": 2.00, "output": 10.00, "cacheWrite": 2.50,  "cacheRead": 0.10 },
+  "claude-haiku-5-5":  { "input": 0.10, "output": 0.50,  "cacheWrite": 0.125, "cacheRead": 0.10 },
+  "claude-fable-5-2":  { "input": 8.00, "output": 40.00, "cacheWrite": 10.00, "cacheRead": 0.20 },
+  "glm-5.3-flash":       { "input": 0, "output": 0, "cacheWrite": 0, "cacheRead": 0 },
+  "deepseek-v4.1-flash": { "input": 0, "output": 0, "cacheWrite": 0, "cacheRead": 0 },
+  "qwen-3.8-flash":      { "input": 0, "output": 0, "cacheWrite": 0, "cacheRead": 0 },
+  "minimax-m3.1-flash":  { "input": 0, "output": 0, "cacheWrite": 0, "cacheRead": 0 },
+  "mimo-2.6-flash":      { "input": 0, "output": 0, "cacheWrite": 0, "cacheRead": 0 },
+  "mock-model":          { "input": 1.00, "output": 5.00, "cacheWrite": 1.25, "cacheRead": 0.10 }
+}
