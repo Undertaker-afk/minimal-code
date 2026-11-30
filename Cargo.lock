@@ -4494,6 +4494,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "gpui-kit",
+ "gpui-pre-windows",
  "mc-agent",
  "mc-runtime",
  "reqwest",

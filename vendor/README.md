@@ -15,6 +15,7 @@ Every change is marked with `minimal-code backdrop blur`.
 | `src/directx_renderer/backdrop.rs` | New: the blur pipeline and the contract with the app. |
 | `src/directx_renderer.rs` | Uses the pipeline; the opaque pass stops at the first blur. |
 | `src/shaders.hlsl` | The blur shaders and the opaque pass limit. |
+| `src/util.rs`, `src/events.rs`, `src/gpui_windows.rs` | Scroll cursor (marked `minimal-code scroll cursor`): `set_scroll_cursor` shows one of the Windows autoscroll cursors for `crates/mc-frontend/src/autoscroll.rs`. |
 | `build.rs` | Compiles the new shaders. |
 
 ### Contract with the app

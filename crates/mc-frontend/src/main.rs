@@ -674,7 +674,6 @@ impl Render for App {
             .child(body)
             // Last, so it lies over everything.
             .child(self.drop_area(cx))
-            .children(self.autoscroll_mark(cx))
     }
 }
 

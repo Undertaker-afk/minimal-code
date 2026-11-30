@@ -90,6 +90,40 @@ pub(crate) fn windows_credentials_target_name(url: &str) -> String {
     format!("zed:url={}", url)
 }
 
+// minimal-code scroll cursor: the system's autoscroll cursor to show instead of
+// the element's cursor; 0 for none.
+static SCROLL_CURSOR: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+/// minimal-code scroll cursor: shows the Windows autoscroll cursor with this
+/// resource id until it is called with `None`. Call it on the UI thread.
+pub fn set_scroll_cursor(id: Option<u16>) {
+    use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+    // What showed before, to put back even if the mouse does not move.
+    static BEFORE: AtomicIsize = AtomicIsize::new(0);
+    let id = id.unwrap_or(0);
+    let last = SCROLL_CURSOR.swap(id, Relaxed);
+    if last == id {
+        return;
+    }
+    if last == 0 {
+        BEFORE.store(unsafe { GetCursor() }.0 as isize, Relaxed);
+    }
+    let cursor = scroll_cursor().unwrap_or(HCURSOR(BEFORE.load(Relaxed) as _));
+    unsafe { SetCursor(Some(cursor)) };
+}
+
+// minimal-code scroll cursor
+pub(crate) fn scroll_cursor() -> Option<HCURSOR> {
+    let id = SCROLL_CURSOR.load(std::sync::atomic::Ordering::Relaxed);
+    if id == 0 {
+        return None;
+    }
+    let name = windows::core::PCWSTR(id as usize as *const u16);
+    unsafe { LoadImageW(None, name, IMAGE_CURSOR, 0, 0, LR_DEFAULTSIZE | LR_SHARED) }
+        .log_err()
+        .map(|handle| HCURSOR(handle.0))
+}
+
 pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
     static ARROW: OnceLock<SafeCursor> = OnceLock::new();
     static IBEAM: OnceLock<SafeCursor> = OnceLock::new();
