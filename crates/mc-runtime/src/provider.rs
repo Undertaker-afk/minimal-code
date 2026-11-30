@@ -1,10 +1,10 @@
 //! Provider selection: endpoint and credentials from environment variables or the OpenCode config.
 
-use std::{env, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, env, path::PathBuf, sync::Arc};
 
 use mc_llm::{AnthropicProvider, OpenAiCompatibleProvider, OpenAiResponsesProvider, Provider};
 use mc_settings::SecretString;
-use mc_tokens::ModelSpec;
+use mc_tokens::{ModelSpec, ProviderEntry};
 use serde_json::Value;
 
 /// Builds the provider for a model. Hosts can replace it (tests use a scripted provider).
@@ -14,6 +14,20 @@ pub type ProviderFactory = Arc<dyn Fn(&ModelSpec) -> Result<Arc<dyn Provider>, S
 /// The production factory: [`provider`].
 pub fn default_provider_factory() -> ProviderFactory {
     Arc::new(provider)
+}
+
+/// A factory that takes endpoint and key from the registry's `[providers."<id>"]` tables first, then falls
+/// back to [`provider`]'s environment and OpenCode lookup for anything a table leaves out.
+pub fn registry_provider_factory(providers: BTreeMap<String, ProviderEntry>) -> ProviderFactory {
+    if providers.is_empty() {
+        return default_provider_factory();
+    }
+    Arc::new(move |spec| {
+        let entry = providers.get(&spec.provider);
+        let endpoint = entry.and_then(|e| e.base_url.clone());
+        let key = entry.and_then(|e| e.api_key.clone()).map(SecretString::new);
+        provider_with(spec, endpoint, key)
+    })
 }
 
 /// Creates the HTTP provider for `spec` from `MC_*` / provider-specific variables or `opencode.json`.

@@ -28,6 +28,20 @@ The shipped catalog uses a single provider id with `edit_format = "linepatch"` a
 for every entry; a few entries set `context` and one sets `tokenizer`. Pricing is optional, so a USD cap on those
 models would fail with `AgentError::PriceRequired`.
 
+### `[providers]` and `models.local.toml`
+
+A `[providers."<id>"]` table sets `base_url` and `api_key` for every model whose `provider` is `<id>`. Keys belong in
+`models.local.toml` next to `models.toml`: it is git-ignored and `load_registry` overlays it (its models replace
+same-id models; its provider fields fill or replace). The key is never serialized and `Debug` redacts it.
+
+```toml
+# models.local.toml
+[providers."tnt-flo"]
+api_key = "..."
+```
+
+A table value wins over the environment and the OpenCode config; anything the table leaves out falls back to them.
+
 ### Provider selection
 
 [`provider(spec)`](../crates/mc-runtime/src/provider.rs) resolves endpoint and key, then chooses:
@@ -40,9 +54,9 @@ models would fail with `AgentError::PriceRequired`.
 
 Resolution order (first hit wins) is deliberately simple:
 
-- endpoint: provider-specific `MC_ANTHROPIC_BASE_URL` / `MC_OPENAI_BASE_URL`, then generic `MC_BASE_URL`, then
+- endpoint: `[providers]` `base_url`, then provider-specific `MC_ANTHROPIC_BASE_URL` / `MC_OPENAI_BASE_URL`, then generic `MC_BASE_URL`, then
   `baseURL` from the OpenCode config;
-- key: generic `MC_API_KEY`, then provider-specific `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `TNT_FLO_API_KEY`,
+- key: `[providers]` `api_key`, then generic `MC_API_KEY`, then provider-specific `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `TNT_FLO_API_KEY`,
   then the OpenCode config entry.
 
 The optional OpenCode config is read from `~/.config/opencode/opencode.json` (Windows: `USERPROFILE`; POSIX: `HOME`),

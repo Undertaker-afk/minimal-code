@@ -23,3 +23,7 @@ target/
 
 /forward.ps1
 /foreward.ps1
+
+# Local model overlay with provider keys (never commit)
+models.local.toml
+*.local.toml

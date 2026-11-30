@@ -14,7 +14,7 @@ use mc_tools::RunApproval;
 use crate::{
     capture,
     checklist::ChecklistBoard,
-    provider::{ProviderFactory, default_provider_factory},
+    provider::{ProviderFactory, registry_provider_factory},
     question::AskResponder,
     tasks::{TaskBoard, TaskLimits, TaskTool},
     title::{ModelTitleGenerator, TitleGenerator},
@@ -55,9 +55,25 @@ pub trait ProjectCommandStore: Send + Sync {
 /// Project instruction files, first match wins (relative to the workspace root).
 const INSTRUCTION_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
 
-/// Loads a `models.toml`, with the error text the CLI has always printed.
+/// Loads a `models.toml`, with the error text the CLI has always printed. A sibling `<stem>.local.toml`
+/// (e.g. `models.local.toml`, git-ignored) is overlaid when present; it is the place for provider keys.
 pub fn load_registry(path: impl AsRef<Path>) -> Result<ModelRegistry, String> {
-    ModelRegistry::load(path).map_err(|e| format!("models config: {e}"))
+    let path = path.as_ref();
+    let mut registry = ModelRegistry::load(path).map_err(|e| format!("models config: {e}"))?;
+    let local = local_overlay_path(path);
+    if local.is_file() {
+        let overlay = ModelRegistry::load(&local).map_err(|e| format!("models config {}: {e}", local.display()))?;
+        registry.merge(overlay);
+    }
+    Ok(registry)
+}
+
+fn local_overlay_path(path: &Path) -> PathBuf {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!("{stem}.local.toml"))
 }
 
 /// Everything needed to host an agent on one workspace.
@@ -80,7 +96,7 @@ pub struct HostConfig {
     pub approve_commands: bool,
     /// Model id for the optional `title` role (PLAN.md §21.9). `None` keeps titles local; no network call.
     pub title_model: Option<String>,
-    /// How providers are created. Defaults to [`default_provider_factory`].
+    /// How providers are created. Defaults to [`registry_provider_factory`] over the registry's `[providers]`.
     pub providers: ProviderFactory,
     /// When set, `Remember::Project` writes exact commands here. Absent for allowlist-only hosts.
     pub project_grants: Option<Arc<dyn ProjectCommandStore>>,
@@ -97,6 +113,7 @@ pub struct HostConfig {
 
 impl HostConfig {
     pub fn new(root: impl Into<PathBuf>, registry: ModelRegistry, model: impl Into<String>) -> Self {
+        let providers = registry_provider_factory(registry.providers.clone());
         Self {
             root: root.into(),
             registry,
@@ -106,7 +123,7 @@ impl HostConfig {
             run_commands: Vec::new(),
             approve_commands: false,
             title_model: None,
-            providers: default_provider_factory(),
+            providers,
             project_grants: None,
             // Explicit: a settings-built host copies PermissionSettings, whose default is denied.
             // Local hosts (CLI, TUI, desktop callers of `new`, tests) keep edits on.
