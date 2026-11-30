@@ -1,5 +1,10 @@
-# Provider endpoint and credentials are read from MC_BASE_URL / MC_API_KEY or
-# ~/.config/opencode/opencode.json. Model IDs match the tnt-flo API.
+# Provider endpoint and credentials: a [providers."<id>"] table (base_url, api_key), then
+# MC_BASE_URL / MC_API_KEY, then ~/.config/opencode/opencode.json. Put api_key only in the
+# git-ignored models.local.toml next to this file; it is overlaid on load. Model IDs match the tnt-flo API.
+
+[providers."tnt-flo"]
+base_url = "https://ai.tnt-flo.fyi/v1"
+
 # Pricing is optional. Unspecified tokenizers use the o200k estimate.
 [models."mimo-2.6-flash"]
 provider = "tnt-flo"

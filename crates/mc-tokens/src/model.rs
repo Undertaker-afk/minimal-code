@@ -139,12 +139,37 @@ impl ModelSpec {
     }
 }
 
+/// Endpoint and credentials for one provider id, from a `[providers."<id>"]` table.
+///
+/// The key is never serialized and never shown by `Debug`.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProviderEntry {
+    /// Base URL, e.g. `https://host/v1`.
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// API key in plain text. Keep it in a git-ignored file such as `models.local.toml`.
+    #[serde(default, skip_serializing)]
+    pub api_key: Option<String>,
+}
+
+impl std::fmt::Debug for ProviderEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderEntry")
+            .field("base_url", &self.base_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
 /// TOML registry root.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModelRegistry {
     /// Models keyed by registry id.
     #[serde(default)]
     pub models: BTreeMap<String, ModelSpec>,
+    /// Provider endpoints and keys keyed by provider id (the `provider` field of a model).
+    #[serde(default)]
+    pub providers: BTreeMap<String, ProviderEntry>,
 }
 
 impl ModelRegistry {
@@ -153,6 +178,20 @@ impl ModelRegistry {
         let path = path.as_ref();
         let text = fs::read_to_string(path).map_err(|e| TokenError::io(path, e))?;
         Self::from_toml_str(&text)
+    }
+
+    /// Overlays `other`: its models replace same-id models, and its provider fields fill or replace ours.
+    pub fn merge(&mut self, other: ModelRegistry) {
+        self.models.extend(other.models);
+        for (id, entry) in other.providers {
+            let slot = self.providers.entry(id).or_default();
+            if entry.base_url.is_some() {
+                slot.base_url = entry.base_url;
+            }
+            if entry.api_key.is_some() {
+                slot.api_key = entry.api_key;
+            }
+        }
     }
 
     /// Parses a registry from TOML text.
@@ -249,6 +288,31 @@ pub fn cost(spec: &ModelSpec, usage: &crate::ledger::Usage) -> Option<f64> {
 mod tests {
     use super::*;
     use crate::ledger::Usage;
+
+    #[test]
+    fn provider_tables_parse_merge_and_hide_the_key() {
+        let mut base = ModelRegistry::from_toml_str(
+            "[models.m]
+provider = \"p\"
+[providers.p]
+base_url = \"https://a/v1\"
+",
+        )
+        .unwrap();
+        let local = ModelRegistry::from_toml_str(
+            "[providers.p]
+api_key = \"sk-secret\"
+",
+        )
+        .unwrap();
+        base.merge(local);
+        let entry = &base.providers["p"];
+        assert_eq!(entry.base_url.as_deref(), Some("https://a/v1"));
+        assert_eq!(entry.api_key.as_deref(), Some("sk-secret"));
+        assert!(!format!("{base:?}").contains("sk-secret"));
+        assert!(!toml::to_string(&base).unwrap().contains("sk-secret"));
+        assert!(base.models.contains_key("m"));
+    }
 
     #[test]
     fn tokenizer_kind_builds_working_tokenizers() {

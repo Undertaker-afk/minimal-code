@@ -92,7 +92,7 @@ pub use mc_agent::{
 pub use mc_core::{PathKey, Tag, VersionId};
 pub use mc_llm::{ContentBlock, OpaqueBlock, StopReason};
 pub use mc_patch::{Loc, Op, OpHeader, ParseError, ParseErrorKind, Span, Spanned, Warning, WarningKind};
-pub use mc_tokens::{ModelPrice, ModelRegistry, ModelSpec, TokenizerKind, Usage};
+pub use mc_tokens::{ModelPrice, ModelRegistry, ModelSpec, ProviderEntry, TokenizerKind, Usage};
 
 pub use mc_changes::{
     CaptureError, ChangeKind, ChangeLimits, ChangeLog, FileSnapshot, PatchTruncationReason, UncommittedChange,
@@ -105,7 +105,7 @@ pub use mc_settings::{
 pub use mc_task_history::{HistoryRecord, Phase as TaskPhase, Role as TaskRole};
 pub use patch_target::{BlockUnresolvedReason, LineTarget, PatchResolution, SectionTarget, TargetState};
 pub use probe::{ProbeFailure, ProbeOutcome, ProbeReport, ProbeTarget, probe_connection, probe_saved_provider};
-pub use provider::{ProviderFactory, default_provider_factory, provider, provider_with};
+pub use provider::{ProviderFactory, default_provider_factory, provider, provider_with, registry_provider_factory};
 pub use session::{
     CacheMissCause, CacheStats, ConflictReason, DEFAULT_CACHE_TTL, INTERRUPTED_BY_RESTART, Mode, RunId, Session,
     SessionError, SessionEvent, SessionEvents, SessionInfo, SessionOptions, UndoConflict, UndoFailure, UndoReport,
