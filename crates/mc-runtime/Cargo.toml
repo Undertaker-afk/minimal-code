@@ -11,6 +11,13 @@ default = ["os-keyring"]
 # Real OS credential store (Windows Credential Manager, macOS Keychain, Linux Secret Service).
 os-keyring = ["mc-settings/os-keyring"]
 
+# Test helper for goal mode: a native exit-code probe that behaves the same under PowerShell and sh.
+[[bin]]
+name = "mc-goal-probe"
+path = "tests/support/goal_probe.rs"
+test = false
+doc = false
+
 [dependencies]
 mc-agent = { path = "../mc-agent" }
 mc-attach = { path = "../mc-attach" }
@@ -19,11 +26,14 @@ mc-checklist = { path = "../mc-checklist" }
 mc-core = { path = "../mc-core" }
 mc-db = { path = "../mc-db" }
 mc-edit = { path = "../mc-edit" }
+mc-exec = { path = "../mc-exec" }
 mc-fs = { path = "../mc-fs" }
 mc-llm = { path = "../mc-llm" }
+mc-patch = { path = "../mc-patch" }
 mc-settings = { path = "../mc-settings" }
 mc-store = { path = "../mc-store" }
 mc-task-history = { path = "../mc-task-history" }
+mc-task-mailbox = { path = "../mc-task-mailbox" }
 mc-tokens = { path = "../mc-tokens" }
 mc-tools = { path = "../mc-tools" }
 mc-undo = { path = "../mc-undo" }
@@ -37,7 +47,6 @@ toml = "0.9.8"
 tokio = { version = "1.43.0", features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util"] }
 
 [dev-dependencies]
-mc-patch = { path = "../mc-patch" }
 mc-settings = { path = "../mc-settings" }
 serde_json = "1.0.138"
 tempfile = "3.27.0"

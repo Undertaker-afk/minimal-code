@@ -14,6 +14,8 @@
 //! * [`desktop`]: one Tokio runtime for UI executors that are not Tokio, plus a reference event reducer.
 //! * [`fixtures`]: a recorded Build turn for reducer tests, with no model provider.
 //! * [`snapshot`]: serializable session snapshots, the [`SessionSnapshotStore`] trait and resume.
+//! * [`goal`]: goal mode (PLAN.md §21.6): `Session::start_goal` loops agent turns and a runtime-run verify command
+//!   until it passes, a hard budget is spent or no progress is made.
 //! * [`composer`]: slash command metadata and validated `@` workspace file completion shared by the TUI, CLI and
 //!   GPUI composer (PLAN.md §12.7).
 
@@ -24,17 +26,21 @@ mod checklist;
 pub mod composer;
 pub mod desktop;
 pub mod fixtures;
+pub mod goal;
 pub mod history_store;
 pub mod host;
+pub mod patch_target;
 pub mod probe;
 pub mod provider;
 pub mod question;
 pub mod session;
 pub mod settings;
 pub mod snapshot;
+pub mod tasks;
 pub mod title;
 pub mod tools;
 mod undo;
+mod worktree;
 
 pub use approval::{
     ApprovalDecision, ApprovalError, ApprovalId, ApprovalOutcome, ApprovalReply, ApprovalRequest, Remember,
@@ -42,15 +48,15 @@ pub use approval::{
 };
 pub use catalog::{
     Catalog, CatalogError, CatalogFetcher, CatalogModel, EndpointForm, FetchPolicy, Known, ModelOrigin, ModelOverride,
-    OpenAiApi, ProbeKey, ProtocolAdapter, ReqwestFetcher, adapter_for, build_provider, overrides_from_json,
-    overrides_from_models_toml, request_url,
+    OpenAiApi, ProbeKey, ProtocolAdapter, RegistryError, ReqwestFetcher, adapter_for, build_provider,
+    overrides_from_json, overrides_from_models_toml, registry_from_catalog, request_url,
 };
 pub use checklist::{
     ChecklistEdit, ChecklistError, ChecklistItemSnapshot, ChecklistItemStatus, ChecklistSnapshot, ChecklistView,
 };
 pub use composer::{
-    CommandSpec, MentionError, ParsedCommand, PathCandidate, ValidMention, commands, complete_path, filter_commands,
-    parse_command, parse_mentions, prompt_inputs,
+    CommandSpec, GoalCommand, MentionError, ParsedCommand, PathCandidate, ValidMention, commands, complete_path,
+    filter_commands, parse_command, parse_mentions, prompt_inputs,
 };
 pub use mc_attach::{
     AttachmentError, AttachmentLimits, Capability, FileRefError, ImageAttachment, MediaCaps, UserInput, ValidatedTurn,
@@ -58,19 +64,36 @@ pub use mc_attach::{
 };
 pub use question::{Question, QuestionError, QuestionId, QuestionOutcome};
 mod capture;
+mod change_record;
 
+pub use change_record::{ChangeKindRecord, ChangeRecord, ChangeRecordError, FileSnapshotRecord, TruncationRecord};
 pub use chat_store::{
     ArchiveFilter, CHAT_DEFAULT_PAGE, CHAT_PAGE_MAX, CHATS_MODULE, CHATS_SCHEMA_OWNER, ChatCursor, ChatListQuery,
-    ChatPage, ChatRecord, ChatSearchHit, ChatSearchQuery, ChatStoreError, NewChat, ReopenedChat, SqliteChatStore,
-    TranscriptPage, TranscriptRow, TranscriptRowPage, WorkspaceFilter, open_minimal_db,
+    ChatPage, ChatRecord, ChatSearchHit, ChatSearchQuery, ChatStatus, ChatStoreError, NewChat, ReopenedChat,
+    SqliteChatStore, TranscriptPage, TranscriptRow, TranscriptRowPage, WorkspaceFilter, open_minimal_db,
 };
 pub use history_store::SqliteHistoryStore;
 
 pub use desktop::{
     ApprovalPrompt, BridgeFuture, ChatView, DesktopRuntime, DisplayRow, QuestionPrompt, ResumeNotice, SessionHandle,
-    ToolPreview, ToolRow, ToolRowState, UserKind, apply, apply_all,
+    TaskRow, ToolPreview, ToolRow, ToolRowState, UserKind, apply, apply_all,
+};
+pub use goal::{
+    GoalBudgetKind, GoalBudgets, GoalError, GoalFailure, GoalSpec, GoalState, GoalStatus, GoalStopReason, GoalUsage,
+    NoProgressKind, VerifyResult,
 };
 pub use host::{AgentHost, HostConfig, ModelSwitch, ProjectCommandStore, ProjectStoreError, load_registry};
+// Everything a front-end needs to match on events and render transcripts, so it depends on mc-runtime alone.
+pub use mc_agent::{
+    AgentEvent, AssistantBlock, BudgetKind, CallRecord, CallResult, CommandResult, CommandState,
+    EXPENSIVE_RESULT_TOKENS, Entry, FinishReason, InjectKind, PREVIEW_BYTE_CAP, PatchEvent, ResultOrigin, RunSummary,
+    TagRef, TokenCount, ToolTokens, WRITE_DENIED,
+};
+pub use mc_core::{PathKey, Tag, VersionId};
+pub use mc_llm::{ContentBlock, OpaqueBlock, StopReason};
+pub use mc_patch::{Loc, Op, OpHeader, ParseError, ParseErrorKind, Span, Spanned, Warning, WarningKind};
+pub use mc_tokens::{ModelPrice, ModelRegistry, ModelSpec, TokenizerKind, Usage};
+
 pub use mc_changes::{
     CaptureError, ChangeKind, ChangeLimits, ChangeLog, FileSnapshot, PatchTruncationReason, UncommittedChange,
 };
@@ -79,6 +102,8 @@ pub use mc_settings::{
     CredentialError, CredentialRef, CredentialSource, CredentialStore, EffectiveSettings, Paths, SecretString,
     SessionOverrides, Settings, SettingsError,
 };
+pub use mc_task_history::{HistoryRecord, Phase as TaskPhase, Role as TaskRole};
+pub use patch_target::{BlockUnresolvedReason, LineTarget, PatchResolution, SectionTarget, TargetState};
 pub use probe::{ProbeFailure, ProbeOutcome, ProbeReport, ProbeTarget, probe_connection, probe_saved_provider};
 pub use provider::{ProviderFactory, default_provider_factory, provider, provider_with};
 pub use session::{
@@ -88,8 +113,14 @@ pub use session::{
 };
 pub use settings::{CREDENTIAL_SERVICE, CredentialStatus, RuntimeSettings, RuntimeSettingsError};
 pub use snapshot::{
-    MemorySnapshotStore, QueueId, QueuedInput, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION,
-    SessionId, SessionSnapshot, SessionSnapshotStore, SnapshotError, TranscriptRecord, new_session_id,
+    MemorySnapshotStore, PendingPrompt, QueueId, QueuedInput, QueuedPrompt, ResumeError, RunRecord, RunState,
+    SNAPSHOT_VERSION, SessionId, SessionSnapshot, SessionSnapshotStore, SnapshotError, TitleWrite, TranscriptRecord,
+    new_session_id,
+};
+pub use tasks::{
+    ApplyReport, MAX_BRIEF_CHARS, MAX_REPORT_CHARS, MAX_STEER_CHARS, TaskBoard, TaskError, TaskEvent, TaskFile,
+    TaskLimits, TaskRowSnapshot, TaskSnapshot, TaskStart, TaskSummary, TaskWorkspace, TaskWorkspaceSnapshot,
+    WorkspaceKind, WorkspaceState,
 };
 pub use title::{ModelTitleGenerator, TITLE_MAX_CHARS, TitleGenerator, title_from_prompt};
 pub use tools::{

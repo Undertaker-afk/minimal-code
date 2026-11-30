@@ -38,7 +38,7 @@ use std::{
     collections::VecDeque,
     fmt,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
     task::{Context, Poll},
     time::{Duration, Instant},
 };
@@ -46,6 +46,8 @@ use std::{
 use mc_agent::{Agent, AgentEvent, AgentHandle, AssistantBlock, Entry, FinishReason, RestoredTotals, Transcript};
 use mc_attach::{AttachmentError, AttachmentLimits, MediaCaps, UserInput, validate_turn};
 use mc_changes::UncommittedChange;
+
+use crate::change_record::ChangeRecord;
 use mc_checklist::ChecklistItem;
 use mc_llm::ContentBlock;
 use mc_tokens::{Usage, cache_hit_ratio};
@@ -58,16 +60,21 @@ use tokio::{
     task::JoinHandle,
 };
 
-use mc_tools::RunApproval;
+use mc_tools::{RunApproval, RunResolution};
 
 use crate::{
     approval::{ApprovalError, ApprovalId, ApprovalOutcome, ApprovalReply, ApprovalRequest, Approvals},
     checklist::{ChecklistEdit, ChecklistError, ChecklistView, EditOutcome},
+    goal::{
+        GoalError, GoalFailure, GoalRuntime, GoalSpec, GoalState, GoalStatus, GoalStopReason, Totals, Verdict,
+        initial_prompt, verify_result,
+    },
     host::{AgentHost, HostConfig},
-    question::{Question, QuestionError, QuestionId, QuestionOutcome, Questions},
+    patch_target::{PatchResolution, PatchResolver},
+    question::{Question, QuestionError, QuestionId, QuestionOutcome, Questions, format_answers},
     snapshot::{
-        QueueId, QueuedInput, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION, SessionId,
-        SessionSnapshot, SessionSnapshotStore, TranscriptRecord, new_session_id,
+        PendingPrompt, QueueId, QueuedInput, QueuedPrompt, ResumeError, RunRecord, RunState, SNAPSHOT_VERSION,
+        SessionId, SessionSnapshot, SessionSnapshotStore, TitleWrite, TranscriptRecord, new_session_id,
     },
     title::{TitleGenerator, title_from_prompt},
 };
@@ -326,6 +333,31 @@ pub enum SessionEvent {
         revision: u64,
         items: Vec<ChecklistItem>,
     },
+    /// A subagent task changed (PLAN.md §21.3). Each [`TaskEvent::Record`] is one durable history row; the latest
+    /// row of a `task_id` is its state. Task events are not tied to a run and may arrive while the session is idle.
+    Task {
+        task_id: String,
+        event: crate::tasks::TaskEvent,
+    },
+    /// A streaming `edit` preview resolved against the snapshot store (B11 follow-up).
+    ///
+    /// Sent right after the [`AgentEvent::PatchPreview`] it explains, once per `[path#TAG]` header (`lines` is
+    /// `None`) and once per op line after it (`lines` holds the current text the op covers). Only hex tags
+    /// produce it; `#NEW`, missing and placeholder tags do not. Unknown, stale and out-of-workspace tags arrive
+    /// as typed [`TargetState`]s. The model never sees this event.
+    PatchResolved {
+        run: RunId,
+        call_id: String,
+        resolution: PatchResolution,
+    },
+    /// The goal changed (PLAN.md §21.6): started, verified, or ended. `goal` is the full status, so a front-end
+    /// replaces its goal row from it. Not tied to one run: the event that ends a goal arrives before the
+    /// terminal [`SessionEvent::RunState`] and `Finished` of the run that ended it, and a verify result arrives
+    /// before the next iteration's [`SessionEvent::RunStarted`]. A resumed session sends the stored goal once,
+    /// right after [`SessionEvent::Resumed`].
+    GoalChanged {
+        goal: GoalStatus,
+    },
     /// The session was closed; no further events follow (except possibly the tail of an in-flight run when the
     /// session was dropped rather than [`Session::shutdown`]).
     Closed,
@@ -462,6 +494,8 @@ impl SessionEvents {
 pub(crate) struct RunTracker {
     events: UnboundedSender<SessionEvent>,
     active: Mutex<Option<ActiveRun>>,
+    /// Called (without blocking) when the set of pending prompts changes, so a snapshot can record it.
+    on_prompts: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 struct ActiveRun {
@@ -476,6 +510,7 @@ impl RunTracker {
         Self {
             events,
             active: Mutex::new(None),
+            on_prompts: OnceLock::new(),
         }
     }
 
@@ -541,10 +576,13 @@ impl RunTracker {
         if active.run != run || active.state == RunState::Cancelling || active.state.is_terminal() {
             return;
         }
-        if approvals {
-            active.approvals = pending;
+        let changed = if approvals {
+            std::mem::replace(&mut active.approvals, pending) != pending
         } else {
-            active.questions = pending;
+            std::mem::replace(&mut active.questions, pending) != pending
+        };
+        if changed && let Some(hook) = self.on_prompts.get() {
+            hook();
         }
         let next = if active.approvals > 0 {
             RunState::AwaitingApproval
@@ -689,6 +727,8 @@ struct State {
     next_run: RunId,
     /// A cancel was requested for this run; it holds the queue when the run ends.
     cancel_requested: Option<RunId>,
+    /// The run whose restored prompt was just answered; its prompt is not requeued when the new run starts.
+    continuing: Option<RunId>,
     mode: Mode,
     model: String,
     turns: u32,
@@ -709,6 +749,8 @@ struct State {
     title_done: bool,
     /// Finish reason of the last run that emitted [`AgentEvent::Finished`].
     last_finish: Option<FinishReason>,
+    /// The current or last goal (PLAN.md §21.6). Its iterations are ordinary runs marked by [`GoalRuntime`].
+    goal: Option<GoalRuntime>,
     revision: u64,
     saver: Option<UnboundedSender<SaveMsg>>,
 }
@@ -721,9 +763,14 @@ struct Shared {
     events: UnboundedSender<SessionEvent>,
     /// Optional `title` role; `None` still emits a local fallback title event.
     title_generator: Option<Arc<dyn TitleGenerator>>,
+    /// Where an automatic title is stored (the same store snapshots go to), if the session has one.
+    title_store: Option<Arc<dyn SessionSnapshotStore>>,
     approvals: Arc<Approvals>,
     questions: Arc<Questions>,
     tracker: Arc<RunTracker>,
+    /// Whether commands the allowlist does not cover are put to the user (`approve_commands`). The goal's verify
+    /// command follows the same rule as the `run` tool.
+    prompts: bool,
     state: Mutex<State>,
 }
 
@@ -814,6 +861,7 @@ impl Shared {
             detail: None,
             finish: None,
         });
+        self.dismiss_restored(s);
         self.approvals.begin_run(run);
         self.questions.begin_run(run);
         if let Some(id) = queued {
@@ -824,6 +872,33 @@ impl Shared {
         s.task = Some(self.rt.spawn(run_task(Arc::clone(self), agent, input, run)));
         self.save_locked(s);
         Ok(run)
+    }
+
+    /// A new run makes every still-open restored prompt stale. Its original prompt goes back to the front of the
+    /// queue, unless the new run is the continuation of that very run.
+    fn dismiss_restored(&self, s: &mut State) {
+        let continuing = s.continuing.take();
+        let mut runs = self.approvals.cancel_restored();
+        runs.extend(self.questions.cancel_restored());
+        runs.sort_unstable();
+        runs.dedup();
+        let mut requeued = false;
+        for run in runs.into_iter().filter(|run| Some(*run) != continuing) {
+            let Some(prompt) = s.runs.iter().find(|r| r.run == run).map(|r| r.prompt.clone()) else {
+                continue;
+            };
+            s.next_queue_id += 1;
+            let id = s.next_queue_id;
+            s.queue.push_front(QueuedPrompt {
+                id,
+                text: prompt,
+                inputs: Vec::new(),
+            });
+            requeued = true;
+        }
+        if requeued {
+            self.queue_changed(s);
+        }
     }
 
     /// Starts the first queued prompt if the session is idle and the queue is not held.
@@ -864,6 +939,40 @@ impl Shared {
         }
     }
 
+    /// Starts the next goal iteration with `prompt`. `false` (and the goal ended) when it cannot start.
+    fn continue_goal_locked(self: &Arc<Self>, s: &mut State, prompt: String) -> bool {
+        if s.closed || !s.goal.as_ref().is_some_and(|g| g.status.state.is_running()) {
+            return false;
+        }
+        match self.start_locked(s, RunInput::Text(prompt), None) {
+            Ok(run) => {
+                if let Some(goal) = s.goal.as_mut() {
+                    goal.begin_iteration(run);
+                    let status = goal.status.clone();
+                    self.send(SessionEvent::GoalChanged { goal: status });
+                }
+                self.save_locked(s);
+                true
+            }
+            Err(error) => {
+                if let Some(goal) = s.goal.as_mut() {
+                    goal.finish(GoalState::Failed {
+                        reason: GoalFailure::StartFailed(error.to_string()),
+                    });
+                    let status = goal.status.clone();
+                    self.send(SessionEvent::GoalChanged { goal: status });
+                }
+                false
+            }
+        }
+    }
+
+    fn pending_prompts(&self) -> Vec<PendingPrompt> {
+        let mut prompts = self.approvals.pending_prompts();
+        prompts.extend(self.questions.pending_prompts());
+        prompts
+    }
+
     fn snapshot_locked(&self, s: &State) -> SessionSnapshot {
         let mut runs = s.runs.clone();
         if let Some((run, state)) = self.tracker.current()
@@ -888,7 +997,11 @@ impl Shared {
             queue_held: s.queue_held,
             next_queue_id: s.next_queue_id,
             last_finish: s.last_finish.clone(),
+            goal: s.goal.as_ref().map(|g| g.status.clone()),
             checklist: self.host.checklist().to_snapshot(),
+            pending_prompts: self.pending_prompts(),
+            changes: self.host.uncommitted_changes().iter().map(ChangeRecord::from).collect(),
+            tasks: self.host.tasks().to_snapshot(),
         }
     }
 
@@ -962,6 +1075,7 @@ struct Init {
     queue_held: bool,
     next_queue_id: QueueId,
     last_finish: Option<FinishReason>,
+    goal: Option<GoalStatus>,
     revision: u64,
 }
 
@@ -984,6 +1098,7 @@ impl Init {
             queue_held: false,
             next_queue_id: 0,
             last_finish: None,
+            goal: None,
             revision: 0,
         })
     }
@@ -1005,9 +1120,19 @@ struct Channel {
 /// A live agent session on one workspace: one prompt in flight, steer, queue, cancel, mode and model controls,
 /// snapshots and resume.
 ///
-/// Dropping the session cancels any run and closes it; prefer [`Session::shutdown`] to also wait for the run to
+/// Dropping the last clone cancels any run and closes the session; prefer [`Session::shutdown`] to also wait for the run to
 /// unwind and for pending snapshots to be written.
+///
+/// `Session` is a cheap handle: clones share one session, and only dropping the last clone closes it.
+/// [`Session::shutdown`] works from any clone and closes it for all of them.
+#[derive(Clone)]
 pub struct Session {
+    shared: Arc<Shared>,
+    _guard: Arc<CloseGuard>,
+}
+
+/// Owned by every clone of a [`Session`] through one `Arc`; its drop (the last clone going away) closes the session.
+struct CloseGuard {
     shared: Arc<Shared>,
 }
 
@@ -1064,6 +1189,12 @@ impl Session {
         store: Option<Arc<dyn SessionSnapshotStore>>,
     ) -> Result<(Self, SessionEvents), ResumeError> {
         snapshot.validate()?;
+        let changes = snapshot
+            .changes
+            .iter()
+            .map(ChangeRecord::decode)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| ResumeError::InvalidSnapshot(error.to_string()))?;
         if !same_workspace(&snapshot.workspace, &config.root) {
             return Err(ResumeError::WorkspaceMismatch {
                 snapshot: snapshot.workspace,
@@ -1101,6 +1232,8 @@ impl Session {
             )
             .map_err(|e| ResumeError::InvalidSnapshot(e.to_string()))?;
         agent.set_plan_mode(snapshot.mode.is_plan());
+        host.install_changes(changes);
+        host.tasks().install(snapshot.tasks.clone());
         host.checklist()
             .install(&snapshot.checklist)
             .map_err(|error| ResumeError::InvalidSnapshot(error.to_string()))?;
@@ -1108,6 +1241,7 @@ impl Session {
             agent.push_system_note(note);
         }
 
+        let goal = snapshot.goal.clone();
         let SessionSnapshot {
             session_id,
             revision,
@@ -1119,21 +1253,36 @@ impl Session {
             queue,
             mut next_queue_id,
             last_finish,
+            pending_prompts,
             ..
         } = snapshot;
         let last_finish = last_finish.or_else(|| runs.iter().rev().find_map(|run| run.finish.clone()));
         let mut queue: VecDeque<QueuedPrompt> = queue.into();
+        // Prompts only count when they belong to the run the process stopped in (still open, or already marked
+        // interrupted by an earlier resume that was not answered).
+        let prompts: Vec<PendingPrompt> = match runs.last() {
+            Some(last)
+                if !last.state.is_terminal()
+                    || (last.state == RunState::Failed && last.detail.as_deref() == Some(INTERRUPTED_BY_RESTART)) =>
+            {
+                pending_prompts.into_iter().filter(|p| p.run() == last.run).collect()
+            }
+            _ => Vec::new(),
+        };
         if let Some(last) = runs.last_mut()
             && !last.state.is_terminal()
         {
             last.state = RunState::Failed;
             last.detail = Some(INTERRUPTED_BY_RESTART.into());
-            next_queue_id += 1;
-            queue.push_front(QueuedPrompt {
-                id: next_queue_id,
-                text: last.prompt.clone(),
-                inputs: Vec::new(),
-            });
+            // With a prompt to answer, the answer continues the run; the prompt is requeued only if it goes stale.
+            if prompts.is_empty() {
+                next_queue_id += 1;
+                queue.push_front(QueuedPrompt {
+                    id: next_queue_id,
+                    text: last.prompt.clone(),
+                    inputs: Vec::new(),
+                });
+            }
         }
         let init = Init {
             id: session_id.clone(),
@@ -1148,6 +1297,7 @@ impl Session {
             queue_held: true,
             next_queue_id,
             last_finish,
+            goal,
             revision,
         };
         let (session, events) = Self::from_parts(host, agent, rt, channel, init);
@@ -1162,9 +1312,42 @@ impl Session {
             turns,
         });
         {
+            // A goal that was running comes back stopped (`GoalStopReason::Restart`); it is never restarted here.
+            let s = session.shared.lock();
+            if let Some(goal) = s.goal.as_ref() {
+                let status = goal.status.clone();
+                session.shared.send(SessionEvent::GoalChanged { goal: status });
+            }
+        }
+        let restored = session.shared.host.uncommitted_changes();
+        if let Some(last) = restored.last() {
+            session.shared.send(SessionEvent::ChangesUpdated {
+                run: last_run,
+                call_id: last.call_id.clone(),
+                changes: restored,
+            });
+        }
+        {
             let s = session.shared.lock();
             if !s.queue.is_empty() {
                 session.shared.queue_changed(&s);
+            }
+        }
+        for prompt in prompts {
+            match prompt {
+                PendingPrompt::Question {
+                    run,
+                    id,
+                    call_id,
+                    questions,
+                } => session.shared.questions.restore(run, id, call_id, questions),
+                PendingPrompt::Approval {
+                    run,
+                    id,
+                    call_id,
+                    command,
+                    cwd,
+                } => session.shared.approvals.restore(run, id, call_id, command, cwd),
             }
         }
         Ok((session, events))
@@ -1222,6 +1405,7 @@ impl Session {
     ) -> (Self, SessionEvents) {
         agent.set_plan_mode(init.mode.is_plan());
         let vision = agent.supports_vision();
+        let title_store = init.store.clone();
         let saver = init.store.map(|store| spawn_saver(&rt, store, channel.events.clone()));
         let title_generator = init.title_generator.or_else(|| host.title_generator());
         let state = State {
@@ -1236,6 +1420,7 @@ impl Session {
             task: None,
             next_run: init.next_run,
             cancel_requested: None,
+            continuing: None,
             mode: init.mode,
             closed: false,
             queue: init.queue,
@@ -1245,6 +1430,7 @@ impl Session {
             transcript: init.transcript,
             title_done: init.title_done,
             last_finish: init.last_finish,
+            goal: init.goal.map(GoalRuntime::restored),
             revision: init.revision,
             saver,
         };
@@ -1256,16 +1442,124 @@ impl Session {
             rt,
             events: channel.events,
             title_generator,
+            title_store,
             approvals: channel.approvals,
             questions: channel.questions,
             tracker: channel.tracker,
+            prompts: channel.policy.is_some(),
             state: Mutex::new(state),
         });
+        shared
+            .host
+            .tasks()
+            .bind(&shared.id, shared.events.clone(), &shared.host, shared.rt.clone());
+        let weak: Weak<Shared> = Arc::downgrade(&shared);
+        let rt = shared.rt.clone();
+        {
+            let weak = weak.clone();
+            let rt = rt.clone();
+            shared.host.tasks().set_on_change(Box::new(move || {
+                let weak = weak.clone();
+                rt.spawn(async move {
+                    if let Some(shared) = weak.upgrade() {
+                        let mut s = shared.lock();
+                        if !s.closed {
+                            shared.save_locked(&mut s);
+                        }
+                    }
+                });
+            }));
+        }
+        let _ = shared.tracker.on_prompts.set(Box::new(move || {
+            let weak = weak.clone();
+            rt.spawn(async move {
+                if let Some(shared) = weak.upgrade() {
+                    let mut s = shared.lock();
+                    if !s.closed {
+                        shared.save_locked(&mut s);
+                    }
+                }
+            });
+        }));
         {
             let mut s = shared.lock();
             shared.save_locked(&mut s);
         }
-        (Self { shared }, SessionEvents { rx: channel.rx })
+        let guard = Arc::new(CloseGuard {
+            shared: Arc::clone(&shared),
+        });
+        (Self { shared, _guard: guard }, SessionEvents { rx: channel.rx })
+    }
+
+    /// Starts a read-only subagent task (`explore` or `review`) and returns its id. Its history rows arrive as
+    /// [`SessionEvent::Task`]. Works while a run is active or the session is idle; a closed session refuses.
+    pub fn start_task(&self, request: crate::tasks::TaskStart) -> Result<String, crate::tasks::TaskError> {
+        if self.shared.lock().closed {
+            return Err(crate::tasks::TaskError::Unavailable);
+        }
+        self.shared.host.tasks().start(request)
+    }
+
+    /// Cancels a running task. `Ok(false)` when it had already ended; idempotent.
+    pub fn cancel_task(&self, id: &str) -> Result<bool, crate::tasks::TaskError> {
+        self.shared.host.tasks().cancel(id)
+    }
+
+    /// Every task of this session in start order, each with its latest history row and report.
+    pub fn tasks(&self) -> Vec<crate::tasks::TaskSummary> {
+        self.shared.host.tasks().list().unwrap_or_default()
+    }
+
+    /// The history rows of one task, oldest first.
+    pub fn task_history(&self, id: &str) -> Result<Vec<mc_task_history::HistoryRecord>, crate::tasks::TaskError> {
+        self.shared.host.tasks().history(id)
+    }
+
+    /// Sends `text` to a running task. It reaches the child through its mailbox at its next turn boundary.
+    pub fn steer_task(&self, id: &str, text: &str) -> Result<(), crate::tasks::TaskError> {
+        if self.shared.lock().closed {
+            return Err(crate::tasks::TaskError::Unavailable);
+        }
+        self.shared.host.tasks().steer(id, text)
+    }
+
+    /// Applies a finished `implement` task: its net changes go into the session workspace and the change log
+    /// (call id `apply-<task id>`), so [`undo_call`](Self::undo_call) takes them back. Nothing merges on its own.
+    ///
+    /// Like undo, it waits while a prompt is in flight ([`TaskError::RunInFlight`](crate::TaskError::RunInFlight)).
+    /// The event stream carries [`SessionEvent::ChangesUpdated`] with the new projection.
+    pub fn apply_task(&self, id: &str) -> Result<crate::tasks::ApplyReport, crate::tasks::TaskError> {
+        let mut guard = self.shared.lock();
+        if guard.closed {
+            return Err(crate::tasks::TaskError::Unavailable);
+        }
+        if guard.running.is_some() {
+            return Err(crate::tasks::TaskError::RunInFlight);
+        }
+        let run = guard.next_run;
+        let report = self.shared.host.tasks().apply(id, &self.shared.host)?;
+        self.shared.send(SessionEvent::ChangesUpdated {
+            run,
+            call_id: report.call_id.clone(),
+            changes: self.shared.host.uncommitted_changes(),
+        });
+        self.shared.save_locked(&mut guard);
+        Ok(report)
+    }
+
+    /// Removes an `implement` task's workspace and drops its unapplied changes. Works after the session closed.
+    pub fn discard_task(&self, id: &str) -> Result<(), crate::tasks::TaskError> {
+        self.shared.host.tasks().discard(id)
+    }
+
+    /// Workspaces kept on disk whose result was not applied yet, as `(task id, workspace)`.
+    pub fn kept_task_workspaces(&self) -> Vec<(String, crate::tasks::TaskWorkspace)> {
+        self.shared.host.tasks().kept_workspaces()
+    }
+
+    /// The task board, for waiting on a task from async code.
+    pub fn task_board(&self) -> Arc<crate::tasks::TaskBoard> {
+        Arc::clone(self.shared.host.tasks())
     }
 
     /// Stable ID of this session; the key for [`SessionSnapshotStore::load_snapshot`].
@@ -1291,14 +1585,30 @@ impl Session {
     ///
     /// This is not undo. [`undo_call`](Self::undo_call) restores the files and only then drops the record.
     pub fn rollback_uncommitted(&self, call_id: &str) -> Vec<UncommittedChange> {
-        self.shared.host.rollback_uncommitted(call_id)
+        let removed = self.shared.host.rollback_uncommitted(call_id);
+        if !removed.is_empty() {
+            self.save_changes();
+        }
+        removed
+    }
+
+    /// Queues a snapshot after the change log moved outside a run, so the stored log matches.
+    fn save_changes(&self) {
+        let mut s = self.shared.lock();
+        if !s.closed {
+            self.shared.save_locked(&mut s);
+        }
     }
 
     /// Drops one path from a call in the projection. Does not read or write workspace files.
     ///
     /// This is not undo. [`undo_path`](Self::undo_path) restores that file and only then drops its record.
     pub fn rollback_uncommitted_path(&self, call_id: &str, relative_path: &str) -> Option<UncommittedChange> {
-        self.shared.host.rollback_uncommitted_path(call_id, relative_path)
+        let removed = self.shared.host.rollback_uncommitted_path(call_id, relative_path);
+        if removed.is_some() {
+            self.save_changes();
+        }
+        removed
     }
 
     /// Restores every file of `call_id` to its pre-edit bytes, then drops that call's records.
@@ -1327,7 +1637,7 @@ impl Session {
     fn undo(&self, call_id: &str, path: Option<&str>) -> Result<UndoReport, UndoFailure> {
         // Held across the restore. Dropping it at the last statement keeps a prompt from starting
         // while files are in motion (a guard's lifetime would otherwise end at its last read).
-        let guard = self.shared.lock();
+        let mut guard = self.shared.lock();
         if guard.closed {
             return Err(UndoFailure::Closed);
         }
@@ -1341,6 +1651,7 @@ impl Session {
             call_id: call_id.to_owned(),
             changes: self.shared.host.uncommitted_changes(),
         });
+        self.shared.save_locked(&mut guard);
         drop(guard);
         Ok(report)
     }
@@ -1464,6 +1775,87 @@ impl Session {
         self.shared.start_locked(&mut s, input, None)
     }
 
+    /// Starts goal mode (PLAN.md §21.6): runs the goal as a prompt, then loops (verify command, result back to the
+    /// model, next run) until verify exits 0, a hard budget is spent, the no-progress guard fires, or the goal is
+    /// stopped. The runtime ends the loop, never the model. Returns the first run; follow the goal through
+    /// [`SessionEvent::GoalChanged`] and [`Session::goal`].
+    ///
+    /// The verify command goes through the `run` approval path: with `approve_commands` the user is asked, and an
+    /// answer of deny ends the goal as [`GoalFailure::VerifyDenied`]; without it the command must be on the exact
+    /// `run_commands` allowlist. Output fed back to the model is `[verify failed: exit N]` plus a bounded tail.
+    ///
+    /// Interplay: the session stays busy for the whole goal (no idle gap between iterations), so `prompt` and
+    /// `continue_run` return [`SessionError::Busy`]. [`steer`](Self::steer) reaches the current iteration.
+    /// [`queue`](Self::queue)d prompts wait and start when the goal ends (unless the queue is held). A cancel ends
+    /// the goal as [`GoalStopReason::Cancelled`] and holds the queue like any cancel. A goal that ended is never
+    /// resumed by [`continue_run`](Self::continue_run), which only continues the stopped run; start a new goal.
+    /// Refused in Plan mode, while a run is in flight and on invalid input, each with a typed [`GoalError`].
+    pub fn start_goal(&self, spec: GoalSpec) -> Result<RunId, GoalError> {
+        spec.validate()?;
+        let mut s = self.shared.lock();
+        if s.closed {
+            return Err(GoalError::Closed);
+        }
+        if s.mode.is_plan() {
+            return Err(GoalError::PlanMode);
+        }
+        if s.running.is_some() || s.agent.is_none() {
+            return Err(GoalError::Busy);
+        }
+        let usage = s.usage;
+        let goal = GoalRuntime::new(&spec, Totals::new(s.turns, usage, s.usd));
+        let prompt = initial_prompt(&goal.status);
+        let previous = s.goal.replace(goal);
+        match self.shared.start_locked(&mut s, RunInput::Text(prompt), None) {
+            Ok(run) => {
+                let goal = s.goal.as_mut().expect("goal was just stored");
+                goal.begin_iteration(run);
+                let status = goal.status.clone();
+                self.shared.send(SessionEvent::GoalChanged { goal: status });
+                self.shared.save_locked(&mut s);
+                Ok(run)
+            }
+            Err(error) => {
+                s.goal = previous;
+                Err(match error {
+                    SessionError::Closed => GoalError::Closed,
+                    _ => GoalError::Busy,
+                })
+            }
+        }
+    }
+
+    /// Stops the running goal: it becomes [`GoalStopReason::User`], and the run or verify command in flight is
+    /// cancelled (the queue is held, as for [`cancel`](Self::cancel)). Returns the stopped status.
+    /// [`GoalError::NotRunning`] when there is no running goal.
+    pub fn stop_goal(&self) -> Result<GoalStatus, GoalError> {
+        let status = {
+            let mut s = self.shared.lock();
+            if s.closed && s.running.is_none() {
+                return Err(GoalError::Closed);
+            }
+            let Some(goal) = s.goal.as_mut().filter(|g| g.status.state.is_running()) else {
+                return Err(GoalError::NotRunning);
+            };
+            goal.finish(GoalState::Stopped {
+                reason: GoalStopReason::User,
+            });
+            let status = goal.status.clone();
+            self.shared.send(SessionEvent::GoalChanged { goal: status.clone() });
+            self.shared.save_locked(&mut s);
+            status
+        };
+        // A goal only runs inside a run, so this cancels the agent turn or ends the verify step.
+        let _ = self.try_cancel();
+        Ok(status)
+    }
+
+    /// The current or last goal, if any. Survives resume (a goal that was running is stopped with
+    /// [`GoalStopReason::Restart`]).
+    pub fn goal(&self) -> Option<GoalStatus> {
+        self.shared.lock().goal.as_ref().map(|g| g.status.clone())
+    }
+
     /// Validates and submits a typed user turn: plain text, workspace file references and images, in order.
     /// Files are resolved through the `mc-fs` path policy; images are sniffed from magic bytes. Every configured
     /// limit is enforced before dispatch with a typed [`AttachmentError`], and images are refused up front when
@@ -1565,7 +1957,51 @@ impl Session {
         approval: ApprovalId,
         reply: impl Into<ApprovalReply>,
     ) -> Result<(), ApprovalError> {
-        self.shared.approvals.respond(run, approval, reply.into())
+        let reply = reply.into();
+        let mut s = self.shared.lock();
+        let Some(done) = self.shared.approvals.respond_restored(run, approval, reply.clone())? else {
+            drop(s);
+            return self.shared.approvals.respond(run, approval, reply);
+        };
+        let prompt = restored_prompt_text(&s, done.run);
+        let verdict = match &done.resolution {
+            RunResolution::Allow { command, .. } if *command == done.requested => {
+                format!("The user approved it. Run `{command}` with the run tool now; it needs no further approval.")
+            }
+            RunResolution::Allow { command, .. } => format!(
+                "The user approved it but edited it. Run `{command}` instead with the run tool now; it needs no further approval."
+            ),
+            RunResolution::Deny => {
+                "The user denied it. Do not run it; take another approach or explain what is blocked.".into()
+            }
+        };
+        let text = format!(
+            "{prompt}\n\n[The session restarted while this command waited for the user's approval: `{}`. {verdict}]",
+            done.requested
+        );
+        self.continue_after_restore(&mut s, done.run, prompt, text)
+            .map_err(|_| ApprovalError::Stale)
+    }
+
+    /// Starts the run that continues `run` after its restored prompt was answered.
+    fn continue_after_restore(
+        &self,
+        s: &mut State,
+        run: RunId,
+        label: String,
+        text: String,
+    ) -> Result<(), SessionError> {
+        s.continuing = Some(run);
+        let started = self.shared.start_locked(
+            s,
+            RunInput::Blocks {
+                blocks: vec![ContentBlock::Text(text)],
+                label,
+            },
+            None,
+        );
+        s.continuing = None;
+        started.map(|_| ())
     }
 
     /// Answers question `id` from [`SessionEvent::QuestionAsked`].
@@ -1579,7 +2015,25 @@ impl Session {
     /// or an option that was not offered leaves the request pending. An id that was never issued is
     /// [`QuestionError::Unknown`].
     pub fn answer_question(&self, id: QuestionId, answers: Vec<String>) -> Result<(), QuestionError> {
-        self.shared.questions.answer(id, answers)
+        let mut s = self.shared.lock();
+        let Some(done) = self.shared.questions.answer_restored(id, &answers)? else {
+            drop(s);
+            return self.shared.questions.answer(id, answers);
+        };
+        let prompt = restored_prompt_text(&s, done.run);
+        let asked = done
+            .questions
+            .iter()
+            .enumerate()
+            .map(|(i, q)| format!("{}. {}", i + 1, q.text))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let text = format!(
+            "{prompt}\n\n[The session restarted while you waited for the user. You asked: {asked} The user answered: {}. Continue with these answers; do not ask again.]",
+            format_answers(&done.answers)
+        );
+        self.continue_after_restore(&mut s, done.run, prompt, text)
+            .map_err(|_| QuestionError::Stale)
     }
 
     /// Exact commands remembered with [`Remember::Session`](crate::Remember::Session) or
@@ -1876,6 +2330,12 @@ impl Session {
         };
         self.shared.approvals.close();
         self.shared.questions.close();
+        self.shared.host.tasks().cancel_all();
+        if self.shared.host.tasks().is_dirty() {
+            // Task rows written since the last queued save must reach the store before it is flushed.
+            let mut s = self.shared.lock();
+            self.shared.save_locked(&mut s);
+        }
         if let Some(run) = run {
             self.shared.cancel_run(run);
         }
@@ -1887,7 +2347,7 @@ impl Session {
     }
 }
 
-impl Drop for Session {
+impl Drop for CloseGuard {
     fn drop(&mut self) {
         let (run, was_closed) = {
             let mut s = self.shared.lock();
@@ -1901,6 +2361,7 @@ impl Drop for Session {
         };
         self.shared.approvals.close();
         self.shared.questions.close();
+        self.shared.host.tasks().cancel_all();
         if let Some(run) = run {
             self.shared.cancel_run(run);
         }
@@ -1912,6 +2373,15 @@ impl Drop for Session {
 
 /// Paths name the same workspace when they canonicalize to the same directory (or are equal as given when either
 /// no longer exists).
+/// The prompt of run `run`, the one a restored question or approval belongs to.
+fn restored_prompt_text(s: &State, run: RunId) -> String {
+    s.runs
+        .iter()
+        .find(|r| r.run == run)
+        .map(|r| r.prompt.clone())
+        .unwrap_or_default()
+}
+
 fn same_workspace(a: &Path, b: &Path) -> bool {
     let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
     a == b || canonical(a) == canonical(b)
@@ -2026,7 +2496,10 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
     };
     let forward = async {
         let mut finished = None;
+        let mut edited = false;
+        let mut resolver = PatchResolver::new(shared.host.preview_context());
         while let Some(event) = rx.recv().await {
+            let resolved = resolver.observe(&event);
             if let AgentEvent::Usage { usage, .. } = &event {
                 // Update before forwarding so a UI reacting to the usage event sees current ratios via `info()`.
                 let now = Instant::now();
@@ -2045,8 +2518,16 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
                 finished = Some(event);
             } else {
                 let changed = successful_edit_or_write(&event);
+                edited |= changed.is_some();
                 let plan_notice = plan_notice(&shared, &event);
                 shared.send(SessionEvent::Agent { run, event });
+                if let Some((call_id, resolution)) = resolved {
+                    shared.send(SessionEvent::PatchResolved {
+                        run,
+                        call_id,
+                        resolution,
+                    });
+                }
                 if let Some(call_id) = changed {
                     shared.send(SessionEvent::ChangesUpdated {
                         run,
@@ -2062,15 +2543,24 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
                 }
             }
         }
-        finished
+        (finished, edited)
     };
-    let ((), finished) = tokio::join!(execute, forward);
-    shared.approvals.end_run(run);
-    shared.questions.end_run(run);
+    let ((), (finished, edited)) = tokio::join!(execute, forward);
     let finish_reason = match &finished {
         Some(AgentEvent::Finished(summary)) => Some(summary.reason.clone()),
         _ => None,
     };
+    // Goal mode: verify while the run still owns the approval registry, so the verify command can ask the user.
+    let continuation = goal_after_run(
+        &shared,
+        run,
+        finish_reason.as_ref(),
+        Totals::new(agent.turns(), agent.usage(), agent.spent_usd()),
+        edited,
+    )
+    .await;
+    shared.approvals.end_run(run);
+    shared.questions.end_run(run);
     let (terminal, detail) = terminal_state(finish_reason.as_ref());
     let mut s = shared.lock();
     // Under the session lock so a user edit cannot queue a note between the flush and the clear.
@@ -2125,7 +2615,8 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
         s.queue_held = true;
         shared.queue_changed(&s);
     }
-    if shared.start_next_locked(&mut s).is_none() {
+    let continued = continuation.is_some_and(|prompt| shared.continue_goal_locked(&mut s, prompt));
+    if !continued && shared.start_next_locked(&mut s).is_none() {
         shared.save_locked(&mut s);
     }
     drop(s);
@@ -2144,8 +2635,238 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
                     .unwrap_or_else(|| title_from_prompt(&prompt)),
                 None => title_from_prompt(&prompt),
             };
+            // Persist first, so a host that re-reads the chat list on this event sees the title. A title the
+            // user set with `rename` wins: the store keeps it and the event is dropped. A failing store
+            // never blocks the event; the title is best-effort and the UI still shows it.
+            if let Some(store) = shared.title_store.clone() {
+                let (id, text) = (chat_id.clone(), title.clone());
+                let outcome = tokio::task::spawn_blocking(move || store.set_title(&id, &text)).await;
+                if matches!(outcome, Ok(Ok(TitleWrite::KeptUserTitle))) {
+                    return;
+                }
+            }
             shared.send(SessionEvent::ChatTitled { chat_id, title });
         });
+    }
+}
+
+/// True once a goal step must give up: the run was cancelled, the session closed, or the goal was stopped.
+fn goal_interrupted(shared: &Shared, run: RunId) -> bool {
+    let s = shared.lock();
+    s.closed || s.cancel_requested == Some(run) || !s.goal.as_ref().is_some_and(|g| g.is_running_run(run))
+}
+
+/// Ends the goal in `state` and tells the UI. Does nothing when the goal is no longer running `run`.
+fn end_goal(shared: &Shared, run: RunId, state: GoalState) {
+    let mut s = shared.lock();
+    if let Some(goal) = s.goal.as_mut().filter(|g| g.is_running_run(run)) {
+        goal.finish(state);
+        let status = goal.status.clone();
+        shared.send(SessionEvent::GoalChanged { goal: status });
+    }
+}
+
+/// What the verify command did.
+enum VerifyRun {
+    Done {
+        exit_code: i32,
+        output: String,
+        millis: u64,
+    },
+    TimedOut,
+    Cancelled,
+    Failed(String),
+}
+
+/// Runs `command` in the workspace on a blocking thread, polling for a stop or cancel so it can be killed.
+async fn run_verify(shared: &Arc<Shared>, run: RunId, command: String, timeout: Duration) -> VerifyRun {
+    let root = shared.host.root().to_path_buf();
+    let watcher = Arc::clone(shared);
+    let job = tokio::task::spawn_blocking(move || {
+        const POLL: Duration = Duration::from_millis(40);
+        let session = match mc_exec::Session::new() {
+            Ok(session) => session,
+            Err(error) => return VerifyRun::Failed(error.to_string()),
+        };
+        let started = Instant::now();
+        let mut outcome = match session.start(&command, &root, false, Some(POLL), None) {
+            Ok(outcome) => outcome,
+            Err(error) => return VerifyRun::Failed(error.to_string()),
+        };
+        // Each outcome carries only the output since the last one, so collect it as it comes.
+        let mut collected = String::new();
+        loop {
+            match outcome {
+                mc_exec::Outcome::Finished {
+                    exit_code,
+                    duration,
+                    output,
+                } => {
+                    collected.push_str(&output.text());
+                    return VerifyRun::Done {
+                        exit_code,
+                        output: collected,
+                        millis: u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
+                    };
+                }
+                mc_exec::Outcome::Running { job_id, output_so_far } => {
+                    collected.push_str(&output_so_far.text());
+                    if goal_interrupted(&watcher, run) {
+                        let _ = session.kill(job_id);
+                        return VerifyRun::Cancelled;
+                    }
+                    if started.elapsed() >= timeout {
+                        let _ = session.kill(job_id);
+                        return VerifyRun::TimedOut;
+                    }
+                    outcome = match session.wait(job_id, Some(POLL)) {
+                        Ok(outcome) => outcome,
+                        Err(error) => return VerifyRun::Failed(error.to_string()),
+                    };
+                }
+            }
+        }
+    });
+    job.await
+        .unwrap_or_else(|error| VerifyRun::Failed(format!("verify task failed: {error}")))
+}
+
+fn stop_reason(closed: bool) -> GoalStopReason {
+    if closed {
+        GoalStopReason::Closed
+    } else {
+        GoalStopReason::Cancelled
+    }
+}
+
+/// Goal mode, after an agent turn: check how the turn ended, get the verify command approved, run it and judge the
+/// result. Returns the next iteration's prompt when the loop goes on; any other outcome has already ended the goal.
+/// Always `None` for a run that is not the running goal's current iteration.
+async fn goal_after_run(
+    shared: &Arc<Shared>,
+    run: RunId,
+    reason: Option<&FinishReason>,
+    totals: Totals,
+    edited: bool,
+) -> Option<String> {
+    let (command, iteration, timeout) = {
+        let mut s = shared.lock();
+        let interrupted = if s.closed {
+            Some(GoalStopReason::Closed)
+        } else if s.cancel_requested == Some(run) {
+            Some(GoalStopReason::Cancelled)
+        } else {
+            None
+        };
+        let goal = s.goal.as_mut().filter(|g| g.is_running_run(run))?;
+        goal.observe(totals);
+        let stop = match (interrupted, reason) {
+            (Some(why), _) => Some(GoalState::Stopped { reason: why }),
+            (None, Some(FinishReason::Done)) => None,
+            (None, Some(FinishReason::Interrupted)) => Some(GoalState::Stopped {
+                reason: GoalStopReason::Cancelled,
+            }),
+            (None, other) => Some(GoalState::Failed {
+                reason: GoalFailure::AgentStopped(terminal_state(other).1.unwrap_or_default()),
+            }),
+        };
+        if let Some(state) = stop {
+            goal.finish(state);
+            let status = goal.status.clone();
+            shared.send(SessionEvent::GoalChanged { goal: status });
+            return None;
+        }
+        (
+            goal.status.verify_command.clone(),
+            goal.status.iteration,
+            Duration::from_millis(goal.status.limits.verify_timeout_ms),
+        )
+    };
+
+    // The same approval path as the `run` tool. A cancel, stop or shutdown during the wait denies it.
+    let root = shared.host.root().to_path_buf();
+    let resolution = if shared.prompts {
+        let ctx = mc_agent::ToolCtx::detached(format!("goal-verify-{iteration}"));
+        let ask = shared.approvals.resolve(&command, &root, &ctx);
+        let interrupted = async {
+            while !goal_interrupted(shared, run) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::select! {
+            resolution = ask => resolution,
+            () = interrupted => RunResolution::Deny,
+        }
+    } else if shared.approvals.approve(&command, &root) {
+        RunResolution::Allow {
+            command: command.clone(),
+            note: None,
+        }
+    } else {
+        RunResolution::Deny
+    };
+    let command = match resolution {
+        RunResolution::Allow { command, .. } => command,
+        RunResolution::Deny => {
+            let state = if goal_interrupted(shared, run) {
+                GoalState::Stopped {
+                    reason: stop_reason(shared.lock().closed),
+                }
+            } else {
+                GoalState::Failed {
+                    reason: GoalFailure::VerifyDenied,
+                }
+            };
+            end_goal(shared, run, state);
+            return None;
+        }
+    };
+
+    let outcome = run_verify(shared, run, command, timeout).await;
+
+    let mut s = shared.lock();
+    let closed = s.closed;
+    let cancelled = s.cancel_requested == Some(run);
+    let goal = s.goal.as_mut().filter(|g| g.is_running_run(run))?;
+    let verdict = match outcome {
+        VerifyRun::Done {
+            exit_code,
+            output,
+            millis,
+        } => {
+            goal.observe(totals);
+            goal.judge(verify_result(exit_code, &output, millis), edited)
+        }
+        VerifyRun::TimedOut => {
+            goal.finish(GoalState::Failed {
+                reason: GoalFailure::VerifyTimeout,
+            });
+            Verdict::Stop
+        }
+        VerifyRun::Cancelled => {
+            goal.finish(GoalState::Stopped {
+                reason: stop_reason(closed),
+            });
+            Verdict::Stop
+        }
+        VerifyRun::Failed(why) => {
+            goal.finish(if cancelled || closed {
+                GoalState::Stopped {
+                    reason: stop_reason(closed),
+                }
+            } else {
+                GoalState::Failed {
+                    reason: GoalFailure::VerifyLaunch(why),
+                }
+            });
+            Verdict::Stop
+        }
+    };
+    let status = goal.status.clone();
+    shared.send(SessionEvent::GoalChanged { goal: status });
+    match verdict {
+        Verdict::Continue(prompt) => Some(prompt),
+        Verdict::Passed | Verdict::Stop => None,
     }
 }
 

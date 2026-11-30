@@ -26,7 +26,9 @@ use mc_agent::{Entry, FinishReason};
 use mc_tokens::Usage;
 use serde::{Deserialize, Serialize};
 
+use crate::change_record::ChangeRecord;
 use crate::checklist::ChecklistSnapshot;
+use crate::question::Question;
 use crate::session::{Mode, RunId};
 
 /// Format version of [`SessionSnapshot`]; resume refuses any other.
@@ -171,6 +173,37 @@ pub struct TranscriptRecord {
     pub entry: Entry,
 }
 
+/// A question or command approval that was open when the snapshot was taken. Resume shows it again
+/// (PLAN.md §22.1.2); answering it starts a new run (see [`Session::resume`](crate::Session::resume)).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PendingPrompt {
+    /// An `ask` call waiting for [`Session::answer_question`](crate::Session::answer_question).
+    Question {
+        run: RunId,
+        id: u64,
+        call_id: String,
+        questions: Vec<Question>,
+    },
+    /// A `run` command waiting for [`Session::respond_approval`](crate::Session::respond_approval).
+    Approval {
+        run: RunId,
+        id: u64,
+        call_id: String,
+        command: String,
+        cwd: PathBuf,
+    },
+}
+
+impl PendingPrompt {
+    /// The run that raised the prompt.
+    pub fn run(&self) -> RunId {
+        match self {
+            Self::Question { run, .. } | Self::Approval { run, .. } => *run,
+        }
+    }
+}
+
 /// Everything needed to resume a session. See the [module docs](self).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SessionSnapshot {
@@ -208,6 +241,21 @@ pub struct SessionSnapshot {
     /// Session task list. Older snapshots omit it and resume with an empty checklist.
     #[serde(default, skip_serializing_if = "ChecklistSnapshot::is_empty")]
     pub checklist: ChecklistSnapshot,
+    /// Questions and approvals open at save time. Older snapshots omit it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_prompts: Vec<PendingPrompt>,
+    /// Uncommitted `edit`/`write` changes (the `undo_call`/`undo_path` targets) in apply order, so they survive
+    /// resume. Older snapshots omit it and resume with an empty log.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<ChangeRecord>,
+    /// The current or last goal (PLAN.md §21.6). Older snapshots omit it. A goal stored as running resumes
+    /// stopped with [`StopReason::Restart`](crate::goal::GoalStopReason::Restart) and is never restarted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<crate::goal::GoalStatus>,
+    /// Subagent task history and implement-task results. Older snapshots omit it and resume with no tasks. A task
+    /// that was running at save time comes back `failed` with an interrupted reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<crate::tasks::TaskSnapshot>,
 }
 
 impl SessionSnapshot {
@@ -291,6 +339,27 @@ impl std::error::Error for SnapshotError {}
 pub trait SessionSnapshotStore: Send + Sync {
     fn save_snapshot(&self, snapshot: &SessionSnapshot) -> Result<(), SnapshotError>;
     fn load_snapshot(&self, session_id: &str) -> Result<Option<SessionSnapshot>, SnapshotError>;
+
+    /// Stores the automatic chat title the session generated after its first finished turn.
+    ///
+    /// Optional: the default does nothing and returns [`TitleWrite::NotStored`]. A store that keeps chat titles
+    /// (the SQLite chat store) writes it unless the user already named the chat. May block; the session calls it
+    /// from its blocking pool, never from the caller's thread.
+    fn set_title(&self, session_id: &str, title: &str) -> Result<TitleWrite, SnapshotError> {
+        let _ = (session_id, title);
+        Ok(TitleWrite::NotStored)
+    }
+}
+
+/// What [`SessionSnapshotStore::set_title`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleWrite {
+    /// The title is now the chat's stored title.
+    Applied,
+    /// The user renamed the chat, so the automatic title was dropped. The user's title stays.
+    KeptUserTitle,
+    /// The store has no title for this session (no chat row, or a store that does not keep titles).
+    NotStored,
 }
 
 /// Why [`Session::resume`](crate::Session::resume) refused a snapshot.
@@ -484,6 +553,10 @@ mod tests {
             next_queue_id: 2,
             last_finish: Some(FinishReason::Done),
             checklist: ChecklistSnapshot::default(),
+            pending_prompts: Vec::new(),
+            changes: Vec::new(),
+            goal: None,
+            tasks: Vec::new(),
         }
     }
 
@@ -641,5 +714,36 @@ mod tests {
         let b = new_session_id();
         assert_ne!(a, b);
         assert_eq!(a.len(), 32);
+    }
+
+    #[test]
+    fn a_snapshot_without_pending_prompts_loads_and_prompts_roundtrip() {
+        let mut value = serde_json::to_value(snapshot()).unwrap();
+        assert!(value.get("pending_prompts").is_none(), "empty list is not written");
+        value.as_object_mut().unwrap().remove("pending_prompts");
+        let old: SessionSnapshot = serde_json::from_value(value).unwrap();
+        assert!(old.pending_prompts.is_empty());
+
+        let mut with = snapshot();
+        with.pending_prompts = vec![
+            PendingPrompt::Question {
+                run: 2,
+                id: 1,
+                call_id: "a".into(),
+                questions: vec![Question {
+                    text: "q".into(),
+                    options: vec!["y".into()],
+                }],
+            },
+            PendingPrompt::Approval {
+                run: 2,
+                id: 4,
+                call_id: "b".into(),
+                command: "ls".into(),
+                cwd: PathBuf::from("/w"),
+            },
+        ];
+        let back: SessionSnapshot = serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+        assert_eq!(back, with);
     }
 }

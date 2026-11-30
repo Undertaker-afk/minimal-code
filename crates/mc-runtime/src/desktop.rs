@@ -10,7 +10,8 @@
 //!
 //! Drop sessions before the runtime. One runtime serves every chat. `CommandResult.executed` (B4) and the per-call
 //! `ToolTokens` (B10) are copied onto the tool row. An `edit` preview (B11) keeps the latest [`PatchEvent`] plus
-//! the section path and tag; the snapshot store is not consulted. [`SessionEvent::ChatTitled`] can arrive after
+//! the section path and tag; [`SessionEvent::PatchResolved`] adds the store lookup (file, version, stale or
+//! unknown, and the current text of each op's lines). [`SessionEvent::ChatTitled`] can arrive after
 //! `Finished`; an empty title is ignored. [`SessionEvent::ChangesUpdated`] replaces the change list with the full
 //! projection.
 //! Queue rows are the full [`QueuedPrompt`], including attachment inputs. A follow-up that cannot be
@@ -25,15 +26,24 @@ use std::task::{Context, Poll, Waker};
 use std::thread;
 use std::time::Duration;
 
-use mc_agent::{AgentEvent, CommandResult, CommandState, FinishReason, InjectKind, PatchEvent, TagRef, ToolTokens};
+use mc_agent::{
+    AgentEvent, AssistantBlock, CommandResult, CommandState, Entry, FinishReason, InjectKind, PatchEvent, TagRef,
+    ToolTokens,
+};
 use mc_checklist::ChecklistItem;
+use mc_llm::ContentBlock;
 use mc_tokens::Usage;
 use tokio::runtime::{Builder, Handle};
 
 use crate::approval::{ApprovalId, ApprovalOutcome, ApprovalRequest};
+use crate::patch_target::{LineTarget, PatchResolution, SectionTarget};
 use crate::question::{Question, QuestionId, QuestionOutcome};
+use crate::session::INTERRUPTED_BY_RESTART;
 use crate::session::{Mode, RunId, Session, SessionEvent, SessionEvents, SessionOptions};
-use crate::snapshot::{QueueId, QueuedPrompt, ResumeError, RunState, SessionId, SessionSnapshotStore};
+use crate::snapshot::{
+    QueueId, QueuedPrompt, ResumeError, RunRecord, RunState, SessionId, SessionSnapshot, SessionSnapshotStore,
+    TranscriptRecord,
+};
 use crate::{HostConfig, UncommittedChange};
 
 /// How long [`DesktopRuntime`]'s drop waits for Tokio tasks before it aborts them.
@@ -245,6 +255,17 @@ impl SessionHandle {
         (done, events)
     }
 
+    /// Splits the handle into the cloneable [`Session`] and its single-consumer event stream, so the stream can
+    /// move to an event-pump task while the session stays with the UI. [`from_parts`](Self::from_parts) reverses it.
+    pub fn into_parts(self) -> (Session, SessionEvents) {
+        (self.session, self.events)
+    }
+
+    /// Rejoins a [`Session`] and the [`SessionEvents`] it was opened with. The caller must pass the matching stream.
+    pub fn from_parts(session: Session, events: SessionEvents) -> Self {
+        Self { session, events }
+    }
+
     pub fn session(&self) -> &Session {
         &self.session
     }
@@ -300,12 +321,18 @@ pub enum ToolRowState {
 /// Latest streaming edit preview on a tool row (B11).
 ///
 /// `path` and `tag` come from the newest [`PatchEvent::SectionStart`] and stay put when later events replace
-/// `event`. They are the header (`[path#tag]`), not a store lookup. Stale and unseen checks stay with execution.
+/// `event`. They are the header (`[path#tag]`). `target` and `ops` are the store lookup; execution still makes the
+/// final stale and unseen decisions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolPreview {
     pub path: Option<String>,
     pub tag: Option<TagRef>,
     pub event: PatchEvent,
+    /// Store lookup of the newest hex-tagged section, from [`SessionEvent::PatchResolved`]. `None` until it
+    /// arrives and for `#NEW`, missing and placeholder tags.
+    pub target: Option<SectionTarget>,
+    /// Lines covered by each op of the newest section, in stream order. Cleared by a new section header.
+    pub ops: Vec<LineTarget>,
 }
 
 /// A tool call keyed by the model's call id.
@@ -379,6 +406,11 @@ pub struct ChatView {
     /// Full checklist for the header. Replaced, not merged, on each `ChecklistChanged`.
     pub checklist: Vec<ChecklistItem>,
     pub rows: Vec<DisplayRow>,
+    /// Subagent tasks in start order, from [`SessionEvent::Task`].
+    pub tasks: Vec<TaskRow>,
+    /// The goal row (PLAN.md §21.6): the full status from the latest [`SessionEvent::GoalChanged`], replaced on
+    /// each event. `None` until a goal starts; kept after it ends so the outcome stays visible.
+    pub goal: Option<crate::GoalStatus>,
     /// Follow-ups in start order. `text` is the label; `inputs` are attachments (empty for text-only queue).
     pub queue: Vec<QueuedPrompt>,
     pub queue_held: bool,
@@ -401,7 +433,77 @@ pub struct ChatView {
     pub resumed: Option<ResumeNotice>,
 }
 
+/// One subagent task in the task list: the latest history row of a task plus its report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskRow {
+    pub task_id: String,
+    pub title: String,
+    pub role: mc_task_history::Role,
+    pub phase: mc_task_history::Phase,
+    pub model: Option<String>,
+    pub spent_tokens: u64,
+    pub reserved_tokens: u64,
+    /// Why the task failed or was cancelled, when the row says so.
+    pub reason: Option<String>,
+    /// The final answer of a task that succeeded.
+    pub report: Option<String>,
+    /// The workspace and result of an `implement` task.
+    pub workspace: Option<crate::tasks::TaskWorkspace>,
+    /// `seq` of the latest row applied. A row with a lower or equal `seq` is a replay and is ignored.
+    pub seq: u64,
+    /// Rows applied to this task.
+    pub records: usize,
+}
+
+impl TaskRow {
+    /// The task ended: succeeded, failed, cancelled or interrupted.
+    pub fn is_terminal(&self) -> bool {
+        self.phase.is_terminal()
+    }
+}
+
 impl ChatView {
+    fn note_task(&mut self, task_id: &str, event: &crate::tasks::TaskEvent) {
+        match event {
+            crate::tasks::TaskEvent::Record(record) => {
+                let seq = record.seq.get();
+                let index = self.tasks.iter().position(|t| t.task_id == task_id);
+                let row = TaskRow {
+                    task_id: task_id.to_owned(),
+                    title: record.title.clone(),
+                    role: record.role,
+                    phase: record.phase,
+                    model: record.model.clone(),
+                    spent_tokens: record.budget.spent_tokens,
+                    reserved_tokens: record.budget.reserved_tokens,
+                    reason: record.reason.clone(),
+                    report: index.and_then(|i| self.tasks[i].report.clone()),
+                    workspace: index.and_then(|i| self.tasks[i].workspace.clone()),
+                    seq,
+                    records: 1,
+                };
+                match index {
+                    Some(i) if self.tasks[i].seq >= seq => {}
+                    Some(i) => {
+                        let records = self.tasks[i].records + 1;
+                        self.tasks[i] = TaskRow { records, ..row };
+                    }
+                    None => self.tasks.push(row),
+                }
+            }
+            crate::tasks::TaskEvent::Report { text } => {
+                if let Some(task) = self.tasks.iter_mut().find(|t| t.task_id == task_id) {
+                    task.report = Some(text.clone());
+                }
+            }
+            crate::tasks::TaskEvent::Workspace(workspace) => {
+                if let Some(task) = self.tasks.iter_mut().find(|t| t.task_id == task_id) {
+                    task.workspace = Some((**workspace).clone());
+                }
+            }
+        }
+    }
+
     pub fn new(model: impl Into<String>) -> Self {
         Self {
             model: model.into(),
@@ -414,6 +516,8 @@ impl ChatView {
             checklist_revision: 0,
             checklist: Vec::new(),
             rows: Vec::new(),
+            tasks: Vec::new(),
+            goal: None,
             queue: Vec::new(),
             queue_held: false,
             queue_rejected: Vec::new(),
@@ -482,6 +586,172 @@ impl ChatView {
     }
 }
 
+impl ChatView {
+    /// Builds the view of a stored chat from its snapshot, without resuming it (for the sidebar's "open chat").
+    ///
+    /// Rows come from [`from_records`](Self::from_records). The model, mode, turn and cost totals, queue and
+    /// checklist come from the snapshot. A trailing run that never reached a terminal state (the process stopped
+    /// mid-run) shows as [`RunState::Failed`] with an [`INTERRUPTED_BY_RESTART`] notice, as resume would record it.
+    /// Nothing is live: no approvals, questions or active run, and `title` is `None` (the chat store keeps it).
+    pub fn from_snapshot(snapshot: &SessionSnapshot) -> Self {
+        let mut view = Self::from_records(snapshot.model.clone(), &snapshot.runs, &snapshot.transcript);
+        view.mode = snapshot.mode;
+        view.turns = snapshot.turns;
+        view.usd = snapshot.usd;
+        view.queue = snapshot.queue.clone();
+        view.queue_held = snapshot.queue_held;
+        view.goal = snapshot.goal.clone().map(|mut goal| {
+            // A stored running goal is not live; the session resumes it stopped.
+            if goal.state.is_running() {
+                goal.state = crate::GoalState::Stopped {
+                    reason: crate::GoalStopReason::Restart,
+                };
+            }
+            goal
+        });
+        view.checklist_revision = snapshot.checklist.revision;
+        view.checklist = snapshot
+            .checklist
+            .items
+            .iter()
+            .filter_map(|item| crate::checklist::item_from_snap(item).ok())
+            .collect();
+        view.tasks = snapshot
+            .tasks
+            .iter()
+            .filter_map(crate::tasks::TaskSnapshot::latest_row)
+            .collect();
+        view
+    }
+
+    /// Rebuilds display rows from stored runs and transcript records.
+    ///
+    /// Matches the live reduction on user, assistant and tool rows: the first user entry of a run is a
+    /// [`UserKind::Prompt`] and later ones are [`UserKind::Steer`] (a stored queued prompt starts its own run, so
+    /// `Queued` is not recoverable). Tool rows carry the call's arguments as compact JSON, the result text and
+    /// whether it was an error. Fields only seen live (elapsed time, exit code, tokens, edit previews) stay empty.
+    /// A finished run adds its [`DisplayRow::Outcome`]; a failed run's detail becomes a [`DisplayRow::Notice`].
+    pub fn from_records(model: impl Into<String>, runs: &[RunRecord], records: &[TranscriptRecord]) -> Self {
+        let mut view = Self::new(model);
+        let mut next = 0;
+        let mut seen_user: Option<RunId> = None;
+        for run in runs {
+            while next < records.len() && records[next].run <= run.run {
+                push_record(&mut view, &records[next], &mut seen_user);
+                next += 1;
+            }
+            let state = if run.state.is_terminal() {
+                run.state
+            } else {
+                RunState::Failed
+            };
+            if !run.state.is_terminal() {
+                view.rows.push(DisplayRow::Notice {
+                    run: run.run,
+                    text: INTERRUPTED_BY_RESTART.to_owned(),
+                });
+            } else if let Some(detail) = run.detail.as_ref().filter(|_| state == RunState::Failed) {
+                view.rows.push(DisplayRow::Notice {
+                    run: run.run,
+                    text: detail.clone(),
+                });
+            }
+            if let Some(reason) = &run.finish {
+                view.rows.push(DisplayRow::Outcome {
+                    run: run.run,
+                    reason: reason.clone(),
+                });
+            }
+            view.run_state = Some(state);
+        }
+        for record in &records[next..] {
+            push_record(&mut view, record, &mut seen_user);
+        }
+        view
+    }
+}
+
+fn push_record(view: &mut ChatView, record: &TranscriptRecord, seen_user: &mut Option<RunId>) {
+    let run = record.run;
+    match &record.entry {
+        Entry::User(text) => push_stored_user(view, run, text.clone(), seen_user),
+        Entry::UserBlocks(blocks) => {
+            let text: Vec<&str> = blocks
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::Text(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            push_stored_user(
+                view,
+                run,
+                text.join(
+                    "
+",
+                ),
+                seen_user,
+            );
+        }
+        Entry::Assistant(blocks) => {
+            let mut open = false;
+            for block in blocks {
+                match block {
+                    AssistantBlock::Text(text) => {
+                        if open && let Some(DisplayRow::Assistant { text: buffer, .. }) = view.rows.last_mut() {
+                            buffer.push_str(text);
+                        } else {
+                            view.rows.push(DisplayRow::Assistant {
+                                run,
+                                text: text.clone(),
+                            });
+                        }
+                        open = true;
+                    }
+                    AssistantBlock::Call(call) => {
+                        open = false;
+                        let index = ensure_tool(view, &call.id, &call.name);
+                        if let DisplayRow::Tool(tool) = &mut view.rows[index] {
+                            tool.arguments = call.args.to_string();
+                            tool.state = ToolRowState::Running;
+                        }
+                    }
+                    AssistantBlock::Thinking(_) => {}
+                }
+            }
+        }
+        Entry::ToolResults { results, notes } => {
+            for result in results {
+                let index = ensure_tool(view, &result.id, "");
+                if let DisplayRow::Tool(tool) = &mut view.rows[index] {
+                    tool.output.clone_from(&result.text);
+                    finish_tool(tool, result.is_error, None);
+                }
+            }
+            for note in notes {
+                view.rows.push(DisplayRow::Notice {
+                    run,
+                    text: note.clone(),
+                });
+            }
+        }
+        Entry::System(text) => view.rows.push(DisplayRow::Notice {
+            run,
+            text: text.clone(),
+        }),
+    }
+}
+
+fn push_stored_user(view: &mut ChatView, run: RunId, text: String, seen_user: &mut Option<RunId>) {
+    let kind = if *seen_user == Some(run) {
+        UserKind::Steer
+    } else {
+        UserKind::Prompt
+    };
+    *seen_user = Some(run);
+    view.rows.push(DisplayRow::User { text, kind });
+}
+
 /// Folds `event` into `view`. Unknown future variants should gain an arm here rather than a wildcard.
 pub fn apply(view: &mut ChatView, event: &SessionEvent) {
     match event {
@@ -543,6 +813,11 @@ pub fn apply(view: &mut ChatView, event: &SessionEvent) {
             view.checklist_revision = *revision;
             view.checklist.clone_from(items);
         }
+        SessionEvent::Task { task_id, event } => view.note_task(task_id, event),
+        SessionEvent::GoalChanged { goal } => view.goal = Some(goal.clone()),
+        SessionEvent::PatchResolved {
+            call_id, resolution, ..
+        } => note_resolution(view, call_id, resolution),
         SessionEvent::Closed => {
             view.closed = true;
             view.active_run = None;
@@ -719,6 +994,8 @@ fn note_preview(tool: &mut ToolRow, event: &PatchEvent) {
             if let Some((path, tag)) = section {
                 preview.path = Some(path);
                 preview.tag = Some(tag);
+                preview.target = None;
+                preview.ops.clear();
             }
             preview.event = event.clone();
         }
@@ -731,7 +1008,33 @@ fn note_preview(tool: &mut ToolRow, event: &PatchEvent) {
                 path,
                 tag,
                 event: event.clone(),
+                target: None,
+                ops: Vec::new(),
             }));
+        }
+    }
+}
+
+fn note_resolution(view: &mut ChatView, call_id: &str, resolution: &PatchResolution) {
+    let index = ensure_tool(view, call_id, "");
+    let DisplayRow::Tool(tool) = &mut view.rows[index] else {
+        return;
+    };
+    let Some(preview) = tool.preview.as_mut() else {
+        return;
+    };
+    // A resolution for a header the row has already moved past would pair lines with the wrong file.
+    if preview.path.as_deref() != Some(resolution.target.path.as_str()) {
+        return;
+    }
+    match &resolution.lines {
+        None => {
+            preview.target = Some(resolution.target.clone());
+            preview.ops.clear();
+        }
+        Some(lines) => {
+            preview.target = Some(resolution.target.clone());
+            preview.ops.push(lines.clone());
         }
     }
 }

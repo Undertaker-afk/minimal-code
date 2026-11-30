@@ -35,6 +35,7 @@ use mc_store::{CallId, Store};
 
 pub use engine::apply;
 pub use replace::{ReplaceRequest, replace};
+pub use resolve::{BlockFailure, block_extent};
 
 /// Default amplification limit (§3.4): total body rows one call may expand to.
 pub const DEFAULT_MAX_EXPANDED_LINES: usize = 100_000;

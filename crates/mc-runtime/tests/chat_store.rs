@@ -9,9 +9,10 @@ use mc_db::{
 };
 use mc_llm::OpaqueBlock;
 use mc_runtime::{
-    ArchiveFilter, CHATS_MODULE, CHATS_SCHEMA_OWNER, ChatListQuery, ChatStoreError, Mode, NewChat, QueuedPrompt,
-    RunRecord, RunState, SNAPSHOT_VERSION, SessionSnapshot, SessionSnapshotStore, SnapshotError, SqliteChatStore,
-    SqliteHistoryStore, TranscriptRecord, WorkspaceFilter, open_minimal_db,
+    ArchiveFilter, CHATS_MODULE, CHATS_SCHEMA_OWNER, ChatListQuery, ChatStoreError, ChecklistItemSnapshot,
+    ChecklistItemStatus, ChecklistSnapshot, Mode, NewChat, QueuedPrompt, RunRecord, RunState, SNAPSHOT_VERSION,
+    SessionSnapshot, SessionSnapshotStore, SnapshotError, SqliteChatStore, SqliteHistoryStore, TranscriptRecord,
+    WorkspaceFilter, open_minimal_db,
 };
 use mc_task_history::{
     AttemptId, Budget, Checks, Draft, EventKey, HistoryStore, Phase, Query, RecordKind, Role, Sandbox, SessionId,
@@ -341,20 +342,20 @@ fn chats_schema_versioning_and_incremental_owner_migration() {
     assert!(ledger.iter().any(|m| m.owner == "history" && m.version == 1));
     assert!(ledger.iter().any(|m| m.owner == CHATS_SCHEMA_OWNER && m.version == 1));
     assert!(ledger.iter().any(|m| m.owner == CHATS_SCHEMA_OWNER && m.version == 2));
+    assert!(ledger.iter().any(|m| m.owner == CHATS_SCHEMA_OWNER && m.version == 3));
     drop(db);
 
-    // Simulate a newer chats schema v3 written by a newer binary -> older binary must refuse.
-    const CHATS_V3: &[Migration] = &[
-        CHATS_MODULE.migrations[0],
-        CHATS_MODULE.migrations[1],
-        Migration {
-            version: 3,
-            name: "add_pinned",
-            sql: "ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
-        },
-    ];
-    let v3_mod = SchemaModule::new(CHATS_SCHEMA_OWNER, CHATS_V3);
-    drop(Database::open(&path, &[v3_mod]).unwrap());
+    // Simulate a newer chats schema written by a newer binary -> older binary must refuse.
+    let latest = CHATS_MODULE.latest_version();
+    let mut future_migrations = CHATS_MODULE.migrations.to_vec();
+    future_migrations.push(Migration {
+        version: latest + 1,
+        name: "add_pinned",
+        sql: "ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
+    });
+    let future_migrations: &'static [Migration] = Box::leak(future_migrations.into_boxed_slice());
+    let future_mod = SchemaModule::new(CHATS_SCHEMA_OWNER, future_migrations);
+    drop(Database::open(&path, &[future_mod]).unwrap());
 
     let err = SqliteChatStore::open(&path).unwrap_err();
     assert!(
@@ -362,9 +363,9 @@ fn chats_schema_versioning_and_incremental_owner_migration() {
             err,
             ChatStoreError::Db(DbError::SchemaTooNew {
                 ref owner,
-                found: 3,
-                supported: 2
-            }) if owner == CHATS_SCHEMA_OWNER
+                found,
+                supported
+            }) if owner == CHATS_SCHEMA_OWNER && found == latest + 1 && supported == latest
         ),
         "{err:?}"
     );
@@ -456,6 +457,10 @@ fn sample_snapshot(session_id: &str, workspace: PathBuf) -> SessionSnapshot {
         next_queue_id: 2,
         last_finish: None,
         checklist: mc_runtime::ChecklistSnapshot::default(),
+        pending_prompts: Vec::new(),
+        changes: Vec::new(),
+        goal: None,
+        tasks: Vec::new(),
     }
 }
 
@@ -571,4 +576,175 @@ fn snapshot_store_reports_corruption_on_invalid_json_and_shrunk_transcript() {
         store.load_snapshot("sess-bad"),
         Err(SnapshotError::Corrupt(_))
     ));
+}
+
+fn checklist_snapshot() -> ChecklistSnapshot {
+    ChecklistSnapshot {
+        revision: 7,
+        next_id: 3,
+        items: vec![
+            ChecklistItemSnapshot {
+                id: 1,
+                title: "write code".into(),
+                status: ChecklistItemStatus::Done,
+                evidence: Some("tests pass".into()),
+                blocker: None,
+                task_ref: None,
+            },
+            ChecklistItemSnapshot {
+                id: 2,
+                title: "ship".into(),
+                status: ChecklistItemStatus::Blocked,
+                evidence: None,
+                blocker: Some("review".into()),
+                task_ref: None,
+            },
+        ],
+        pending_notes: vec!["user renamed row 2".into()],
+    }
+}
+
+#[test]
+fn checklist_roundtrips_with_its_revision_and_updates_on_later_saves() {
+    let store = SqliteChatStore::open_in_memory().unwrap();
+    let mut snap = sample_snapshot("sess-cl", PathBuf::from("/w"));
+    snap.checklist = checklist_snapshot();
+    store.save_snapshot(&snap).unwrap();
+    assert_eq!(
+        store.load_snapshot("sess-cl").unwrap().unwrap().checklist,
+        snap.checklist
+    );
+
+    snap.revision += 1;
+    snap.checklist.revision = 8;
+    snap.checklist.items.pop();
+    store.save_snapshot(&snap).unwrap();
+    let loaded = store.load_snapshot("sess-cl").unwrap().unwrap();
+    assert_eq!(loaded.checklist, snap.checklist);
+    assert_eq!(store.reopen("sess-cl").unwrap().unwrap().snapshot.checklist.revision, 8);
+
+    // Clearing the checklist clears the stored value.
+    snap.revision += 1;
+    snap.checklist = ChecklistSnapshot::default();
+    store.save_snapshot(&snap).unwrap();
+    assert!(store.load_snapshot("sess-cl").unwrap().unwrap().checklist.is_empty());
+}
+
+#[test]
+fn empty_checklist_loads_empty() {
+    let store = SqliteChatStore::open_in_memory().unwrap();
+    store
+        .save_snapshot(&sample_snapshot("sess-empty", PathBuf::from("/w")))
+        .unwrap();
+    assert!(store.load_snapshot("sess-empty").unwrap().unwrap().checklist.is_empty());
+}
+
+#[test]
+fn corrupt_stored_checklist_is_a_typed_error() {
+    let store = SqliteChatStore::open_in_memory().unwrap();
+    store
+        .save_snapshot(&sample_snapshot("sess-badcl", PathBuf::from("/w")))
+        .unwrap();
+    store
+        .database()
+        .lock()
+        .unwrap()
+        .connection()
+        .execute(
+            "UPDATE chats SET checklist_json = '{not json' WHERE chat_id = 'sess-badcl'",
+            [],
+        )
+        .unwrap();
+    assert!(matches!(
+        store.load_snapshot("sess-badcl"),
+        Err(SnapshotError::Corrupt(m)) if m.contains("checklist_json")
+    ));
+    assert!(matches!(store.reopen("sess-badcl"), Err(ChatStoreError::Corrupt(_))));
+}
+
+#[test]
+fn version_two_database_upgrades_and_keeps_its_chats() {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir);
+    {
+        let v2 = SchemaModule::new(CHATS_SCHEMA_OWNER, &CHATS_MODULE.migrations[..2]);
+        let mut db = Database::open(&path, &[v2]).unwrap();
+        db.transaction(|tx| -> Result<(), ChatStoreError> {
+            tx.execute_batch(
+                "INSERT INTO chats (chat_id, title, model, mode, created_at_ms, updated_at_ms)
+                 VALUES ('v2chat', 'Old chat', 'm', 'build', 1, 1);",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+    let store = SqliteChatStore::open(&path).unwrap();
+    let loaded = store.load_snapshot("v2chat").unwrap().unwrap();
+    assert!(loaded.checklist.is_empty());
+
+    let mut snap = sample_snapshot("v2chat", PathBuf::from("/w"));
+    snap.revision = 5;
+    snap.checklist = checklist_snapshot();
+    store.save_snapshot(&snap).unwrap();
+    assert_eq!(
+        store.load_snapshot("v2chat").unwrap().unwrap().checklist,
+        snap.checklist
+    );
+}
+
+#[test]
+fn pending_prompts_roundtrip_and_corrupt_values_are_typed_errors() {
+    let store = SqliteChatStore::open_in_memory().unwrap();
+    let mut snap = sample_snapshot("sess-pp", PathBuf::from("/w"));
+    snap.pending_prompts = vec![
+        mc_runtime::PendingPrompt::Question {
+            run: 1,
+            id: 3,
+            call_id: "c1".into(),
+            questions: vec![mc_runtime::Question {
+                text: "Which?".into(),
+                options: vec!["a".into(), "b".into()],
+            }],
+        },
+        mc_runtime::PendingPrompt::Approval {
+            run: 1,
+            id: 4,
+            call_id: "c2".into(),
+            command: "cargo test".into(),
+            cwd: PathBuf::from("/w"),
+        },
+    ];
+    store.save_snapshot(&snap).unwrap();
+    assert_eq!(
+        store.load_snapshot("sess-pp").unwrap().unwrap().pending_prompts,
+        snap.pending_prompts
+    );
+
+    // Answered prompts disappear on the next save.
+    snap.revision += 1;
+    snap.pending_prompts.clear();
+    store.save_snapshot(&snap).unwrap();
+    assert!(
+        store
+            .load_snapshot("sess-pp")
+            .unwrap()
+            .unwrap()
+            .pending_prompts
+            .is_empty()
+    );
+
+    store
+        .database()
+        .lock()
+        .unwrap()
+        .connection()
+        .execute(
+            "UPDATE chats SET pending_prompts_json = '{bad' WHERE chat_id = 'sess-pp'",
+            [],
+        )
+        .unwrap();
+    match store.load_snapshot("sess-pp") {
+        Err(SnapshotError::Corrupt(m)) => assert!(m.contains("pending_prompts_json"), "{m}"),
+        other => panic!("expected a corrupt error, got {other:?}"),
+    }
 }

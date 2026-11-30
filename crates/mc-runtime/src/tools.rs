@@ -103,6 +103,7 @@ impl WorkspaceTool {
 pub struct Workspace {
     registry: ToolRegistry,
     changes: Arc<Mutex<ChangeLog>>,
+    ctx: Arc<Mutex<ToolContext>>,
 }
 
 impl Workspace {
@@ -191,7 +192,13 @@ impl Workspace {
         Ok(Self {
             registry: tools,
             changes,
+            ctx: tools_ctx,
         })
+    }
+
+    /// The shared file store and path policy, for read-only preview lookups.
+    pub(crate) fn context(&self) -> Arc<Mutex<ToolContext>> {
+        Arc::clone(&self.ctx)
     }
 
     pub fn into_registry(self) -> ToolRegistry {
