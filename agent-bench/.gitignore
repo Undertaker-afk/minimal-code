@@ -5,9 +5,3 @@ node_modules/
 *.key
 *.orig
 *.rej
-
-# runtime / local (bench)
-results/
-**/node_modules/
-*.key
-.sol/
