@@ -92,7 +92,8 @@ impl Category {
         let titles: &[_] = match self {
             // The options are searchable too.
             Self::Appearance => &[THEME_SECTION, THEME, "Dark", "Light"],
-            Self::Chat => &[CHAT_SECTION, SEND_KEY],
+            // "Enter" is found on every system, also where the key is shown as a symbol.
+            Self::Chat => &[CHAT_SECTION, SEND_KEY, "Enter"],
             Self::Providers => &[PROVIDER_SECTION, PROVIDER, CATALOG_MODEL, BASE_URL, API_KEY, MODEL],
         };
         titles.iter().any(|title| self.shows(query, title))
