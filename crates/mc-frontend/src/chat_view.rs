@@ -104,7 +104,9 @@ impl App {
         let colors = palette(cx);
         let chat_id = chat.id();
         let content = match row {
-            Row::Approval(index) => self.approval_card(chat_id, &chat.view.approvals[index], cx),
+            Row::Approval(index) => {
+                self.approval_card(chat_id, &chat.view.approvals[index], chat.session.is_none(), cx)
+            }
             Row::Changes => self.changes_card(chat_id, &chat.changes, cx),
             Row::Thinking => crate::run_view::activity_line(
                 format!("thinking-{chat_id:?}").into(),

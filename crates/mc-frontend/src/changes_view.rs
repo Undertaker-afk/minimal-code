@@ -40,10 +40,16 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
 /// The open review panel. It lives in its chat, so switching or deleting chats
 /// can never show it with another chat's changes.
 pub struct ChangesPanel {
-    // shortcut: a snapshot of the chat's changes; call `set_files` once the
-    // backend can change them while the panel is open.
     diff: Entity<DiffState>,
     wrap: bool,
+}
+
+impl ChangesPanel {
+    /// The session changed files while the panel is open.
+    pub(crate) fn set_files(&self, files: &[ChangedFile], cx: &mut gpui_kit::App) {
+        let previews: Vec<_> = files.iter().map(|file| file.preview.clone()).collect();
+        self.diff.update(cx, |diff, cx| diff.set_files(previews, cx));
+    }
 }
 
 // Lucide icons the component library's default set does not have. The shape

@@ -1,6 +1,6 @@
 # Frontend: minimal code
 
-Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend verbunden.
+Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Mit dem Backend (`mc-runtime`) verbunden, Stand und nächste Schritte: [INTEGRATION.md](INTEGRATION.md). Einen echten Anbieter gibt es noch nicht (Schritt 4).
 
 ## Starten
 
@@ -9,6 +9,7 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 - Einstellungsdialog direkt öffnen: `cargo run --release -p mc-frontend -- --mock --show settings`
 - Helles Design beim Start: `cargo run --release -p mc-frontend -- --theme light --mock --show settings`
 - Änderungsansicht direkt öffnen: `cargo run --release -p mc-frontend -- --mock --show diff`
+- Echte Session ohne Netz (Entwickler-Flag): `cargo run --release -p mc-frontend -- --scripted`. Öffnet einen Chat mit einer echten `mc_runtime::Session` in einem frischen Temp-Ordner (`mc-scripted-…`), angetrieben von einem Skript-Provider: erster Prompt liest `notes.txt`, fragt vor `echo scripted-ok`, schreibt die Datei neu und streamt eine Antwort; zweiter Prompt wartet, bis Stopp gedrückt wird; danach endet jeder Lauf mit einem Fehler (Skript leer). Der Ordner wird beim Beenden gelöscht
 - Tests: `cargo test -p mc-frontend`
 - Ohne `--release` reagiert die App sehr träge.
 
@@ -23,13 +24,14 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 | `settings.rs` | Durchsuchbarer Einstellungsdialog für Design und Anbieter, nur im Arbeitsspeicher |
 | `settings/catalog.rs` | Models.dev-Katalog: einmaliger HTTPS-Abruf, tolerantes Parsen mit Grenzen, Einträge für die Auswahllisten |
 | `chat_view.rs` | Startseite und Chatansicht; virtualisierter Verlauf (`MessageScroller`): nur sichtbare Zeilen werden gebaut, er folgt neuen Zeilen nur am Ende, jeder Chat behält seine Leseposition |
-| `composer.rs` | Eingabefeld; Senden wird während eines aktiven Mock-Laufs zu Stopp |
+| `composer.rs` | Eingabefeld; Senden wird während eines aktiven Laufs zu Stopp |
 | `attachments.rs` | Dateien anhängen per Dialog, Ziehen aufs Fenster oder Einfügen (nur die Pfade, eingefügte Bilder im Speicher, noch kein Versand); Meldungen bei Fehlern |
 | `chat.rs` | Chats mit stabilen Chat-IDs und Entwürfen (nur im Speicher). Der Verlauf ist `mc_runtime::ChatView`, gefaltet aus Session-Events mit `mc_runtime::apply`; daneben nur UI-Zustand (Dateinamen, Endzeiten, aufgeklappte Werkzeuge). Ohne Session antwortet und stoppt ein Mock-Lauf mit den Events, die das Backend senden würde |
 | `chat_management.rs` | Dialoge zum Umbenennen und Löschen |
 | `shortcuts.rs` | Einziger Ort für Tastenkürzel und ihre Beschriftung: Cmd auf macOS, sonst Ctrl |
 | `run.rs` | Wörter und Anzeigegrenzen für die Werkzeugzeilen und Abschlussgründe des Backends; Ziel eines Aufrufs (Pfad, Befehl, Muster) aus seinen Argumenten |
-| `run_view.rs` | Zusammengefasste Werkzeugschritte mit einer aktuellen Aktivitätszeile, scrollbaren Details, Exit-Code und Laufabschluss; Fortsetzen noch deaktiviert |
+| `run_view.rs` | Zusammengefasste Werkzeugschritte mit einer aktuellen Aktivitätszeile, scrollbaren Details, Exit-Code und Laufabschluss, Hinweiszeilen des Backends; Fortsetzen noch deaktiviert |
+| `session_bridge.rs` | Echte Sessions: gemeinsame `DesktopRuntime` (erst mit der ersten Session gestartet, als GPUI-Global), Öffnen ohne UI-Blockade, eine Event-Pumpe pro Session (wartet, nimmt alles Angekommene als ein Paket, zeichnet einmal neu), Shutdown beim Löschen eines Chats und beim Beenden (Sessions vor der Runtime); Skript-Provider für `--scripted`; Integrationstest mit echter Session |
 | `approval_view.rs` | Freigabekarte aus `ApprovalPrompt` (unter dem Werkzeugschritt ihres Aufrufs) mit vollständigem Befehl und Arbeitsordner, horizontal scrollbar; „Allow once“ nur per Klick oder Tippen |
 | `changes.rs` | `UncommittedChange` des Backends als Vorschau, eine pro Datei (mehrere Edits einer Datei als ein Diff); Zähler vom Backend, begrenzte Patch-Vorschau, Test für Zeilen-/Byte-Limits |
 | `changes_view.rs` | Ruhige Changes-Karte im Verlauf und Panel rechts neben dem Chat mit dem virtualisierten Diff aus GPUI Component: einklappbare Dateien, Unified/Split, Zeilenumbruch, Syntaxfarben, hervorgehobene Wörter |
@@ -39,12 +41,12 @@ Grundlage: Abschnitt 12 und 21 in `../../PLAN.md`. Noch nicht mit dem Backend ve
 | `mock.rs` | Beispiel-Chats, nur mit `--mock`: Prompts plus Session-Events, durch denselben Reducer gespielt |
 
 Mit `--mock` öffnet „Parser crash“ einen aktiven Lauf mit Werkzeugaufrufen;
-Stopp beendet ihn nur lokal. Der Build-Chat zeigt einen fehlgeschlagenen Befehl
+Stopp beendet ihn mit denselben Events wie das Backend. Der Build-Chat zeigt einen fehlgeschlagenen Befehl
 mit Exit-Code und einen gestoppten Lauf, der Rezept-Chat einen fertigen Lauf.
 Ohne `--mock` erzeugt Senden weiterhin nur die eigene Nachricht.
 Der Mock-Chat „Command approval“ zeigt eine offene Befehlsfreigabe. „Deny“ und „Allow once“
-ändern nur den lokalen Zustand; Stopp schließt die Anfrage ohne Freigabe.
-Es gibt keine dauerhafte Freigabe und keine Ausführung. Der vollständige Befehl
+erzeugen im Mock das `ApprovalResolved` des Backends; Stopp schließt die Anfrage ohne Freigabe.
+Im Mock wird nichts ausgeführt; mit `--scripted` antwortet die echte Session. Es gibt keine dauerhafte Freigabe. Der vollständige Befehl
 und Arbeitsordner bleiben ohne Textbegrenzung lesbar, lange Zeilen sind scrollbar.
 Aufeinanderfolgende Werkzeugschritte teilen sich eine aufklappbare Zusammenfassung.
 Fehlgeschlagene Schritte und offene Freigaben bleiben im Verlauf sichtbar.
@@ -175,11 +177,11 @@ Shift+Enter neue Zeile · Esc schließt das Menü, die Einstellungen oder die Ä
 
 ## Nächste Schritte
 
-1. Agenten-Kern anbinden: Ereignisse für Text, Werkzeuge, Verbrauch, Freigaben.
+1. Echter Anbieter mit Einstellungen und Schlüssel (INTEGRATION.md, Schritt 4).
 2. Steuern während die KI arbeitet: Esc, Enter, Tab, `/btw` (§21.5).
 3. `ask` als Pop-up, `plan` als Checkliste (§21.2).
 4. Sitzungen speichern, fortsetzen, verzweigen (§21.8).
-5. Backend-Anbindung der Diffs und Freigaben, Undo; Worktree pro Sitzung (§21.7, §21.10).
+5. Undo der Änderungen; Worktree pro Sitzung (§21.7, §21.10).
 
 Offener Punkt: Der Original-Plan nennt `tree-sitter` für Syntax. Die Anzeige
 im Chat nutzt `syntect` (möglichst jede Sprache); der Agenten-Kern kann bei

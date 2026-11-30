@@ -139,6 +139,7 @@ impl App {
                                         if matches!(event, ClickEvent::Mouse(_) | ClickEvent::Touch(_)) {
                                             window.close_dialog(cx);
                                             app.update(cx, |this, cx| {
+                                                this.end_session(id, cx);
                                                 if this.chats.delete(id) {
                                                     this.restore_draft(window, cx);
                                                     let app = cx.entity();

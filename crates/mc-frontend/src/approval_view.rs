@@ -35,7 +35,14 @@ fn detail(id: SharedString, label: &'static str, value: &str, colors: &Palette) 
 }
 
 impl App {
-    pub(crate) fn approval_card(&self, chat_id: ChatId, request: &ApprovalPrompt, cx: &mut Context<Self>) -> Div {
+    /// `mock`: the chat has no session, so nothing runs.
+    pub(crate) fn approval_card(
+        &self,
+        chat_id: ChatId,
+        request: &ApprovalPrompt,
+        mock: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let colors = palette(cx);
         let id = format!("approval-{chat_id:?}-{}", request.id);
         let approval = request.id;
@@ -112,12 +119,14 @@ impl App {
                         ),
                 )
             })
-            .child(
-                div()
-                    .text_size(px(text::XS))
-                    .text_color(colors.text_muted)
-                    .child("Mock data: nothing is executed."),
-            )
+            .when(mock, |this| {
+                this.child(
+                    div()
+                        .text_size(px(text::XS))
+                        .text_color(colors.text_muted)
+                        .child("Mock data: nothing is executed."),
+                )
+            })
     }
 
     fn answer_approval(

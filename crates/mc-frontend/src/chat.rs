@@ -8,7 +8,7 @@ use crate::changes::ChangedFile;
 use crate::run::is_running;
 use mc_runtime::{
     AgentEvent, ApprovalDecision, ApprovalId, ApprovalOutcome, ApprovalPrompt, ChatView, DisplayRow, FinishReason,
-    ResultOrigin, RunState, RunSummary, SessionEvent, UserKind,
+    ResultOrigin, RunState, RunSummary, Session, SessionEvent, UserKind,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -80,6 +80,8 @@ pub struct Chat {
     pub expanded_messages: HashSet<usize>,
     /// Shown in the "Pinned" group instead of its project's.
     pub pinned: bool,
+    /// The live backend session, if the chat has one; mock chats have none.
+    pub session: Option<Session>,
     /// When the chat was created or got its newest row.
     pub updated: SystemTime,
 }
@@ -102,6 +104,7 @@ impl Chat {
             expanded_messages: HashSet::new(),
             pinned: false,
             updated: SystemTime::now(),
+            session: None,
         }
     }
 
@@ -126,10 +129,30 @@ impl Chat {
         self.updated = SystemTime::now();
     }
 
+    /// The user's message, and a run for it when the chat has a session.
+    // shortcut: attachments stay chips only; sending them is integration step 5.
+    pub fn submit(&mut self, text: &str, files: Vec<String>) {
+        self.push_prompt(text, files);
+        if let Some(session) = &self.session
+            && !text.is_empty()
+            && let Err(error) = session.prompt(text)
+        {
+            self.view.rows.push(DisplayRow::Notice {
+                run: 0,
+                text: format!("Not sent: {error}"),
+            });
+        }
+    }
+
     /// Folds one session event into the transcript.
     pub fn apply(&mut self, event: &SessionEvent) {
         let before = self.view.rows.len();
         mc_runtime::apply(&mut self.view, event);
+        if let SessionEvent::ChatTitled { title, .. } = event
+            && !title.is_empty()
+        {
+            self.title = title_from(title).to_owned();
+        }
         if matches!(event, SessionEvent::ChangesUpdated { .. }) {
             self.changes = crate::changes::from_backend(&self.view.changes);
         }
@@ -234,6 +257,14 @@ impl Chat {
             },
         ]);
         true
+    }
+
+    /// Stop: a session cancels its run and reports the end with events.
+    pub fn request_stop(&mut self) -> bool {
+        match &self.session {
+            Some(session) => self.is_running() && session.cancel(),
+            None => self.stop(),
+        }
     }
 
     /// Stops the run of a chat without a session, with the events the backend
@@ -460,7 +491,7 @@ impl Chats {
         self.list.iter().find(|chat| chat.id == id)
     }
 
-    fn get_mut(&mut self, id: ChatId) -> Option<&mut Chat> {
+    pub(crate) fn get_mut(&mut self, id: ChatId) -> Option<&mut Chat> {
         self.list.iter_mut().find(|chat| chat.id == id)
     }
 
@@ -478,7 +509,13 @@ impl Chats {
             && let Some(chat) = self.active_mut()
             && chat.is_running()
         {
-            return chat.answer_locally(approval, decision);
+            return match &chat.session {
+                // The session answers with `ApprovalResolved`.
+                Some(session) => chat.view.approval(approval).is_some_and(|prompt| {
+                    prompt.outcome.is_none() && session.respond_approval(prompt.run, approval, decision).is_ok()
+                }),
+                None => chat.answer_locally(approval, decision),
+            };
         }
         false
     }
@@ -590,7 +627,7 @@ impl Chats {
         }
         if let Some(chat) = self.active_mut() {
             chat.draft = Draft::default();
-            chat.push_prompt(text, files);
+            chat.submit(text, files);
         } else {
             // A message of files only is named after the first one.
             let title = if text.is_empty() { &files[0] } else { text };

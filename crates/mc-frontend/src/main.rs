@@ -15,6 +15,7 @@ mod dot_matrix;
 mod mock;
 mod run;
 mod run_view;
+mod session_bridge;
 mod settings;
 mod shortcuts;
 mod sidebar;
@@ -232,7 +233,7 @@ impl App {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Steering is not connected yet. Keep the draft while mock work runs.
+        // Steering is not connected yet. Keep the draft while a run is active.
         if self.chats.active().is_some_and(|chat| chat.is_running()) {
             return;
         }
@@ -261,7 +262,7 @@ impl App {
 
     fn stop_run(&mut self, cx: &mut Context<Self>) {
         if let Some(chat) = self.chats.active_mut()
-            && chat.stop()
+            && chat.request_stop()
         {
             cx.notify();
         }
@@ -677,11 +678,19 @@ fn main() {
             }
         })
         .detach();
+        // Sessions end before their runtime, also when the app quits another way.
+        cx.on_app_quit(|cx| {
+            session_bridge::shutdown_all(cx);
+            async {}
+        })
+        .detach();
 
         // `--mock` fills the app with made-up chats to review the design;
-        // `--long` adds a very long one to check performance.
+        // `--long` adds a very long one to check performance. The hidden
+        // developer flag `--scripted` adds a real session driven by a script.
         let mock = std::env::args().any(|arg| arg == "--mock");
         let long = std::env::args().any(|arg| arg == "--long");
+        let scripted = std::env::args().any(|arg| arg == "--scripted");
         let show_settings = has_option("--show", "settings");
         let show_diff = mock && has_option("--show", "diff");
         let options = WindowOptions {
@@ -695,7 +704,15 @@ fn main() {
                 // Added last, so it is the open chat.
                 chats.push(mock::long_chat());
             }
-            let app = cx.new(|cx| App::new(chats, window, cx));
+            let app = cx.new(|cx| {
+                let mut app = App::new(chats, window, cx);
+                if scripted {
+                    // Added last, so it is the open chat.
+                    app.open_scripted_chat(cx);
+                    app.focus_prompt(window, cx);
+                }
+                app
+            });
             if show_settings {
                 let app = app.clone();
                 window.defer(cx, move |window, cx| {

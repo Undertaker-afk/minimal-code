@@ -4494,10 +4494,12 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "gpui-kit",
+ "mc-agent",
  "mc-runtime",
  "reqwest",
  "serde_json",
  "similar",
+ "tempfile",
  "winresource",
 ]
 
