@@ -16,6 +16,7 @@ serde = { version = "1.0.228", features = ["derive"] }
 tempfile = "3.27.0"
 thiserror = "2.0.17"
 toml = "0.9.8"
+zeroize = "1.9.2"
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6.3", optional = true, default-features = false, features = ["windows-native"] }

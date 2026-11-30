@@ -148,6 +148,14 @@ struct RevisionOnly {
     revision: u64,
 }
 
+/// Atomically replace `target` with `bytes`: readers see the whole old file or the whole new one.
+///
+/// Uses the same temp-file, `fsync` and rename sequence as [`SettingsStore`]; other crates that persist their own
+/// files (the credential vault) reuse it instead of re-implementing it.
+pub fn atomic_write(target: &Path, bytes: &[u8]) -> Result<()> {
+    atomic_replace(target, bytes)
+}
+
 /// Same-dir temp file → write → fsync → preserve permissions → rename.
 fn atomic_replace(target: &Path, bytes: &[u8]) -> Result<()> {
     let parent = target

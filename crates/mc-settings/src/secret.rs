@@ -2,9 +2,11 @@
 //!
 //! `SecretString` has no `Serialize`, and its `Debug` and `Display` print a fixed marker, so a secret that ends up
 //! in a struct that is logged, serialized into an event or formatted into an error cannot leak by accident. The one
-//! way to read the value is the explicit [`SecretString::expose`].
+//! way to read the value is the explicit [`SecretString::expose`]. The buffer is zeroized on drop.
 
 use std::fmt;
+
+use zeroize::Zeroize;
 
 /// Text marker printed in place of every secret.
 pub const REDACTED: &str = "[REDACTED]";
@@ -27,6 +29,12 @@ impl SecretString {
     /// True when the secret is empty or only whitespace.
     pub fn is_blank(&self) -> bool {
         self.0.trim().is_empty()
+    }
+}
+
+impl Drop for SecretString {
+    fn drop(&mut self) {
+        self.0.zeroize();
     }
 }
 

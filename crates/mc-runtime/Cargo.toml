@@ -7,9 +7,11 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["os-keyring"]
+default = ["os-keyring", "vault"]
 # Real OS credential store (Windows Credential Manager, macOS Keychain, Linux Secret Service).
 os-keyring = ["mc-settings/os-keyring"]
+# Provider keys from the encrypted post-quantum vault (mc-vault), used only when a vault is unlocked.
+vault = ["dep:mc-vault"]
 
 # Test helper for goal mode: a native exit-code probe that behaves the same under PowerShell and sh.
 [[bin]]
@@ -37,6 +39,7 @@ mc-task-mailbox = { path = "../mc-task-mailbox" }
 mc-tokens = { path = "../mc-tokens" }
 mc-tools = { path = "../mc-tools" }
 mc-undo = { path = "../mc-undo" }
+mc-vault = { path = "../mc-vault", optional = true }
 async-trait = "0.1.89"
 futures-util = "0.3.31"
 reqwest = { version = "0.12.12", default-features = false, features = ["json", "rustls-tls"] }
