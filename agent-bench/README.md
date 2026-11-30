@@ -11,11 +11,17 @@ Methoden (LinePatch-Koordinaten, kein Replay, kein Echo, Summary-first-Reads, �
 (minimal-code) on the same 10 tasks in the same medium-sized codebase, attributing tokens to the PLAN.md
 §2.6/§13.1 categories, to decide what mc should copy and where its own design wins.
 
+**Codebasis-Größe & 320k-Kontext (DE).** v1 ist eine TypeScript-Codebasis mit ~21k LOC (≈203k o200k-Tokens in `src/`). Das ist absichtlich zu groß, um sie komplett in ein 320k-Kontextfenster zu laden: Agents müssen gezielt suchen, und ähnlich benannte, korrekte Distraktoren (andere `calculateTotals`, CSV-Splitter, Caches, Fehlerklassen mit anderen Namen) bestrafen ungenaues Lesen mit Tokens. Wer weniger/billigere Tokens für dieselbe bestandene Aufgabe braucht, gewinnt. Die Erweiterung von ~12k auf ~21k LOC (14 neue Bounded Contexts: giftcards, loyalty, subscriptions, carriers, pickup, routing, addresses, stores, pos, forecasting, pricing-ops, integrations, edi, filedrops) wurde von parallelen omp-Workern (gpt-6-luna) erzeugt und danach kuratiert (nur typsaubere, getestete, verdrahtete Kontexte übernommen; toter Code entfernt).
+
+**Roadmap:** v1 = TypeScript (~20k LOC, dieses Repo). Geplant: **v2 Rust**, **v3 C#**, **v4 Assembly** — gleiche Idee (10 Aufgaben steigender Schwierigkeit, versteckte Checks, Referenzlösungen), andere Sprache/Toolchain.
+
+**Codebase size & 320k context (EN).** v1 is TypeScript, ~21k LOC (≈203k o200k tokens in `src/`), deliberately too large to load whole into a 320k window next to an agent transcript; precise search wins, sloppy reading costs tokens. Roadmap: v2 Rust, v3 C#, v4 Assembly.
+
 ## Aufbau / Layout
 
 | Pfad / path | Inhalt / contents |
 |---|---|
-| `target/` | Das Zielprojekt **shopkeep**: Commerce-Backend + Storefront (TypeScript/Bun, keine Dependencies). 237 Module / ~11.9k LOC in `src/` (Backend 178 Dateien / 8.3k LOC, Frontend `src/web` 59 Dateien / 3.6k LOC + 1.7k LOC CSS), 321 Tests in < 1 s. Stand für jeden Lauf = Git-Tag `bench-base`. / Target project; every run starts from tag `bench-base`. |
+| `target/` | Das Zielprojekt **shopkeep**: Commerce-Backend + Storefront (TypeScript/Bun, keine Dependencies). 334 Module / ~21.1k LOC in `src/` (Backend 275 Dateien / 17.5k LOC in 30+ Bounded Contexts, Frontend `src/web` 59 Dateien / 3.6k LOC + 1.7k LOC CSS), 498 Tests in < 1 s. ≈ 203k o200k-Tokens TS in `src/` (+ 77k Tests ≈ 290k): der ganze Baum passt gerade NICHT mehr sinnvoll neben einen Agent-Verlauf in ein 320k-Kontextfenster. Stand für jeden Lauf = Git-Tag `bench-base`. / Target project (~21k LOC, ~203k o200k tokens of src); every run starts from tag `bench-base`. |
 | `prompts/NN-*.md` | Die 10 Aufgaben mit Frontmatter (`id`, `difficulty`, `checks`). Nur der Text unter dem Frontmatter geht an den Agenten. / Only the body goes to the agent. |
 | `checks/NN/` | Versteckte Tests, werden erst nach dem Agenten nach `tests/hidden/` kopiert. / Hidden tests, copied in after the agent finishes. |
 | `solutions/NN.patch` | Referenzlösungen (bestehen alle Checks). / Reference solutions. |
@@ -144,6 +150,6 @@ Wichtig: der Agent darf nur über `$BENCH_BASE_URL` gehen, sonst fehlen Tokens.
 - Alle Agenten starten vom selben Commit (`bench-base`); `checks/` liegt nie im Arbeitsverzeichnis.
 - Der omp-Adapter nutzt ein isoliertes Agent-Verzeichnis (keine Skills/Memory/Extensions des Users).
 - Tokens ≠ Kosten: Cache-Reads sind meist billiger; deshalb werden sie getrennt ausgewiesen.
-- `bench-base` zeigt auf die gewachsene Basis (237 Module). Die alte kleine Basis (11 Dateien) war `d2b24e7`
-  (`git tag -f bench-base d2b24e7` stellt sie wieder her). / Previous small base: `d2b24e7`.
+- `bench-base` zeigt auf die v1-Basis (334 Module, ~21k LOC). Frühere Basen: `2cc0af5` (237 Module, ~12k LOC) und
+  `d2b24e7` (11 Dateien); `git tag -f bench-base <sha>` stellt sie wieder her. / Previous bases: `2cc0af5`, `d2b24e7`.
 - Live-Läufe brauchen einen Gateway-Key in `/workspace/secrets/ai-gateway-omp-bench.key` (0600, nie committen).
