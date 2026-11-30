@@ -42,6 +42,18 @@ api_key = "..."
 
 A table value wins over the environment and the OpenCode config; anything the table leaves out falls back to them.
 
+**Precedence with the desktop settings path** (`HostConfig::from_settings` / `from_catalog` / `host_config`), per
+field (endpoint, key): the settings provider definition (key resolved through the credential store / OS keyring) >
+the registry `[providers."<id>"]` entry of the host registry > `MC_*` and provider environment variables > OpenCode
+config. A settings key reference that resolves to nothing falls through to the registry key. Errors never contain a
+key.
+
+**Import.** `RuntimeSettings::import_registry_providers(&registry) -> Result<ImportReport, RuntimeSettingsError>`
+copies registry providers that settings do not define yet into user settings: `base_url` goes into `config.toml`,
+the `api_key` goes into the credential store and `config.toml` only gets the `store:minimal-code/<id>` reference.
+Providers settings already define are skipped, so the call is idempotent. `ImportReport { imported, skipped }` holds
+provider ids only.
+
 ### Provider selection
 
 [`provider(spec)`](../crates/mc-runtime/src/provider.rs) resolves endpoint and key, then chooses:

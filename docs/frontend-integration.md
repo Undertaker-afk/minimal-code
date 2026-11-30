@@ -252,3 +252,13 @@ one to one.
    `SqliteChatStore::rename` is never overwritten: the store keeps it and the session sends no `ChatTitled`. The app
    only updates its UI from `ChatTitled`; it must not call `rename` for it, because `rename` marks a title as the
    user's own.
+9. **Provider config and "Import keys from models.local.toml".** The desktop path now sees the registry's
+   `[providers."<id>"]` tables (`models.toml` + git-ignored `models.local.toml`, from `load_registry`) with no extra
+   wiring, because `HostConfig::from_settings` reads them from the registry it is given. Per field (endpoint, key)
+   the order is: settings provider definition (key via the credential store) > registry `[providers]` entry > `MC_*`
+   env > OpenCode config. For a one-click import offer a button that calls
+   `RuntimeSettings::import_registry_providers(&registry)`: it creates settings providers (with `base_url`) for
+   registry providers not yet in settings and stores each key in the credential store, never in `config.toml`. It
+   returns `ImportReport { imported, skipped }` (provider ids only) and is idempotent, so it is safe to run again
+   after editing `models.local.toml`; providers already in settings are left alone (use `set_provider_api_key` to
+   rotate a key). Errors never contain a key.

@@ -30,9 +30,19 @@ use crate::{
     host::{HostConfig, ProjectCommandStore, ProjectStoreError},
     provider::{ProviderFactory, provider_with},
 };
+use mc_tokens::ProviderEntry;
 
 /// Service name under which the backend stores provider API keys.
 pub const CREDENTIAL_SERVICE: &str = "minimal-code";
+
+/// Result of [`RuntimeSettings::import_registry_providers`]; provider ids only, never keys.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportReport {
+    /// Providers newly defined in settings.
+    pub imported: Vec<String>,
+    /// Providers settings already define; left untouched.
+    pub skipped: Vec<String>,
+}
 
 /// Typed failures of the settings and credential API.
 #[derive(Debug, thiserror::Error)]
@@ -304,6 +314,43 @@ impl RuntimeSettings {
         })?)
     }
 
+    /// Import the registry's `[providers."<id>"]` tables (`models.toml` plus `models.local.toml`) into user
+    /// settings: for every registry provider id that settings do not define yet, add a provider definition with
+    /// the `base_url` and store its `api_key` in the credential store (config.toml only gets the
+    /// `store:` reference). Existing definitions are never touched, so the call is idempotent. The report lists
+    /// provider ids only.
+    pub fn import_registry_providers(&self, registry: &ModelRegistry) -> Result<ImportReport, RuntimeSettingsError> {
+        let settings = self.store.load()?;
+        let mut report = ImportReport::default();
+        let mut definitions = Vec::new();
+        for (id, entry) in &registry.providers {
+            if settings.providers.contains_key(id) {
+                report.skipped.push(id.clone());
+                continue;
+            }
+            let mut definition = ProviderDefinition {
+                base_url: entry.base_url.clone(),
+                ..Default::default()
+            };
+            if let Some(key) = entry.api_key.as_deref().filter(|k| !k.is_empty()) {
+                let reference = Self::provider_credential_ref(id);
+                self.credentials.save(&reference, &SecretString::new(key))?;
+                definition.api_key = Some(reference);
+            }
+            definitions.push((id.clone(), definition));
+            report.imported.push(id.clone());
+        }
+        if !definitions.is_empty() {
+            self.store.update(settings.revision, move |s| {
+                for (id, definition) in definitions {
+                    s.providers.entry(id).or_insert(definition);
+                }
+                Ok(())
+            })?;
+        }
+        Ok(report)
+    }
+
     /// Remove the provider's stored key and its `api_key` reference. Environment references are only unlinked.
     pub fn clear_provider_api_key(&self, provider_id: &str) -> Result<Settings, RuntimeSettingsError> {
         let settings = self.store.load()?;
@@ -351,6 +398,7 @@ impl HostConfig {
             .ok_or_else(|| RuntimeSettingsError::UnknownModel(effective.model.clone()))?
             .provider
             .clone();
+        let registry_providers = registry.providers.clone();
         let mut config = Self::new(root, registry, effective.model.clone());
         config.approve_commands = effective.permissions.allow_shell;
         config.allow_write = effective.permissions.allow_write;
@@ -359,6 +407,7 @@ impl HostConfig {
         config.providers = settings_provider_factory(
             effective.providers.clone(),
             effective.provider.clone().map(|id| (selected_provider, id)),
+            registry_providers,
             credentials.clone(),
         );
         Ok(config)
@@ -452,23 +501,44 @@ fn settings_provider<'a>(
     })
 }
 
-/// A [`ProviderFactory`] that takes endpoint and key from settings. Error text never contains a secret.
+/// A [`ProviderFactory`] that takes endpoint and key per field from, in order: the settings provider
+/// (key via the credential store), the registry `[providers]` entry, then `provider_with`'s environment and
+/// OpenCode fallbacks. Error text never contains a secret.
 pub(crate) fn settings_provider_factory(
     providers: BTreeMap<String, ProviderDefinition>,
     selected: Option<(String, String)>,
+    registry_providers: BTreeMap<String, ProviderEntry>,
     credentials: CredentialStore,
 ) -> ProviderFactory {
     Arc::new(move |spec| {
         let definition = settings_provider(&providers, selected.as_ref(), &spec.provider);
-        let endpoint = definition.and_then(|d| d.base_url.clone());
-        let key = match definition.and_then(|d| d.api_key.as_ref()) {
-            Some(reference) => credentials
-                .resolve(reference)
-                .map_err(|e| format!("provider `{}`: {e}", spec.provider))?,
-            None => None,
-        };
+        let (endpoint, key) = layered_endpoint_key(definition, registry_providers.get(&spec.provider), &credentials)
+            .map_err(|e| format!("provider `{}`: {e}", spec.provider))?;
         provider_with(spec, endpoint, key)
     })
+}
+
+/// Endpoint and key per field: settings definition (key via the store), else the registry entry; `None` leaves
+/// the environment and OpenCode fallbacks to `provider_with`.
+fn layered_endpoint_key(
+    definition: Option<&ProviderDefinition>,
+    entry: Option<&ProviderEntry>,
+    credentials: &CredentialStore,
+) -> Result<(Option<String>, Option<SecretString>), CredentialError> {
+    let endpoint = definition
+        .and_then(|d| d.base_url.clone())
+        .or_else(|| entry.and_then(|e| e.base_url.clone()));
+    let key = match definition.and_then(|d| d.api_key.as_ref()) {
+        Some(reference) => credentials.resolve(reference)?,
+        None => None,
+    }
+    .or_else(|| {
+        entry
+            .and_then(|e| e.api_key.clone())
+            .filter(|k| !k.is_empty())
+            .map(SecretString::new)
+    });
+    Ok((endpoint, key))
 }
 
 #[cfg(test)]
@@ -678,6 +748,7 @@ mod tests {
         let factory = settings_provider_factory(
             providers,
             Some(("prov-a".into(), "prov-a".into())),
+            BTreeMap::new(),
             store_with_env(&[("PROV_A_KEY", "sk-from-env")]),
         );
         let spec = registry().models["m1"].clone();
@@ -696,7 +767,7 @@ mod tests {
             },
         );
         let credentials = CredentialStore::unavailable("no secret service").with_env_lookup(|_| None);
-        let factory = settings_provider_factory(providers, None, credentials);
+        let factory = settings_provider_factory(providers, None, BTreeMap::new(), credentials);
         let spec = registry().models["m1"].clone();
         let Err(message) = factory(&spec) else {
             panic!("expected a missing-store error");
@@ -883,5 +954,115 @@ mod tests {
             .unwrap();
         assert!(!missing.1);
         assert_eq!(missing.0.revision, forgotten.0.revision);
+    }
+
+    fn entry(url: Option<&str>, key: Option<&str>) -> ProviderEntry {
+        ProviderEntry {
+            base_url: url.map(Into::into),
+            api_key: key.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn endpoint_and_key_precedence_settings_then_registry() {
+        let credentials = store_with_env(&[("PROV_A_KEY", "sk-settings")]);
+        let def = ProviderDefinition {
+            base_url: Some("http://settings/v1".into()),
+            api_key: Some(CredentialRef::env("PROV_A_KEY")),
+            ..Default::default()
+        };
+        let reg = entry(Some("http://registry/v1"), Some("sk-registry"));
+        let (url, key) = layered_endpoint_key(Some(&def), Some(&reg), &credentials).unwrap();
+        assert_eq!(url.as_deref(), Some("http://settings/v1"));
+        assert_eq!(key.unwrap().expose(), "sk-settings");
+
+        // Settings leave both unset: the registry entry fills them.
+        let bare = ProviderDefinition::default();
+        let (url, key) = layered_endpoint_key(Some(&bare), Some(&reg), &credentials).unwrap();
+        assert_eq!(url.as_deref(), Some("http://registry/v1"));
+        assert_eq!(key.unwrap().expose(), "sk-registry");
+
+        // A reference that resolves to nothing also falls through to the registry key.
+        let dangling = ProviderDefinition {
+            api_key: Some(CredentialRef::env("NOT_SET")),
+            ..Default::default()
+        };
+        let (_, key) = layered_endpoint_key(Some(&dangling), Some(&reg), &credentials).unwrap();
+        assert_eq!(key.unwrap().expose(), "sk-registry");
+
+        // Neither: None, so env / OpenCode apply inside provider_with.
+        let (url, key) = layered_endpoint_key(None, None, &credentials).unwrap();
+        assert!(url.is_none() && key.is_none());
+    }
+
+    #[test]
+    fn factory_builds_from_registry_providers_alone() {
+        let providers = BTreeMap::from([(
+            "prov-a".to_owned(),
+            entry(Some("http://127.0.0.1:9/v1"), Some("sk-reg")),
+        )]);
+        let factory = settings_provider_factory(BTreeMap::new(), None, providers, store_with_env(&[]));
+        assert!(factory(&registry().models["m1"]).is_ok());
+    }
+
+    #[test]
+    fn import_registry_providers_round_trip_is_idempotent_and_keeps_keys_out_of_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = runtime(dir.path(), store_with_env(&[]));
+        seed(&runtime);
+        let mut reg = registry();
+        reg.providers
+            .insert("prov-a".into(), entry(Some("http://other/v1"), Some("sk-ignored")));
+        reg.providers
+            .insert("prov-c".into(), entry(Some("http://c/v1"), Some("sk-secret-import")));
+        reg.providers.insert("prov-d".into(), entry(Some("http://d/v1"), None));
+
+        let report = runtime.import_registry_providers(&reg).unwrap();
+        assert_eq!(report.imported, vec!["prov-c", "prov-d"]);
+        assert_eq!(report.skipped, vec!["prov-a"]);
+        assert!(!format!("{report:?}").contains("sk-"));
+
+        let settings = runtime.load().unwrap();
+        assert_eq!(settings.providers["prov-c"].base_url.as_deref(), Some("http://c/v1"));
+        assert_eq!(settings.providers["prov-d"].api_key, None);
+        assert_eq!(
+            settings.providers["prov-a"].base_url.as_deref(),
+            Some("http://127.0.0.1:9/v1"),
+            "existing definitions are untouched"
+        );
+        assert_eq!(
+            runtime.provider_api_key("prov-c").unwrap().unwrap().expose(),
+            "sk-secret-import"
+        );
+        let on_disk = fs::read_to_string(dir.path().join("config").join("config.toml")).unwrap();
+        assert!(
+            !on_disk.contains("sk-secret-import") && !on_disk.contains("sk-ignored"),
+            "{on_disk}"
+        );
+        assert!(!format!("{settings:?}").contains("sk-secret-import"));
+
+        let revision = settings.revision;
+        let again = runtime.import_registry_providers(&reg).unwrap();
+        assert!(again.imported.is_empty());
+        assert_eq!(again.skipped, vec!["prov-a", "prov-c", "prov-d"]);
+        assert_eq!(
+            runtime.load().unwrap().revision,
+            revision,
+            "no write when nothing to import"
+        );
+    }
+
+    #[test]
+    fn import_error_text_has_no_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let credentials = CredentialStore::unavailable("no secret service").with_env_lookup(|_| None);
+        let runtime = runtime(dir.path(), credentials);
+        seed(&runtime);
+        let mut reg = registry();
+        reg.providers
+            .insert("prov-c".into(), entry(Some("http://c/v1"), Some("sk-secret-err")));
+        let err = runtime.import_registry_providers(&reg).unwrap_err();
+        assert!(!err.to_string().contains("sk-secret-err") && !format!("{err:?}").contains("sk-secret-err"));
+        assert!(!runtime.load().unwrap().providers.contains_key("prov-c"));
     }
 }
