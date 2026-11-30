@@ -332,6 +332,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_tool_keeps_echo_output() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tool = RunTool::new(dir.path())
+            .expect("session")
+            .with_approval(Arc::new(AllowAll));
+        let result = tool
+            .execute(
+                json!({"cmd":"echo scripted-ok", "timeout_ms":60000}),
+                ToolCtx::detached("c1"),
+            )
+            .await;
+        assert!(result.text.contains("scripted-ok"), "{}", result.text);
+    }
+
+    #[tokio::test]
     async fn denial_and_unknown_job_are_not_exit_codes() {
         let dir = tempfile::tempdir().expect("tempdir");
         let denied = RunTool::new(dir.path())
