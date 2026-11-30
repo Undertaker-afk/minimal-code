@@ -61,7 +61,11 @@ impl App {
             .rounded(px(radius::FULL))
             .size(px(control::ROUND_SMALL))
             .icon(if running { IconName::Square } else { IconName::ArrowUp })
-            .tooltip(if running { "Stop run" } else { "Send (Enter)" })
+            .tooltip(if running {
+                "Stop run".to_owned()
+            } else {
+                format!("Send ({})", self.send_key.label())
+            })
             .disabled(!running && is_empty)
             .on_click(cx.listener(move |this, _, window, cx| {
                 if this.chats.active_id() != target {

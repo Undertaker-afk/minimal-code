@@ -4,6 +4,7 @@ use crate::activity::Activity;
 use crate::approval::{Approval, Decision};
 use crate::changes::ChangedFile;
 use crate::run::{FinishReason, ToolCall, ToolState};
+use gpui_kit::SharedString;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -48,7 +49,8 @@ pub enum Author {
 
 pub struct Message {
     pub author: Author,
-    pub text: String,
+    /// Shared, so handing it to a view each frame does not copy it.
+    pub text: SharedString,
     /// Names of the files sent with a user's message.
     pub files: Vec<String>,
 }
@@ -57,7 +59,7 @@ impl Message {
     pub fn approval(request: Approval) -> Self {
         Self {
             author: Author::Approval(request),
-            text: String::new(),
+            text: SharedString::default(),
             files: Vec::new(),
         }
     }
@@ -65,7 +67,7 @@ impl Message {
     pub fn changes() -> Self {
         Self {
             author: Author::Changes,
-            text: String::new(),
+            text: SharedString::default(),
             files: Vec::new(),
         }
     }
@@ -73,7 +75,7 @@ impl Message {
     pub fn tool(call: ToolCall) -> Self {
         Self {
             author: Author::Tool(call),
-            text: String::new(),
+            text: SharedString::default(),
             files: Vec::new(),
         }
     }
@@ -81,7 +83,7 @@ impl Message {
     pub fn finished(reason: FinishReason) -> Self {
         Self {
             author: Author::Finished(reason, SystemTime::now()),
-            text: String::new(),
+            text: SharedString::default(),
             files: Vec::new(),
         }
     }
@@ -90,7 +92,7 @@ impl Message {
     pub fn activity(kind: Activity, text: &str) -> Self {
         Self {
             author: Author::Activity(kind),
-            text: text.to_string(),
+            text: text.to_string().into(),
             files: Vec::new(),
         }
     }
@@ -98,7 +100,7 @@ impl Message {
     pub fn user(text: &str) -> Self {
         Self {
             author: Author::User,
-            text: text.to_string(),
+            text: text.to_string().into(),
             files: Vec::new(),
         }
     }
@@ -107,7 +109,7 @@ impl Message {
     pub fn assistant(text: &str) -> Self {
         Self {
             author: Author::Assistant,
-            text: text.to_string(),
+            text: text.to_string().into(),
             files: Vec::new(),
         }
     }
@@ -270,20 +272,27 @@ pub struct ProjectGroup<'a> {
 }
 
 impl<'a> ProjectGroup<'a> {
-    /// The chats to list. A short list gives its last place to the open chat
-    /// if that one comes later.
+    /// The chats to list, in their order. A short list always has the open
+    /// chat and those waiting for an approval, even beyond its limit; the
+    /// newest others fill the remaining places.
     pub fn shown(&self, active: Option<ChatId>) -> Vec<&'a Chat> {
         if self.show_all || self.chats.len() <= PROJECT_CHAT_LIMIT {
             return self.chats.clone();
         }
-        let mut shown = self.chats[..PROJECT_CHAT_LIMIT].to_vec();
-        if let Some(&open) = self.chats[PROJECT_CHAT_LIMIT..]
+        let must = |chat: &Chat| Some(chat.id) == active || chat.status() == Some(ChatStatus::WaitingForApproval);
+        let mut room = PROJECT_CHAT_LIMIT.saturating_sub(self.chats.iter().filter(|chat| must(chat)).count());
+        self.chats
             .iter()
-            .find(|chat| Some(chat.id) == active)
-        {
-            shown[PROJECT_CHAT_LIMIT - 1] = open;
-        }
-        shown
+            .copied()
+            .filter(|chat| {
+                if must(chat) {
+                    return true;
+                }
+                let fits = room > 0;
+                room = room.saturating_sub(1);
+                fits
+            })
+            .collect()
     }
 }
 
@@ -314,7 +323,7 @@ impl Chats {
         chats
     }
 
-    fn push(&mut self, mut chat: Chat) {
+    pub(crate) fn push(&mut self, mut chat: Chat) {
         chat.id = ChatId(self.next_id);
         self.next_id += 1;
         let id = chat.id;
@@ -670,6 +679,39 @@ mod tests {
             work_summary(calls).as_deref(),
             Some("Worked: read 1 path, ran 1 command")
         );
+    }
+
+    #[test]
+    fn a_short_project_list_never_hides_the_open_or_a_waiting_chat() {
+        use super::{Message, PROJECT_CHAT_LIMIT};
+        use crate::approval::Approval;
+
+        let waiting = |title: &str| {
+            let mut chat = Chat::titled(title, vec![Message::approval(Approval::new("cargo test", "."))]);
+            chat.active_run = Some(0);
+            chat
+        };
+        let plain = |title: &str| Chat::titled(title, Vec::new());
+        // Oldest first; the group lists them newest first.
+        let mut list = vec![waiting("old wait"), plain("open")];
+        list.extend((0..7).map(|n| plain(&n.to_string())));
+        let mut chats = Chats::with(list);
+        chats.select(ChatId(1));
+        let titles = |chats: &Chats| -> Vec<String> {
+            let groups = chats.project_groups();
+            let shown = groups[0].shown(chats.active_id());
+            shown.iter().map(|chat| chat.title.clone()).collect()
+        };
+        assert_eq!(titles(&chats), ["6", "5", "4", "3", "open", "old wait"]);
+
+        // More waiting chats than places: all of them show.
+        for _ in 0..PROJECT_CHAT_LIMIT {
+            chats.push(waiting("new wait"));
+        }
+        chats.select(ChatId(1));
+        let shown = titles(&chats);
+        assert_eq!(shown.len(), PROJECT_CHAT_LIMIT + 2);
+        assert_eq!(shown[PROJECT_CHAT_LIMIT..], ["open", "old wait"]);
     }
 
     #[test]

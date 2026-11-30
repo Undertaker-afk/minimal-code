@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use gpui_kit::base::SelectableText;
 use gpui_kit::component::{
     IconName,
     button::{Button, ButtonVariants as _},
@@ -111,7 +112,7 @@ impl App {
             Author::Approval(request) => self.approval_card(chat_id, start, request, cx),
             Author::Changes => self.changes_card(chat_id, &chat.changes, cx),
             Author::Finished(reason, ended) => crate::run_view::outcome_row(id, reason, *ended, colors),
-            Author::Activity(kind) => crate::run_view::activity_line(id, *kind, group[0].text.clone(), window, cx),
+            Author::Activity(kind) => crate::run_view::activity_line(id, *kind, group[0].text.to_string(), window, cx),
             _ => {
                 let expanded = chat.expanded_messages.contains(&start);
                 message_row(id, chat_id, start, &group[0], expanded, window, cx)
@@ -324,7 +325,9 @@ fn redraw(window: &mut Window) {
 /// about as many characters as fill them.
 fn is_long(text: &str) -> bool {
     const CHARS_PER_LINE: usize = 80;
-    text.lines().count() > MESSAGE_PREVIEW_LINES || text.chars().count() > MESSAGE_PREVIEW_LINES * CHARS_PER_LINE
+    // Runs every frame, so it stops at the limit instead of reading all of it.
+    text.lines().nth(MESSAGE_PREVIEW_LINES).is_some()
+        || text.chars().nth(MESSAGE_PREVIEW_LINES * CHARS_PER_LINE).is_some()
 }
 
 /// The user's messages sit in a box on the right; replies run along the left.
@@ -386,7 +389,11 @@ fn message_row(
                             this.child(
                                 div()
                                     .when(long && !expanded, |this| this.line_clamp(MESSAGE_PREVIEW_LINES))
-                                    .child(message.text.clone()),
+                                    // Selectable and copyable like a reply.
+                                    .child(SelectableText::new(
+                                        SharedString::from(format!("{id}-text")),
+                                        message.text.clone(),
+                                    )),
                             )
                         }),
                 )
@@ -402,42 +409,123 @@ fn message_row(
                 })
         }
         // Replies are Markdown; fenced code is highlighted by its language.
-        Author::Assistant => div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(
-                TextView::markdown(id.clone(), message.text.clone())
-                    .selectable(true)
-                    // Replies can carry text from anywhere: only web links open.
-                    .on_link_click(|url, event, _, cx| {
-                        if is_web_link(url) && !event.is_right_click() {
-                            cx.open_url(url);
-                        }
-                    })
-                    .code_block_actions(|block, _, cx| {
-                        let code = block.code();
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(space::S2))
-                            .pl(px(space::S2))
-                            .text_size(px(text::XS))
-                            .text_color(palette(cx).text_muted)
-                            .children(block.lang())
-                            // The code itself tells the copy buttons apart.
-                            .child(Clipboard::new(SharedString::from(format!("copy-{code}"))).value(code))
-                    }),
-            )
-            // The Markdown as written.
-            .child(div().flex().child(copy("Copy reply", window, cx))),
+        Author::Assistant => {
+            let copy_id = SharedString::from(format!("{id}-code"));
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(
+                    TextView::markdown(id.clone(), message.text.clone())
+                        .selectable(true)
+                        // Replies can carry text from anywhere: only web links open.
+                        .on_link_click(|url, event, _, cx| {
+                            if is_web_link(url) && !event.is_right_click() {
+                                cx.open_url(url);
+                            }
+                        })
+                        .code_block_actions(move |block, _, cx| {
+                            let code = block.code();
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(space::S2))
+                                .pl(px(space::S2))
+                                .text_size(px(text::XS))
+                                .text_color(palette(cx).text_muted)
+                                .children(block.lang())
+                                // The library scopes this ID to the code block. An ID made
+                                // from the code would copy all of it every frame.
+                                .child(Clipboard::new(copy_id.clone()).value(code))
+                        }),
+                )
+                // The Markdown as written.
+                .child(div().flex().child(copy("Copy reply", window, cx)))
+        }
         _ => unreachable!("these entries have their own views"),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Row, changed_rows, is_web_link};
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    use super::{Row, changed_rows, is_long, is_web_link, rows};
+    use crate::chat::{Author, Chat, Message};
+    use crate::run::{ToolCall, ToolState};
+
+    #[test]
+    fn a_reply_never_joins_a_tool_group() {
+        let tool = |id: &str| {
+            Message::tool(ToolCall {
+                id: id.into(),
+                name: "read".into(),
+                summary: String::new(),
+                arguments: String::new(),
+                output: String::new(),
+                exit_code: None,
+                state: ToolState::Succeeded,
+                expanded: false,
+            })
+        };
+        let chat = Chat::titled("t", vec![tool("a"), tool("b"), Message::assistant("text"), tool("c")]);
+        let spans: Vec<_> = rows(&chat, false).iter().map(|row| (row.start, row.len)).collect();
+        assert_eq!(spans, [(0, 2), (2, 1), (3, 1)]);
+    }
+
+    #[test]
+    fn long_means_more_than_the_preview_shows() {
+        assert!(!is_long(&"line\n".repeat(6)));
+        assert!(is_long(&"line\n".repeat(7)));
+        assert!(!is_long(&"x".repeat(480)));
+        assert!(is_long(&"x".repeat(481)));
+    }
+
+    /// Checks the `--long` mock and prints what work over the whole chat costs:
+    /// `cargo test -p mc-frontend long_chat -- --nocapture`.
+    /// The times are only printed; a limit would fail on slow machines.
+    #[test]
+    fn the_long_chat_mock_is_long_and_reports_its_frame_work() {
+        let chat = crate::mock::long_chat();
+        let count =
+            |wanted: fn(&Author) -> bool| chat.messages.iter().filter(|message| wanted(&message.author)).count();
+        let tools = count(|author| matches!(author, Author::Tool(_)));
+        let largest = chat.messages.iter().map(|message| message.text.len()).max().unwrap();
+        let text: usize = chat.search_terms().map(str::len).sum();
+        assert!(chat.messages.len() >= 2000);
+        assert!(tools >= 1000);
+        assert!(largest >= 150_000);
+
+        const FRAMES: u32 = 100;
+        let old = rows(&chat, false);
+        let started = Instant::now();
+        for _ in 0..FRAMES {
+            let new = rows(black_box(&chat), false);
+            assert_eq!(changed_rows(black_box(&old), &new), None);
+        }
+        let per_frame = started.elapsed() / FRAMES;
+        let started = Instant::now();
+        for _ in 0..FRAMES {
+            black_box(black_box(&chat).status());
+            black_box(black_box(&chat).live_step());
+        }
+        let status = started.elapsed() / FRAMES;
+        // What the library does per redraw while Ctrl+K has a query typed.
+        let started = Instant::now();
+        black_box(
+            chat.search_terms()
+                .any(|term| term.to_lowercase().contains("not in there")),
+        );
+        let search = started.elapsed();
+        eprintln!(
+            "{} messages, {} rows, {tools} tool calls, {text} bytes searched, largest reply {largest} bytes\n\
+             rows + changed_rows: {per_frame:?} per frame; status + live_step: {status:?}; \
+             one Ctrl+K filter pass: {search:?}",
+            chat.messages.len(),
+            old.len(),
+        );
+    }
 
     #[test]
     fn only_changed_rows_are_replaced() {

@@ -17,6 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::App;
+use crate::shortcuts::SendKey;
 use crate::theme::{
     self, Palette, SETTINGS_CONTENT_WIDTH, SETTINGS_FIELD_WIDTH, SETTINGS_MAX_HEIGHT, SETTINGS_MAX_WIDTH,
     SETTINGS_NAV_WIDTH, SETTINGS_STACK_BELOW, control, palette, radius, space, text,
@@ -30,6 +31,8 @@ const API_KEY: &str = "API key";
 const MODEL: &str = "Model name";
 const THEME_SECTION: &str = "Color theme";
 const PROVIDER_SECTION: &str = "Provider connection";
+const SEND_KEY: &str = "Send message with";
+const CHAT_SECTION: &str = "Message input";
 
 // No Debug: the key must not end up in a log.
 #[derive(Default, PartialEq)]
@@ -62,15 +65,17 @@ impl Settings {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Category {
     Appearance,
+    Chat,
     Providers,
 }
 
 impl Category {
-    const ALL: [Self; 2] = [Self::Appearance, Self::Providers];
+    const ALL: [Self; 3] = [Self::Appearance, Self::Chat, Self::Providers];
 
     fn label(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
+            Self::Chat => "Chat",
             Self::Providers => "Providers",
         }
     }
@@ -78,6 +83,7 @@ impl Category {
     fn icon(self) -> IconName {
         match self {
             Self::Appearance => IconName::Palette,
+            Self::Chat => IconName::ArrowUp,
             Self::Providers => IconName::Bot,
         }
     }
@@ -86,15 +92,18 @@ impl Category {
         let titles: &[_] = match self {
             // The options are searchable too.
             Self::Appearance => &[THEME_SECTION, THEME, "Dark", "Light"],
+            Self::Chat => &[CHAT_SECTION, SEND_KEY],
             Self::Providers => &[PROVIDER_SECTION, PROVIDER, CATALOG_MODEL, BASE_URL, API_KEY, MODEL],
         };
         titles.iter().any(|title| self.shows(query, title))
+            || self == Self::Chat && SendKey::ALL.iter().any(|key| self.shows(query, &key.label()))
     }
 
     /// A match on the category or its heading shows all of its rows.
     fn shows(self, query: &str, title: &str) -> bool {
         let heading = match self {
             Self::Appearance => THEME_SECTION,
+            Self::Chat => CHAT_SECTION,
             Self::Providers => PROVIDER_SECTION,
         };
         [self.label(), heading, title]
@@ -476,6 +485,38 @@ impl SettingsView {
         )))
     }
 
+    /// Applies at once, like the theme.
+    fn chat(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
+        let colors = palette(cx);
+        let chosen = self.app.read(cx).send_key;
+        let buttons = div().flex().gap(px(space::S2)).children(SendKey::ALL.map(|choice| {
+            let label = SharedString::from(choice.label());
+            // The chosen key is the filled button, like the chosen theme.
+            let button = Button::new(label.clone());
+            let button = if choice == chosen {
+                button.primary()
+            } else {
+                button.outline()
+            };
+            button
+                .toggled(choice == chosen)
+                .h(px(control::ROW))
+                .px(px(space::S3))
+                .label(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.app.update(cx, |app, cx| app.set_send_key(choice, cx));
+                    cx.notify();
+                }))
+        }));
+        section(CHAT_SECTION, colors).child(card(colors).child(setting_row(
+            SEND_KEY,
+            format!("{} starts a new line.", chosen.new_line_label()),
+            buttons,
+            narrow,
+            colors,
+        )))
+    }
+
     /// The Models.dev pickers; manual entry below works in every state.
     fn catalog_rows(&self, cx: &mut Context<Self>) -> Vec<(&'static str, SharedString, AnyElement)> {
         let (description, control) = match cx.try_global::<Catalog>() {
@@ -726,6 +767,7 @@ impl Render for SettingsView {
         let narrow = dialog_size(window).width - px(SETTINGS_NAV_WIDTH) < px(SETTINGS_STACK_BELOW);
         let content = match active {
             Some(Category::Appearance) => self.appearance(narrow, cx),
+            Some(Category::Chat) => self.chat(narrow, cx),
             Some(Category::Providers) => self.providers(&query, narrow, cx),
             None => caption("No matching settings.", colors),
         };
@@ -922,6 +964,15 @@ mod tests {
         assert!(saved.differs_from("h", "", ""));
         assert!(saved.differs_from("", "k", ""));
         assert!(saved.differs_from("", "", "m"));
+    }
+
+    #[test]
+    fn the_send_key_is_searchable_by_title_and_option() {
+        for query in ["chat", "send message", "message input", "enter"] {
+            assert!(Category::Chat.matches(query), "{query}");
+            assert!(!Category::Providers.matches(query), "{query}");
+        }
+        assert!(!Category::Chat.matches("api key"));
     }
 
     #[test]

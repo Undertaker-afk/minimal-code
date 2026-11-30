@@ -67,6 +67,15 @@ fn status_name(status: ChatStatus) -> &'static str {
     }
 }
 
+/// The muted text at the end of a chat's row. A chat that waits for an
+/// approval says so in place of its age, which keeps room for the title.
+fn row_end(status: Option<ChatStatus>, updated: SystemTime, now: SystemTime) -> String {
+    match status {
+        Some(ChatStatus::WaitingForApproval) => "Approval".into(),
+        _ => age_label(updated, now),
+    }
+}
+
 /// The full title only if the row cut it, followed by the status.
 fn tooltip_text(title: &str, shown: &str, status: Option<&str>) -> Option<String> {
     match (shown != title, status) {
@@ -272,10 +281,13 @@ impl App {
         let mut rows = Vec::new();
         let mut more = None;
         if !group.collapsed {
-            for chat in group.shown(self.chats.active_id()) {
+            let shown = group.shown(self.chats.active_id());
+            // Nothing to offer when waiting chats already make the list whole.
+            let hides = shown.len() < group.chats.len();
+            for chat in shown {
                 rows.push(self.chat_row(chat, now, window, cx));
             }
-            if group.chats.len() > PROJECT_CHAT_LIMIT {
+            if group.chats.len() > PROJECT_CHAT_LIMIT && (hides || group.show_all) {
                 more = Some(show_more_row(group.folder.map(ToOwned::to_owned), group.show_all, cx));
             }
         }
@@ -313,7 +325,9 @@ impl App {
             .clone();
         let show_actions = active || row_focus.contains_focused(window, cx);
         let hover_group = SharedString::from(format!("chat-row-{}", id.0));
-        let status_name = self.shown_status(chat).map(status_name);
+        let status = self.shown_status(chat);
+        let row_end = row_end(status, chat.updated, now);
+        let status_name = status.map(status_name);
         let accessibility_label = match status_name {
             Some(status) => format!("{}, {status}", chat.title),
             None => chat.title.clone(),
@@ -383,7 +397,7 @@ impl App {
                                             .flex_shrink_0()
                                             .text_size(px(text::XS))
                                             .text_color(colors.text_muted)
-                                            .child(age_label(chat.updated, now)),
+                                            .child(row_end),
                                     ),
                             )
                             .on_click(cx.listener(move |this, _, window, cx| this.open_chat(id, window, cx))),
@@ -509,7 +523,7 @@ fn chat_menu(menu: PopupMenu, id: ChatId, pinned: bool, owner: &Entity<App>) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{age_label, tooltip_text};
+    use super::{ChatStatus, age_label, row_end, tooltip_text};
     use std::time::{Duration, UNIX_EPOCH};
 
     #[test]
@@ -528,6 +542,18 @@ mod tests {
             assert_eq!(age_label(then, then + Duration::from_secs(seconds)), label);
         }
         assert_eq!(age_label(then, UNIX_EPOCH), "now");
+    }
+
+    #[test]
+    fn only_a_waiting_chat_replaces_its_age() {
+        let now = UNIX_EPOCH + Duration::from_secs(300);
+        assert_eq!(
+            row_end(Some(ChatStatus::WaitingForApproval), UNIX_EPOCH, now),
+            "Approval"
+        );
+        for status in [None, Some(ChatStatus::Running), Some(ChatStatus::Failed)] {
+            assert_eq!(row_end(status, UNIX_EPOCH, now), "5m");
+        }
     }
 
     #[test]

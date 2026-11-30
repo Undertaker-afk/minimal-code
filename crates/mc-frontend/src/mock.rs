@@ -246,6 +246,55 @@ pub fn chats() -> Chats {
     ])
 }
 
+/// About 2000 made-up messages to check performance with `--mock --long`:
+/// long replies, code blocks, many tool calls and one very large reply.
+pub fn long_chat() -> Chat {
+    const TURNS: usize = 200;
+    // Near the end, so a short scroll up reaches it.
+    const HUGE_TURN: usize = TURNS - 10;
+    let paragraph = "This is made-up mock text that only fills the transcript. It talks about \
+                     parsers, tests and build times without meaning anything. ";
+    let reply = |turn: usize, parts: usize| {
+        let mut text = format!("**Mock reply {turn}** with `inline code`.\n\n");
+        for part in 0..parts {
+            text.push_str(&format!(
+                "{}\n\n```rust\n// Mock code {turn}.{part}\nfn mock_{turn}_{part}(input: &str) -> usize {{\n    \
+                 input.split_whitespace().count()\n}}\n```\n\n",
+                paragraph.repeat(4)
+            ));
+        }
+        text
+    };
+    let mut messages = Vec::new();
+    for turn in 0..TURNS {
+        messages.push(Message::user(&format!("Mock question {turn}: what happens next?")));
+        for step in 0..2 {
+            for (call, name) in ["read", "run", "edit"].into_iter().enumerate() {
+                messages.push(Message::tool(ToolCall {
+                    id: format!("long-{turn}-{step}-{call}"),
+                    name: name.into(),
+                    summary: format!("src/mock_{turn}.rs"),
+                    arguments: format!("{{\"mock\":{turn}}}"),
+                    output: "mock output line\n".repeat(20),
+                    exit_code: (name == "run").then_some(0),
+                    state: ToolState::Succeeded,
+                    expanded: false,
+                }));
+            }
+            let parts = match step {
+                1 if turn == HUGE_TURN => 300,
+                1 if turn % 10 == 0 => 8,
+                _ => step,
+            };
+            messages.push(Message::assistant(&reply(turn, parts)));
+        }
+        messages.push(Message::finished(FinishReason::Done));
+    }
+    let mut chat = Chat::titled("Mock: very long chat (made-up data)", messages);
+    chat.project_folder = Some("projects/long-mock".into());
+    chat
+}
+
 fn chat(title: &str, folder: Option<&str>, messages: Vec<Message>) -> Chat {
     let mut chat = Chat::titled(title, messages);
     chat.project_folder = folder.map(Into::into);

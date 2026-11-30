@@ -43,7 +43,8 @@ const DARK: Palette = Palette {
     surface: gray(0.035, 1.),
     raised: gray(0.11, 1.),
     hover: gray(0.15, 1.),
-    text: gray(0.96, 1.),
+    // Softer than white, so long reading does not glare.
+    text: gray(0.87, 1.),
     text_muted: gray(0.68, 1.),
     border: gray(1., 0.08),
     border_strong: gray(1., 0.35),

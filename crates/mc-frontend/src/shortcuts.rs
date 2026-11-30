@@ -25,6 +25,43 @@ pub const SEARCH: &str = primary!("k");
 pub const SETTINGS: &str = primary!(",");
 pub const TOGGLE_SIDEBAR: &str = primary!("b");
 
+/// Which key sends the message. The input component always treats
+/// Cmd/Ctrl+Enter as "submit, no new line".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SendKey {
+    #[default]
+    Enter,
+    PrimaryEnter,
+}
+
+impl SendKey {
+    pub const ALL: [Self; 2] = [Self::Enter, Self::PrimaryEnter];
+
+    /// The name of the key that sends.
+    pub fn label(self) -> String {
+        label(match self {
+            Self::Enter => "enter",
+            Self::PrimaryEnter => primary!("enter"),
+        })
+    }
+
+    /// The name of the key that starts a new line.
+    pub fn new_line_label(self) -> String {
+        label(match self {
+            Self::Enter => "shift-enter",
+            Self::PrimaryEnter => "enter",
+        })
+    }
+
+    /// Whether this press of Enter sends.
+    pub fn sends(self, secondary: bool, shift: bool) -> bool {
+        match self {
+            Self::Enter => !shift,
+            Self::PrimaryEnter => secondary,
+        }
+    }
+}
+
 pub fn bindings() -> [KeyBinding; 4] {
     [
         KeyBinding::new(NEW_CHAT, NewChat, None),
@@ -50,7 +87,23 @@ pub fn hint(keys: &'static str) -> Kbd {
 
 #[cfg(test)]
 mod tests {
-    use super::{NEW_CHAT, SEARCH, SETTINGS, TOGGLE_SIDEBAR, bindings, label};
+    use super::{NEW_CHAT, SEARCH, SETTINGS, SendKey, TOGGLE_SIDEBAR, bindings, label};
+
+    #[test]
+    fn only_the_chosen_send_key_sends() {
+        // (secondary, shift): Enter, Shift+Enter, Cmd/Ctrl+Enter
+        let presses = [(false, false), (false, true), (true, false)];
+        let sends = |key: SendKey| presses.map(|(secondary, shift)| key.sends(secondary, shift));
+        assert_eq!(SendKey::default(), SendKey::Enter);
+        assert_eq!(sends(SendKey::Enter), [true, false, true]);
+        assert_eq!(sends(SendKey::PrimaryEnter), [false, false, true]);
+        let expected = if cfg!(target_os = "macos") {
+            ["\u{23ce}", "\u{2318}\u{23ce}"]
+        } else {
+            ["Enter", "Ctrl+Enter"]
+        };
+        assert_eq!(SendKey::ALL.map(SendKey::label), expected);
+    }
 
     #[test]
     fn shortcuts_use_the_platforms_main_modifier_in_bindings_and_labels() {

@@ -142,6 +142,8 @@ fn palette_item(
 
 struct App {
     settings: settings::Settings,
+    /// Applies at once, like the theme.
+    send_key: shortcuts::SendKey,
     chats: Chats,
     prompt: Entity<TextareaState>,
     focus: FocusHandle,
@@ -164,19 +166,22 @@ impl App {
         let prompt = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
-                // Enter sends, Shift+Enter starts a new line.
+                // Enter sends, Shift+Enter starts a new line; see `set_send_key`.
                 .submit_on_enter(true)
         });
         // Redraw on every change so the send button follows the text.
         cx.observe(&prompt, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&prompt, window, |this, _, event, window, cx| {
-            if let InputEvent::PressEnter { shift: false, .. } = event {
+            if let InputEvent::PressEnter { secondary, shift } = *event
+                && this.send_key.sends(secondary, shift)
+            {
                 this.send(window, cx);
             }
         })
         .detach();
         let mut app = Self {
             settings: settings::Settings::default(),
+            send_key: shortcuts::SendKey::default(),
             chats,
             prompt,
             focus: cx.focus_handle(),
@@ -215,6 +220,15 @@ impl App {
             state.set_auto_grow(rows, 8, cx);
             state.focus(window, cx);
         });
+        cx.notify();
+    }
+
+    fn set_send_key(&mut self, key: shortcuts::SendKey, cx: &mut Context<Self>) {
+        self.send_key = key;
+        // Off, plain Enter starts a new line and Cmd/Ctrl+Enter still submits.
+        let enter_sends = key == shortcuts::SendKey::Enter;
+        self.prompt
+            .update(cx, |state, cx| state.set_submit_on_enter(enter_sends, cx));
         cx.notify();
     }
 
@@ -665,8 +679,10 @@ fn main() {
         })
         .detach();
 
-        // `--mock` fills the app with made-up chats to review the design.
+        // `--mock` fills the app with made-up chats to review the design;
+        // `--long` adds a very long one to check performance.
         let mock = std::env::args().any(|arg| arg == "--mock");
+        let long = std::env::args().any(|arg| arg == "--long");
         let show_settings = has_option("--show", "settings");
         let show_diff = mock && has_option("--show", "diff");
         let options = WindowOptions {
@@ -675,7 +691,11 @@ fn main() {
         };
         open_window(options, cx, move |window, cx| {
             window.set_window_title("minimal code");
-            let chats = if mock { mock::chats() } else { Chats::default() };
+            let mut chats = if mock { mock::chats() } else { Chats::default() };
+            if mock && long {
+                // Added last, so it is the open chat.
+                chats.push(mock::long_chat());
+            }
             let app = cx.new(|cx| App::new(chats, window, cx));
             if show_settings {
                 let app = app.clone();

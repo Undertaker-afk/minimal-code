@@ -19,7 +19,7 @@ use crate::{App, activity};
 /// reachable with Tab, not only on hover.
 pub(crate) fn copy_button(
     id: SharedString,
-    value: String,
+    value: SharedString,
     label: Option<&'static str>,
     name: &'static str,
     window: &mut Window,
@@ -45,7 +45,7 @@ pub(crate) fn copy_button(
                 .children(label),
         )
         .on_click(move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+            cx.write_to_clipboard(ClipboardItem::new_string(value.to_string()));
             copied.update(cx, |copied, cx| {
                 *copied = true;
                 cx.notify();
@@ -287,7 +287,7 @@ impl App {
                                 // The full output, not the shortened view.
                                 this.child(copy_button(
                                     format!("{id}-copy").into(),
-                                    call.output.clone(),
+                                    call.output.clone().into(),
                                     Some("Copy output"),
                                     "Copy output",
                                     window,
