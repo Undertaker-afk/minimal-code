@@ -16,6 +16,23 @@ unsafe_code = "warn"
 [profile.release]
 lto = "thin"
 
+# The vault's crypto is unusably slow unoptimised (Argon2id at 64 MiB, Falcon, ML-KEM); optimise it in dev and
+# test builds too.
+[profile.dev.package]
+argon2 = { opt-level = 3 }
+blake2 = { opt-level = 3 }
+fn-dsa-comm = { opt-level = 3 }
+fn-dsa-kgen = { opt-level = 3 }
+fn-dsa-sign = { opt-level = 3 }
+fn-dsa-vrfy = { opt-level = 3 }
+ml-kem = { opt-level = 3 }
+module-lattice = { opt-level = 3 }
+sha3 = { opt-level = 3 }
+keccak = { opt-level = 3 }
+chacha20 = { opt-level = 3 }
+poly1305 = { opt-level = 3 }
+curve25519-dalek = { opt-level = 3 }
+
 # minimal-code backdrop blur: the Windows renderer with a real frosted-glass
 # blur behind the input field. What changed and how to update: vendor/README.md.
 [patch.crates-io]

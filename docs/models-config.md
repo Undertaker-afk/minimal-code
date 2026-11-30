@@ -68,7 +68,8 @@ Resolution order (first hit wins) is deliberately simple:
 
 - endpoint: `[providers]` `base_url`, then provider-specific `MC_ANTHROPIC_BASE_URL` / `MC_OPENAI_BASE_URL`, then generic `MC_BASE_URL`, then
   `baseURL` from the OpenCode config;
-- key: `[providers]` `api_key`, then generic `MC_API_KEY`, then provider-specific `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `TNT_FLO_API_KEY`,
+- key: `[providers]` `api_key`, then the encrypted [vault](vault.md) entry named after the provider (opt-in: only
+  when a vault is unlocked, e.g. `MC_VAULT_PASSPHRASE` is set and the vault file exists), then generic `MC_API_KEY`, then provider-specific `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `TNT_FLO_API_KEY`,
   then the OpenCode config entry.
 
 The optional OpenCode config is read from `~/.config/opencode/opencode.json` (Windows: `USERPROFILE`; POSIX: `HOME`),

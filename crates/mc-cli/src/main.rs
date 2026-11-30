@@ -10,6 +10,8 @@ use mc_fs::WorkspaceFs;
 use mc_runtime::{AgentHost, HostConfig, load_registry};
 use serde_json::{Value, json};
 
+mod vault_cmd;
+
 #[derive(Debug)]
 struct Args {
     task: Option<String>,
@@ -59,7 +61,8 @@ fn args() -> Result<Args, String> {
             }
             "-h" | "--help" => {
                 return Err(
-                    "usage: mc (-p <task> | --interactive | --tui) [--json] [--model ID] [--models FILE] [--max-usd USD] [--bare] [--allow-run COMMAND]...".into(),
+                    "usage: mc (-p <task> | --interactive | --tui) [--json] [--model ID] [--models FILE] [--max-usd USD] [--bare] [--allow-run COMMAND]...
+       mc vault <command>   (mc vault --help)".into(),
                 );
             }
             x if x.starts_with('-') => return Err(format!("unknown option: {x}")),
@@ -295,6 +298,21 @@ fn println_if_json(jsonl: bool, value: Value) {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    let argv: Vec<String> = env::args().skip(1).collect();
+    if argv.first().map(String::as_str) == Some("vault") {
+        if argv[1..].iter().any(|arg| arg == "--help" || arg == "-h") {
+            println!("{}", vault_cmd::USAGE);
+            return ExitCode::SUCCESS;
+        }
+        let result = vault_cmd::parse(&argv[1..]).and_then(|args| vault_cmd::run(args, &mut io::stdout()));
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::from(1)
+            }
+        };
+    }
     let args = match args() {
         Ok(a) => a,
         Err(e) => {

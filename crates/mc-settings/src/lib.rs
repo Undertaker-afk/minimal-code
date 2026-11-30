@@ -40,4 +40,4 @@ pub use settings::{
     DEFAULT_REVISION, GeneralSettings, ModelDefaults, PermissionSettings, ProviderDefinition, ProviderKind,
     RoleSettings, Settings, ThemeSettings, project_key,
 };
-pub use store::SettingsStore;
+pub use store::{SettingsStore, atomic_write};

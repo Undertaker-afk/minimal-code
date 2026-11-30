@@ -40,6 +40,8 @@ pub mod tasks;
 pub mod title;
 pub mod tools;
 mod undo;
+#[cfg(feature = "vault")]
+pub mod vault;
 mod worktree;
 
 pub use approval::{

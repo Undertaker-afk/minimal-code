@@ -1,4 +1,5 @@
-//! Provider selection: endpoint and credentials from environment variables or the OpenCode config.
+//! Provider selection: endpoint and credentials from settings, the opt-in vault, environment variables or the
+//! OpenCode config.
 
 use std::{collections::BTreeMap, env, path::PathBuf, sync::Arc};
 
@@ -51,8 +52,16 @@ pub fn provider_with(
     let endpoint = endpoint_override
         .or_else(|| env::var(endpoint_env).ok())
         .or_else(|| opencode.as_ref().and_then(|p| p.0.clone()));
+    let mut vault_error = None;
     let key = key_override
         .map(|key| key.expose().to_owned())
+        .or_else(|| match vault_key(&spec.provider) {
+            Ok(key) => key.map(|key| key.expose().to_owned()),
+            Err(error) => {
+                vault_error = Some(error);
+                None
+            }
+        })
         .or_else(|| env::var("MC_API_KEY").ok())
         .or_else(|| match spec.provider.as_str() {
             "anthropic" => env::var("ANTHROPIC_API_KEY").ok(),
@@ -61,8 +70,9 @@ pub fn provider_with(
         })
         .or_else(|| opencode.and_then(|p| p.1));
     let missing = || {
+        let vault = vault_error.as_deref().map(|e| format!("; {e}")).unwrap_or_default();
         format!(
-            "provider `{}` needs an API key (set MC_API_KEY or the provider-specific key variable)",
+            "provider `{}` needs an API key (set MC_API_KEY or the provider-specific key variable){vault}",
             spec.provider
         )
     };
@@ -90,6 +100,17 @@ pub fn provider_with(
             Ok(Arc::new(OpenAiCompatibleProvider::new(chat_endpoint(&url), key)))
         }
     }
+}
+
+/// The unlocked vault's key for `provider`, when a vault is in use ([`crate::vault`]).
+#[cfg(feature = "vault")]
+fn vault_key(provider: &str) -> Result<Option<SecretString>, String> {
+    crate::vault::vault_key(provider)
+}
+
+#[cfg(not(feature = "vault"))]
+fn vault_key(_provider: &str) -> Result<Option<SecretString>, String> {
+    Ok(None)
 }
 
 pub(crate) fn chat_endpoint(url: &str) -> String {

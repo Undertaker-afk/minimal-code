@@ -1,0 +1,26 @@
+[package]
+name = "mc-vault"
+description = "Encrypted, signed, post-quantum file vault for provider API keys, with secure key sharing between users"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mc-settings = { path = "../mc-settings" }
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+fn-dsa = "0.4.0"
+getrandom = "0.4.3"
+hkdf = "0.13.0"
+ml-kem = { version = "0.3.4", features = ["getrandom", "zeroize"] }
+sha2 = "0.11.2"
+thiserror = "2.0.17"
+x25519-dalek = { version = "3.0.0", features = ["static_secrets", "zeroize"] }
+zeroize = { version = "1.9.2", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true
