@@ -8,7 +8,7 @@ use std::cell::Cell;
 
 use catalog::{Catalog, ModelItem, Pick, ProviderItem};
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, Selectable, Theme, ThemeMode, WindowExt,
+    Disableable as _, Icon, IconName, Selectable, WindowExt,
     button::{Button, ButtonVariants},
     input::{Input, InputContentType, InputEvent, InputState},
     scroll::Scrollbar,
@@ -21,6 +21,7 @@ use mc_runtime::SecretString;
 
 use crate::App;
 use crate::shortcuts::SendKey;
+use crate::slop;
 use crate::theme::{
     self, Palette, SETTINGS_CONTENT_WIDTH, SETTINGS_FIELD_WIDTH, SETTINGS_MAX_HEIGHT, SETTINGS_MAX_WIDTH,
     SETTINGS_NAV_WIDTH, SETTINGS_STACK_BELOW, control, palette, radius, space, text,
@@ -466,8 +467,7 @@ impl SettingsView {
                         .on_click(cx.listener(|this, _, window, cx| this.discard(window, cx))),
                 )
                 .child(
-                    Button::new("save-provider-settings")
-                        .primary()
+                    slop::accent(Button::new("save-provider-settings").primary(), cx)
                         .h(px(control::ROW))
                         .px(px(space::S4))
                         .label(if self.saving { "Saving…" } else { "Save" })
@@ -548,42 +548,41 @@ impl SettingsView {
 
     fn appearance(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
         let colors = palette(cx);
-        let mode = Theme::global(cx).mode;
-        let buttons = div().flex().gap(px(space::S2)).children(
-            [
-                (ThemeMode::Dark, "Dark", IconName::Moon),
-                (ThemeMode::Light, "Light", IconName::Sun),
-            ]
-            .into_iter()
-            .map(|(choice, label, icon)| {
-                // The chosen theme is the filled button.
-                let button = Button::new(label);
-                let button = if choice == mode {
-                    button.primary()
-                } else {
-                    button.outline()
-                };
-                button
-                    .toggled(choice == mode)
-                    .h(px(control::ROW))
-                    .px(px(space::S3))
-                    .icon(icon)
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if Theme::global(cx).mode != choice {
-                            theme::set_mode(choice, cx);
-                            this.app.update(cx, |app, cx| {
-                                app.dot_field.update(cx, |_, cx| cx.notify());
-                                app.prompt.update(cx, |_, cx| cx.notify());
-                                cx.notify();
-                            });
-                            window.refresh();
+        let chosen = theme::look(cx);
+        let buttons = div().flex().gap(px(space::S2)).children(theme::Look::ALL.map(|choice| {
+            let label = choice.label();
+            let icon = match choice {
+                theme::Look::Dark => IconName::Moon,
+                theme::Look::Light => IconName::Sun,
+                theme::Look::AiSlop => IconName::Star,
+            };
+            // The chosen theme is the filled button.
+            let button = Button::new(label);
+            let button = if choice == chosen {
+                slop::accent(button.primary(), cx)
+            } else {
+                button.outline()
+            };
+            button
+                .toggled(choice == chosen)
+                .h(px(control::ROW))
+                .px(px(space::S3))
+                .icon(icon)
+                .label(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if theme::look(cx) != choice {
+                        theme::set_look(choice, cx);
+                        this.app.update(cx, |app, cx| {
+                            app.dot_field.update(cx, |_, cx| cx.notify());
+                            app.prompt.update(cx, |_, cx| cx.notify());
                             cx.notify();
-                        }
-                    }))
-            }),
-        );
-        section(THEME_SECTION, colors).child(card(colors).child(setting_row(
+                        });
+                        window.refresh();
+                        cx.notify();
+                    }
+                }))
+        }));
+        section(THEME_SECTION, colors).child(slop::glass(card(colors), cx).child(setting_row(
             THEME,
             "Choose how the app looks for this run.",
             buttons,
@@ -782,14 +781,15 @@ impl SettingsView {
         let rows = rows
             .into_iter()
             .filter(|(title, ..)| Category::Providers.shows(query, title));
-        let card = card(colors).children(rows.enumerate().map(|(index, (title, description, field))| {
-            let field = div()
-                .when(narrow, |this| this.w_full())
-                .when(!narrow, |this| this.w(px(SETTINGS_FIELD_WIDTH)))
-                .child(field);
-            setting_row(title, description, field, narrow, colors)
-                .when(index > 0, |this| this.border_t_1().border_color(colors.border))
-        }));
+        let card =
+            slop::glass(card(colors), cx).children(rows.enumerate().map(|(index, (title, description, field))| {
+                let field = div()
+                    .when(narrow, |this| this.w_full())
+                    .when(!narrow, |this| this.w(px(SETTINGS_FIELD_WIDTH)))
+                    .child(field);
+                setting_row(title, description, field, narrow, colors)
+                    .when(index > 0, |this| this.border_t_1().border_color(colors.border))
+            }));
 
         section(PROVIDER_SECTION, colors)
             .child(div().px(px(space::S4)).child(caption(

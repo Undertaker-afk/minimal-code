@@ -23,6 +23,7 @@ mod settings;
 mod shortcuts;
 mod sidebar;
 mod sidebar_size;
+mod slop;
 mod status_delay;
 mod theme;
 
@@ -36,7 +37,7 @@ use std::time::{Duration, Instant};
 use chat::{ChatId, ChatStatus, Chats};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
-    ActiveTheme, Icon, IconName, Sizable as _, ThemeMode, TitleBar, WindowExt,
+    ActiveTheme, Icon, IconName, Sizable as _, TitleBar, WindowExt,
     button::{Button, ButtonVariants},
     command::{Command, CommandGroup, CommandItem, CommandState},
     input::{InputEvent, TextareaState},
@@ -416,10 +417,10 @@ impl App {
         } else {
             ("Show sidebar", IconName::PanelLeftOpen)
         };
-        let (theme, theme_icon) = if cx.theme().mode.is_dark() {
-            ("Switch to light theme", IconName::Sun)
-        } else {
-            ("Switch to dark theme", IconName::Moon)
+        let (theme, theme_icon) = match theme::look(cx).next() {
+            theme::Look::Light => ("Switch to light theme", IconName::Sun),
+            theme::Look::AiSlop => ("Switch to AI Slop theme", IconName::Star),
+            theme::Look::Dark => ("Switch to dark theme", IconName::Moon),
         };
         let mut actions = vec![
             item(
@@ -463,14 +464,7 @@ impl App {
             PaletteAction::NewProject => self.new_project(window, cx),
             PaletteAction::ReviewChanges(id) => self.open_changes(id, window, cx),
             PaletteAction::ToggleSidebar => self.toggle_sidebar(cx),
-            PaletteAction::SwitchTheme => {
-                let mode = if cx.theme().mode.is_dark() {
-                    ThemeMode::Light
-                } else {
-                    ThemeMode::Dark
-                };
-                theme::set_mode(mode, cx);
-            }
+            PaletteAction::SwitchTheme => theme::set_look(theme::look(cx).next(), cx),
             PaletteAction::Settings => {
                 // Open after the palette has finished closing.
                 let app = cx.entity();
@@ -694,10 +688,13 @@ impl Render for App {
                         div()
                             .size_full()
                             .overflow_hidden()
+                            .relative()
                             .bg(colors.background)
                             .border_1()
                             .border_color(colors.border)
                             .rounded(px(radius::MD))
+                            // Behind the page.
+                            .children(slop::glow(cx))
                             .child(page),
                     ),
             );
@@ -750,12 +747,14 @@ fn main() {
                 .zip(std::env::args().skip(1))
                 .any(|(arg, next)| arg == option && next == value)
         };
-        let mode = if has_option("--theme", "light") {
-            ThemeMode::Light
+        let look = if has_option("--theme", "light") {
+            theme::Look::Light
+        } else if has_option("--theme", "slop") {
+            theme::Look::AiSlop
         } else {
-            ThemeMode::Dark
+            theme::Look::Dark
         };
-        theme::install(mode, cx);
+        theme::install(look, cx);
         changes_view::bind_keys(cx);
         cx.bind_keys(shortcuts::bindings());
 

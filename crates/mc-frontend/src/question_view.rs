@@ -105,36 +105,39 @@ impl App {
                 this.answer_question(chat_id, &answer, cx);
             }))
         });
-        div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(space::S3))
-            .p(px(space::S4))
-            .border_1()
-            .border_color(colors.border_strong)
-            .rounded(px(radius::MD))
-            .text_size(px(text::SM))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(space::S2))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(Icon::new(IconName::CircleAlert).size(px(control::ICON)))
-                    .child(title),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .child(question.map(|q| q.text.clone()).unwrap_or_default()),
-            )
-            .children(buttons)
-            .child(div().text_color(colors.text_muted).child(if options.is_empty() {
-                "Type your answer below and press Enter."
-            } else {
-                "Choose an answer, or press Stop to end the run."
-            }))
+        crate::slop::glass(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(space::S3))
+                .p(px(space::S4))
+                .border_1()
+                .border_color(colors.border_strong)
+                .rounded(px(radius::MD))
+                .text_size(px(text::SM)),
+            cx,
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S2))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(Icon::new(IconName::CircleAlert).size(px(control::ICON)))
+                .child(title),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .child(question.map(|q| q.text.clone()).unwrap_or_default()),
+        )
+        .children(buttons)
+        .child(div().text_color(colors.text_muted).child(if options.is_empty() {
+            "Type your answer below and press Enter."
+        } else {
+            "Choose an answer, or press Stop to end the run."
+        }))
     }
 }

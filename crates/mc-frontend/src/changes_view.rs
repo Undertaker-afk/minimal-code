@@ -136,40 +136,45 @@ impl App {
                     .label(format!("{left} more"))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_changes(chat_id, window, cx)))
             }));
-        div()
+        crate::slop::glass(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(space::S3))
+                .p(px(space::S3))
+                .border_1()
+                .border_color(colors.border)
+                .rounded(px(radius::MD))
+                .text_size(px(text::SM)),
+            cx,
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(space::S2))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("{} {noun} changed", files.len())),
+                )
+                .child(totals(files, colors)),
+        )
+        .child(chips)
+        .child(
+            crate::slop::accent(
+                Button::new(SharedString::from(format!("review-changes-{chat_id:?}"))).outline(),
+                cx,
+            )
             .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(space::S3))
-            .p(px(space::S3))
-            .border_1()
-            .border_color(colors.border)
-            .rounded(px(radius::MD))
-            .text_size(px(text::SM))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(space::S2))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{} {noun} changed", files.len())),
-                    )
-                    .child(totals(files, colors)),
-            )
-            .child(chips)
-            .child(
-                Button::new(SharedString::from(format!("review-changes-{chat_id:?}")))
-                    .outline()
-                    .w_full()
-                    .h(px(control::ROW))
-                    .label("Review changes")
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_changes(chat_id, window, cx))),
-            )
-            .children(undo)
+            .h(px(control::ROW))
+            .label(crate::slop::arrow("Review changes", cx))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_changes(chat_id, window, cx))),
+        )
+        .children(undo)
     }
 
     pub(crate) fn open_changes(&mut self, chat_id: ChatId, window: &mut Window, cx: &mut Context<Self>) {

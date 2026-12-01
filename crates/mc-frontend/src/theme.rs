@@ -77,6 +77,114 @@ const LIGHT: Palette = Palette {
 
 const CLEAR: Hsla = gray(0., 0.);
 
+const fn tone(h: f32, s: f32, l: f32) -> Hsla {
+    Hsla { h, s, l, a: 1. }
+}
+
+/// The values of the AI Slop theme, the look of a typical AI-made website.
+pub mod ai {
+    use super::{Hsla, gray, tone};
+
+    pub const WHITE: Hsla = gray(1., 1.);
+    /// #6D28D9 and #1D4ED8, the two ends of the accent gradient.
+    pub const VIOLET: Hsla = tone(0.7316, 0.6996, 0.5039);
+    pub const BLUE: Hsla = tone(0.6230, 0.7633, 0.4804);
+    /// #C084FC and #60A5FA, for gradient text, edges and the caret.
+    pub const LIGHT_VIOLET: Hsla = tone(0.7500, 0.9524, 0.7529);
+    pub const LIGHT_BLUE: Hsla = tone(0.5920, 0.9390, 0.6784);
+
+    pub const CONTROL_RADIUS: f32 = 20.;
+    pub const CARD_RADIUS: f32 = 24.;
+    pub const GLASS_OPACITY: f32 = 0.05;
+    pub const EDGE_OPACITY: f32 = 0.14;
+    pub const GLOW_HEIGHT: f32 = 40.;
+    pub const GLOW_BLUR: f32 = 150.;
+    pub const GLOW_SPREAD: f32 = 40.;
+}
+
+const SLOP: Palette = Palette {
+    // #0B0A1A, almost black dark blue.
+    background: tone(0.6771, 0.4444, 0.0706),
+    surface: tone(0.6754, 0.5758, 0.0580),
+    raised: tone(0.6800, 0.3731, 0.1314),
+    hover: tone(0.6798, 0.3800, 0.1961),
+    // #CBD5E1 for body text; headings are white.
+    text: tone(0.5909, 0.2683, 0.8392),
+    text_muted: tone(0.6094, 0.2162, 0.7098),
+    border: gray(1., 0.12),
+    border_strong: Hsla {
+        h: 0.7500,
+        s: 0.9524,
+        l: 0.7529,
+        a: 0.55,
+    },
+    shadow: tone(0.7316, 0.6996, 0.12),
+    selection: Hsla {
+        h: 0.7316,
+        s: 0.6996,
+        l: 0.5039,
+        a: 0.35,
+    },
+    overlay: Hsla {
+        h: 0.6771,
+        s: 0.4444,
+        l: 0.03,
+        a: 0.72,
+    },
+    diff_added: DARK.diff_added,
+    diff_removed: DARK.diff_removed,
+    diff_added_row: DARK.diff_added_row,
+    diff_removed_row: DARK.diff_removed_row,
+};
+
+/// The themes a person can choose. AI Slop builds on the dark mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    Dark,
+    Light,
+    AiSlop,
+}
+
+impl Look {
+    pub const ALL: [Self; 3] = [Self::Dark, Self::Light, Self::AiSlop];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+            Self::AiSlop => "AI Slop",
+        }
+    }
+
+    /// The next one in the order Ctrl+K steps through.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Dark => Self::Light,
+            Self::Light => Self::AiSlop,
+            Self::AiSlop => Self::Dark,
+        }
+    }
+
+    fn mode(self) -> ThemeMode {
+        match self {
+            Self::Light => ThemeMode::Light,
+            Self::Dark | Self::AiSlop => ThemeMode::Dark,
+        }
+    }
+}
+
+struct ChosenLook(Look);
+
+impl Global for ChosenLook {}
+
+pub fn look(cx: &App) -> Look {
+    cx.try_global::<ChosenLook>().map_or(Look::Dark, |chosen| chosen.0)
+}
+
+pub fn is_slop(cx: &App) -> bool {
+    look(cx) == Look::AiSlop
+}
+
 impl Palette {
     fn for_mode(mode: ThemeMode) -> &'static Self {
         match mode {
@@ -87,7 +195,11 @@ impl Palette {
 }
 
 pub fn palette(cx: &App) -> &'static Palette {
-    Palette::for_mode(Theme::global(cx).mode)
+    if is_slop(cx) {
+        &SLOP
+    } else {
+        Palette::for_mode(Theme::global(cx).mode)
+    }
 }
 
 pub mod radius {
@@ -136,6 +248,9 @@ pub mod text {
 /// "DM Sans 14pt" is the name the font file registers itself under.
 const FONT_FAMILY: &str = "DM Sans 14pt";
 const FONT_DATA: &[u8] = include_bytes!("../assets/fonts/DMSans.ttf");
+/// The AI Slop theme's font. License: assets/fonts/OFL-Inter.txt.
+const SLOP_FONT_FAMILY: &str = "Inter";
+const SLOP_FONT_DATA: &[u8] = include_bytes!("../assets/fonts/Inter.ttf");
 /// The font for code. License: assets/fonts/OFL-JetBrainsMono.txt.
 pub const CODE_FONT_FAMILY: &str = "JetBrains Mono";
 const CODE_FONT_DATA: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono.ttf");
@@ -191,21 +306,31 @@ pub fn float_shadow(cx: &App) -> Vec<BoxShadow> {
     vec![layer(18., 48., 0.65), layer(4., 14., 0.45)]
 }
 
-pub fn install(mode: ThemeMode, cx: &mut App) {
+pub fn install(look: Look, cx: &mut App) {
     cx.text_system()
-        .add_fonts(vec![Cow::Borrowed(FONT_DATA), Cow::Borrowed(CODE_FONT_DATA)])
+        .add_fonts(vec![
+            Cow::Borrowed(FONT_DATA),
+            Cow::Borrowed(CODE_FONT_DATA),
+            Cow::Borrowed(SLOP_FONT_DATA),
+        ])
         .expect("failed to load the built-in fonts");
 
-    set_mode(mode, cx);
+    set_look(look, cx);
 }
 
-pub fn set_mode(mode: ThemeMode, cx: &mut App) {
+pub fn set_look(look: Look, cx: &mut App) {
+    // First, so the palette below is the new one.
+    cx.set_global(ChosenLook(look));
+    let mode = look.mode();
     Theme::change(mode, None, cx);
     // Update reconciles component tokens, syncs Base and TextView defaults,
     // and refreshes all windows after the registered theme has been loaded.
     let colors = palette(cx);
     Theme::update(cx, |theme| {
         apply_tokens(theme, colors);
+        if look == Look::AiSlop {
+            apply_slop_tokens(theme);
+        }
         theme.scrollbar_mode = ScrollbarMode::Scrolling;
         // Code keeps the library's colored syntax theme of the selected mode.
         theme.highlight_theme = match mode {
@@ -213,6 +338,28 @@ pub fn set_mode(mode: ThemeMode, cx: &mut App) {
             ThemeMode::Light => HighlightTheme::default_light(),
         };
     });
+}
+
+/// What AI Slop changes on top of the shared tokens: Inter, pill buttons and
+/// a violet accent.
+fn apply_slop_tokens(theme: &mut Theme) {
+    theme.font_family = SLOP_FONT_FAMILY.into();
+    // Rounds buttons into pills, while code blocks stay rectangles.
+    theme.radius = px(ai::CONTROL_RADIUS);
+    theme.radius_lg = px(ai::CARD_RADIUS);
+    theme.caret = ai::LIGHT_VIOLET;
+    theme.ring = ai::LIGHT_VIOLET;
+    theme.link = ai::LIGHT_VIOLET;
+    theme.primary = ai::VIOLET;
+    theme.primary_active = ai::VIOLET;
+    theme.button_primary = ai::VIOLET;
+    theme.button_primary_active = ai::VIOLET;
+    theme.primary_hover = ai::BLUE;
+    theme.button_primary_hover = ai::BLUE;
+    theme.primary_foreground = ai::WHITE;
+    theme.button_primary_foreground = ai::WHITE;
+    // Secondary buttons are outlines only.
+    theme.button = CLEAR;
 }
 
 fn apply_tokens(theme: &mut Theme, colors: &Palette) {
@@ -295,7 +442,26 @@ fn apply_tokens(theme: &mut Theme, colors: &Palette) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Hsla, Palette, Rgba, ThemeMode, gray};
+    use super::{Hsla, Look, Palette, Rgba, SLOP, ThemeMode, ai, gray};
+
+    fn palettes() -> [(&'static str, &'static Palette); 3] {
+        [
+            ("dark", Palette::for_mode(ThemeMode::Dark)),
+            ("light", Palette::for_mode(ThemeMode::Light)),
+            ("ai slop", &SLOP),
+        ]
+    }
+
+    #[test]
+    fn ctrl_k_steps_through_every_theme_and_white_reads_on_the_slop_gradient() {
+        assert_eq!(Look::ALL.map(Look::next), [Look::Light, Look::AiSlop, Look::Dark]);
+        for end in [ai::VIOLET, ai::BLUE] {
+            assert!(contrast(ai::WHITE, end) >= 4.5, "{}", contrast(ai::WHITE, end));
+        }
+        for heading in [ai::LIGHT_VIOLET, ai::LIGHT_BLUE] {
+            assert!(contrast(heading, SLOP.background) >= 4.5);
+        }
+    }
 
     fn contrast(foreground: Hsla, background: Hsla) -> f32 {
         let luminance = |color: Hsla, under: Hsla| {
@@ -318,19 +484,17 @@ mod tests {
 
     #[test]
     fn field_edges_can_be_found_in_both_palettes() {
-        for mode in [ThemeMode::Dark, ThemeMode::Light] {
-            let p = Palette::for_mode(mode);
+        for (name, p) in palettes() {
             for under in [p.background, p.raised] {
                 let ratio = contrast(p.border_strong, under);
-                assert!(ratio >= 2.5, "{mode:?}: edge on {under:?} has contrast {ratio:.2}:1");
+                assert!(ratio >= 2.5, "{name}: edge on {under:?} has contrast {ratio:.2}:1");
             }
         }
     }
 
     #[test]
     fn text_meets_aa_contrast_in_both_palettes() {
-        for mode in [ThemeMode::Dark, ThemeMode::Light] {
-            let p = Palette::for_mode(mode);
+        for (name, p) in palettes() {
             let selection = gray(p.selection.l * p.selection.a + p.raised.l * (1. - p.selection.a), 1.);
             for (fg, bg) in [
                 (p.text, p.background),
@@ -347,7 +511,7 @@ mod tests {
                 (p.text, p.diff_removed_row),
             ] {
                 let ratio = contrast(fg, bg);
-                assert!(ratio >= 4.5, "{mode:?}: {fg:?} on {bg:?} has contrast {ratio:.2}:1");
+                assert!(ratio >= 4.5, "{name}: {fg:?} on {bg:?} has contrast {ratio:.2}:1");
             }
         }
     }

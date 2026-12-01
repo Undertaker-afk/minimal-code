@@ -82,8 +82,7 @@ impl App {
                         .unwrap_or(false)
                 }),
         );
-        let send = Button::new("send")
-            .primary()
+        let send = crate::slop::accent(Button::new("send").primary(), cx)
             .rounded(px(radius::FULL))
             .size(px(control::ROUND_SMALL))
             .icon(if running { IconName::Square } else { IconName::ArrowUp })
