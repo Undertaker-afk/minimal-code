@@ -107,6 +107,7 @@ impl App {
             Row::Approval(index) => {
                 self.approval_card(chat_id, &chat.view.approvals[index], chat.session.is_none(), cx)
             }
+            Row::Question(index) => self.question_card(chat, &chat.view.questions[index], cx),
             Row::Changes => self.changes_card(chat_id, &chat.changes, cx),
             Row::Thinking => crate::run_view::activity_line(
                 format!("thinking-{chat_id:?}").into(),
@@ -267,6 +268,8 @@ impl App {
 /// One entry of the message list.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Row {
+    /// An open question card, by position in the chat's questions.
+    Question(usize),
     /// A row of the backend's transcript, or tool steps in a row that share
     /// one summary: positions in the chat's rows.
     Rows {
@@ -326,6 +329,13 @@ fn rows(chat: &Chat, show_activity: bool) -> Vec<Row> {
         start += len;
     }
     rows.extend((0..approvals.len()).filter(|index| !placed[*index]).map(Row::Approval));
+    // An open question is what the run waits for; the answer then shows in its tool row.
+    let questions = chat.view.questions.iter().enumerate();
+    rows.extend(
+        questions
+            .filter(|(_, prompt)| prompt.outcome.is_none())
+            .map(|(index, _)| Row::Question(index)),
+    );
     // An undo names no call of the transcript.
     if changes == Some(false) {
         rows.push(Row::Changes);

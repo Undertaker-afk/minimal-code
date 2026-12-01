@@ -14,6 +14,7 @@ mod chat_view;
 mod composer;
 mod dot_matrix;
 mod mock;
+mod question_view;
 mod run;
 mod run_view;
 mod session_bridge;
@@ -264,6 +265,16 @@ impl App {
         let text = self.prompt.read(cx).value();
         if let Some(chat) = self.chats.active() {
             if chat.busy {
+                return;
+            }
+            if chat.pending_question().is_some() {
+                let id = chat.id();
+                if self.answer_question(id, text.trim(), cx) {
+                    self.prompt.update(cx, |state, cx| state.set_value("", window, cx));
+                } else if !text.trim().is_empty() {
+                    let note = "Choose one of the answers on the card.";
+                    window.push_notification(Notification::new().message(note), cx);
+                }
                 return;
             }
             if chat.is_running() {

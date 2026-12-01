@@ -450,7 +450,8 @@ mod tests {
         SessionHandle, SessionOptions, ToolRowState,
     };
 
-    use mc_runtime::{CredentialStore, Paths, RuntimeSettings, SecretString};
+    use mc_agent::testing::{Script, ScriptedProvider};
+    use mc_runtime::{CredentialStore, Paths, RuntimeSettings, SecretString, StopReason};
     use mc_settings::MemoryCredentialBackend;
 
     use super::{
@@ -662,6 +663,45 @@ mod tests {
         chat.apply_all(&rest);
         assert!(rest.iter().any(|event| matches!(event, SessionEvent::Closed)));
         assert!(chat.view.closed);
+    }
+
+    #[test]
+    fn a_question_pauses_the_run_until_every_part_is_answered() {
+        use crate::question_view::Answer;
+        let runtime = DesktopRuntime::start().unwrap();
+        let folder = scripted_folder().unwrap();
+        let mut config = scripted_host(folder.path());
+        let asked = r#"{"q":[{"text":"Which one?","options":["left","right"]},{"text":"What name?"}]}"#;
+        let provider = ScriptedProvider::new(vec![
+            Script::new()
+                .call("ask1", "ask", asked)
+                .stop(StopReason::ToolUse)
+                .build(),
+            Script::new().text("Thanks.").stop(StopReason::EndTurn).build(),
+        ]);
+        config.providers = Arc::new(move |_| Ok(provider.clone()));
+        let open = SessionHandle::open(&runtime, config, SessionOptions::default());
+        let mut handle = drive(open).expect("open");
+        let mut chat = Chat::titled("question");
+        handle.session().prompt("Ask me").unwrap();
+        while chat.pending_question().is_none() {
+            let event = drive(std::future::poll_fn(|cx| handle.poll_event(cx))).unwrap();
+            chat.apply(&event);
+        }
+        assert!(chat.is_running() && chat.live().is_none());
+
+        assert_eq!(chat.take_answer("middle"), Some(Answer::NotAnOption));
+        assert_eq!(chat.take_answer("right"), Some(Answer::Next));
+        let Some(Answer::Complete(id, answers)) = chat.take_answer("parser") else {
+            panic!("both questions are answered");
+        };
+        assert_eq!(answers, ["right", "parser"]);
+        handle.session().answer_question(id, answers).unwrap();
+        run_until_finished(&mut handle, &mut chat, ApprovalDecision::Deny);
+        assert_eq!(outcome(&chat), Some(&FinishReason::Done));
+        assert!(chat.pending_question().is_none());
+        let (done, _) = handle.shutdown_on(&runtime);
+        drive(done);
     }
 
     #[test]

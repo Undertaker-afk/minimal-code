@@ -84,6 +84,8 @@ pub struct Chat {
     pub session: Option<Session>,
     /// A session call is under way (opening, sending or undoing); sending waits.
     pub busy: bool,
+    /// Answers given so far to a request with several questions.
+    pub answers: Option<(mc_runtime::QuestionId, Vec<String>)>,
     /// When the chat was created or got its newest row.
     pub updated: SystemTime,
 }
@@ -108,6 +110,7 @@ impl Chat {
             updated: SystemTime::now(),
             session: None,
             busy: false,
+            answers: None,
         }
     }
 
@@ -205,7 +208,7 @@ impl Chat {
 
     /// What the running indicator shows. A pending approval takes its place.
     pub fn live(&self) -> Option<Live> {
-        if !self.is_running() || self.pending_approval().is_some() {
+        if !self.is_running() || self.pending_approval().is_some() || self.pending_question().is_some() {
             return None;
         }
         let rows = &self.view.rows;
