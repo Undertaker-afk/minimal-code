@@ -91,9 +91,11 @@ impl Settings {
     /// What Save keeps: trimmed values with a usable base URL.
     fn cleaned(base_url: &str, model: &str) -> Result<(String, String), &'static str> {
         let base_url = base_url.trim();
-    if !valid_base_url(base_url) {
-        return Err("Use an http:// or https:// URL with a host and without a user name or password, or leave it empty.");
-    }
+        if !valid_base_url(base_url) {
+            return Err(
+                "Use an http:// or https:// URL with a host and without a user name or password, or leave it empty.",
+            );
+        }
         Ok((base_url.to_string(), model.trim().to_string()))
     }
 
@@ -163,15 +165,14 @@ fn valid_base_url(value: &str) -> bool {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    // Authority must not contain user info (indicated by '@').
+    // User info could hold a password, and the URL is saved as plain text.
     if authority.contains('@') {
         return false;
     }
-    // Neither user info nor a port is a host.
-    let host_and_port = authority.rsplit('@').next().unwrap_or_default();
-    let (host, after_host) = match host_and_port.strip_prefix('[') {
+    // A port is not part of the host.
+    let (host, after_host) = match authority.strip_prefix('[') {
         Some(ipv6) => ipv6.split_once(']').unwrap_or_default(),
-        None => host_and_port.split_at(host_and_port.find(':').unwrap_or(host_and_port.len())),
+        None => authority.split_at(authority.find(':').unwrap_or(authority.len())),
     };
     let port_ok = after_host.is_empty()
         || after_host
@@ -1175,6 +1176,7 @@ mod tests {
             "https://@",
             "http://user@host.example",
             "https://user:secret@host.example/v1",
+            "https://@host.example",
             "http://[]:80",
             "http://host:abc",
             "http://host:70000",
