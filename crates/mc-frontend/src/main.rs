@@ -14,6 +14,7 @@ mod chat_view;
 mod composer;
 mod dot_matrix;
 mod mock;
+mod persistence;
 mod question_view;
 mod run;
 mod run_view;
@@ -149,6 +150,8 @@ struct App {
     settings_store: Option<mc_runtime::RuntimeSettings>,
     /// Why the saved settings could not be loaded.
     settings_error: Option<SharedString>,
+    /// Where chats are kept; `None` in demo runs and when it cannot be opened.
+    chat_store: Option<std::sync::Arc<mc_runtime::SqliteChatStore>>,
     /// Applies at once, like the theme.
     send_key: shortcuts::SendKey,
     chats: Chats,
@@ -207,6 +210,7 @@ impl App {
             settings: settings::Settings::default(),
             settings_store: None,
             settings_error: None,
+            chat_store: None,
             send_key: shortcuts::SendKey::default(),
             chats,
             prompt,
@@ -792,6 +796,7 @@ fn main() {
                 let mut app = App::new(chats, window, cx);
                 if !mock && !scripted {
                     app.load_settings();
+                    app.load_chats();
                 }
                 if scripted {
                     // Added last, so it is the open chat.

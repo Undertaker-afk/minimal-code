@@ -12,6 +12,7 @@
 //! opens one driven by a scripted provider in a fresh temporary folder, with no
 //! network and no keys.
 
+use std::future::Future;
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, mpsc};
@@ -21,12 +22,14 @@ use gpui_kit::{AppContext as _, Context, Global};
 use mc_agent::testing::{Script, ScriptedProvider};
 use mc_runtime::{
     DesktopRuntime, DisplayRow, HostConfig, ModelRegistry, RuntimeSettings, Session, SessionEvent, SessionEvents,
-    SessionHandle, SessionOptions, SessionOverrides, StopReason, UncommittedChange, UserInput,
+    SessionHandle, SessionOptions, SessionOverrides, SessionSnapshotStore, SqliteChatStore, StopReason,
+    UncommittedChange, UserInput,
 };
 use tempfile::TempDir;
 
 use crate::App;
 use crate::chat::{Chat, ChatId};
+use crate::persistence;
 
 /// How long closing the app waits for its sessions to finish.
 const QUIT_LIMIT: Duration = Duration::from_secs(3);
@@ -116,13 +119,21 @@ impl App {
             return self.session_notice(id, "Not sent: choose a project folder, then start a new chat.", cx);
         };
         chat.busy = true;
-        // The settings file and the keychain block.
-        let host = cx.background_spawn(async move { live_host(&settings_store, &root) });
+        let chat_store = self.chat_store.clone();
+        let (stored, title) = (chat.stored.clone(), chat.title.clone());
+        // The settings file, the keychain and the chat store block.
+        let plan = cx.background_spawn(async move {
+            let config = live_host(&settings_store, &root)?;
+            plan_session(config, chat_store, stored, &title)
+        });
         cx.spawn(async move |this, cx| {
-            let opened = match host.await {
-                Ok(config) => this.update(cx, |_, cx| {
+            let opened = match plan.await {
+                Ok(plan) => this.update(cx, |this, cx| {
+                    if let Some(chat) = this.chats.get_mut(id) {
+                        chat.stored = plan.stored.clone();
+                    }
                     runtime(cx)
-                        .map(|runtime| SessionHandle::open(runtime, config, SessionOptions::default()))
+                        .map(|runtime| plan.open(runtime))
                         .map_err(|error| error.to_string())
                 }),
                 Err(message) => Ok(Err(message)),
@@ -364,6 +375,87 @@ fn live_host(settings_store: &RuntimeSettings, root: &Path) -> Result<HostConfig
     Ok(config)
 }
 
+/// How a chat's session starts: new, or resumed from its stored snapshot.
+struct Plan {
+    config: HostConfig,
+    store: Option<Arc<SqliteChatStore>>,
+    stored: Option<String>,
+    resume: bool,
+    /// The model chosen in Settings; a resumed chat may remember another one.
+    model: String,
+}
+
+fn plan_session(
+    mut config: HostConfig,
+    store: Option<Arc<SqliteChatStore>>,
+    stored: Option<String>,
+    title: &str,
+) -> Result<Plan, String> {
+    let model = config.model.clone();
+    let mut resume = false;
+    let stored = match (&store, stored) {
+        (None, _) => None,
+        (Some(store), None) => Some(persistence::create(store, title, &model, &config.root)?),
+        (Some(store), Some(id)) => {
+            if let Some(reopened) = store.reopen(&id).map_err(|error| error.to_string())? {
+                resume = true;
+                // Resuming needs the old model's entry; the chat then moves to the chosen one.
+                if let Some(spec) = config.registry.models.get(&model).cloned() {
+                    config.registry.models.entry(reopened.snapshot.model).or_insert(spec);
+                }
+            }
+            Some(id)
+        }
+    };
+    Ok(Plan {
+        config,
+        store,
+        stored,
+        resume,
+        model,
+    })
+}
+
+impl Plan {
+    fn open(self, runtime: &DesktopRuntime) -> impl Future<Output = Result<SessionHandle, String>> + use<> {
+        let tokio = runtime.handle().clone();
+        let snapshots = self.store.map(|store| store as Arc<dyn SessionSnapshotStore>);
+        let (resumed, opened) = match (snapshots, &self.stored) {
+            (Some(snapshots), Some(id)) if self.resume => {
+                let resumed = SessionHandle::resume_from_store(runtime, self.config, snapshots, id.clone());
+                (Some(resumed), None)
+            }
+            (store, id) => {
+                let options = SessionOptions {
+                    id: id.clone(),
+                    store,
+                    ..Default::default()
+                };
+                (None, Some(SessionHandle::open(runtime, self.config, options)))
+            }
+        };
+        let model = self.model;
+        async move {
+            if let Some(opened) = opened {
+                return opened.await;
+            }
+            let Some(resumed) = resumed else {
+                return Err("nothing to open".into());
+            };
+            let handle = resumed.await.map_err(|error| error.to_string())?;
+            let session = handle.session().clone();
+            if session.info().model != model {
+                tokio
+                    .spawn(async move { session.set_model(&model).await })
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(handle)
+        }
+    }
+}
+
 /// Undoes `changes` from the newest to the oldest and stops at the first
 /// failure, such as a file that was edited by hand since.
 fn undo_all(session: &Session, changes: &[UncommittedChange]) -> Result<(), String> {
@@ -455,7 +547,8 @@ mod tests {
     use mc_settings::MemoryCredentialBackend;
 
     use super::{
-        NO_KEY, NOT_SET_UP, SCRIPTED_COMMAND, SCRIPTED_FILE, live_host, scripted_folder, scripted_host, undo_all,
+        NO_KEY, NOT_SET_UP, SCRIPTED_COMMAND, SCRIPTED_FILE, live_host, plan_session, scripted_folder, scripted_host,
+        undo_all,
     };
     use crate::chat::Chat;
     use crate::settings::save_connection_for_test;
@@ -700,6 +793,63 @@ mod tests {
         run_until_finished(&mut handle, &mut chat, ApprovalDecision::Deny);
         assert_eq!(outcome(&chat), Some(&FinishReason::Done));
         assert!(chat.pending_question().is_none());
+        let (done, _) = handle.shutdown_on(&runtime);
+        drive(done);
+    }
+
+    #[test]
+    fn a_stored_chat_survives_a_restart_and_continues_with_its_changes() {
+        let runtime = DesktopRuntime::start().unwrap();
+        let folder = scripted_folder().unwrap();
+        let store = Arc::new(mc_runtime::SqliteChatStore::open_in_memory().unwrap());
+        let plan = plan_session(
+            scripted_host(folder.path()),
+            Some(store.clone()),
+            None,
+            "Update the note",
+        )
+        .unwrap();
+        let stored = plan.stored.clone();
+        assert!(stored.is_some() && !plan.resume);
+        let mut handle = drive(plan.open(&runtime)).expect("open");
+        let mut chat = Chat::titled("Update the note");
+        handle.session().prompt("Update the note").unwrap();
+        run_until_finished(&mut handle, &mut chat, ApprovalDecision::Allow);
+        let (done, _) = handle.shutdown_on(&runtime);
+        drive(done);
+
+        // What the next start of the app sees.
+        let mut chats = crate::persistence::load(&store).unwrap();
+        assert_eq!(chats.len(), 1);
+        let loaded = chats.remove(0);
+        assert_eq!(
+            (loaded.stored.clone(), loaded.title.as_str()),
+            (stored.clone(), "Update the note")
+        );
+        assert_eq!(loaded.project_folder.as_deref(), Some(folder.path()));
+        assert!(
+            loaded
+                .view
+                .rows
+                .iter()
+                .any(|row| matches!(row, DisplayRow::Assistant { .. }))
+        );
+        assert_eq!(loaded.changes.len(), 1);
+
+        // Resumed, even when Settings now name another model, and Undo still works.
+        let mut config = scripted_host(folder.path());
+        let spec = config.registry.models.remove("scripted").unwrap();
+        config.registry.models.insert("newer".into(), spec);
+        config.model = "newer".into();
+        let plan = plan_session(config, Some(store), stored, "Update the note").unwrap();
+        assert!(plan.resume);
+        let mut handle = drive(plan.open(&runtime)).expect("resume");
+        assert_eq!(handle.session().info().model, "newer");
+        let mut resumed = Chat::titled("resumed");
+        resumed.apply_all(&handle.drain());
+        undo_all(handle.session(), &loaded.view.changes).unwrap();
+        let body = std::fs::read_to_string(folder.path().join(SCRIPTED_FILE)).unwrap();
+        assert_eq!(body.replace("\r\n", "\n"), "alpha\n");
         let (done, _) = handle.shutdown_on(&runtime);
         drive(done);
     }

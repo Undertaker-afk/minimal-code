@@ -84,6 +84,8 @@ pub struct Chat {
     pub session: Option<Session>,
     /// A session call is under way (opening, sending or undoing); sending waits.
     pub busy: bool,
+    /// The chat's id in the chat store, once it has one.
+    pub stored: Option<String>,
     /// Answers given so far to a request with several questions.
     pub answers: Option<(mc_runtime::QuestionId, Vec<String>)>,
     /// When the chat was created or got its newest row.
@@ -110,6 +112,7 @@ impl Chat {
             updated: SystemTime::now(),
             session: None,
             busy: false,
+            stored: None,
             answers: None,
         }
     }

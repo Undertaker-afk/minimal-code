@@ -36,6 +36,7 @@ impl App {
             if let InputEvent::PressEnter { shift: false, .. } = event {
                 let title = input.read(cx).value();
                 if this.chats.rename(id, &title) {
+                    this.persist_title(id, cx);
                     window.close_dialog(cx);
                     cx.notify();
                 }
@@ -89,6 +90,7 @@ impl App {
                                             let title = name.read(cx).value();
                                             app.update(cx, |this, cx| {
                                                 if this.chats.rename(id, &title) {
+                                                    this.persist_title(id, cx);
                                                     window.close_dialog(cx);
                                                     cx.notify();
                                                 }
@@ -138,7 +140,9 @@ impl App {
                                             window.close_dialog(cx);
                                             app.update(cx, |this, cx| {
                                                 this.end_session(id, cx);
+                                                let stored = this.chats.get(id).and_then(|chat| chat.stored.clone());
                                                 if this.chats.delete(id) {
+                                                    this.forget_stored(stored);
                                                     this.restore_draft(window, cx);
                                                     let app = cx.entity();
                                                     window.defer(cx, move |window, cx| {
