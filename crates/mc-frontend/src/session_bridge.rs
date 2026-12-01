@@ -51,7 +51,7 @@ struct Open {
 }
 
 /// The runtime, started with the first session.
-fn runtime(cx: &mut gpui_kit::App) -> io::Result<&DesktopRuntime> {
+pub(crate) fn runtime(cx: &mut gpui_kit::App) -> io::Result<&DesktopRuntime> {
     let sessions = cx.default_global::<Sessions>();
     if sessions.runtime.is_none() {
         sessions.runtime = Some(DesktopRuntime::start()?);

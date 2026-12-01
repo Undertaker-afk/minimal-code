@@ -3,6 +3,7 @@
 
 mod catalog;
 mod logos;
+mod status;
 mod store;
 
 use std::cell::Cell;
@@ -36,6 +37,7 @@ const API_KEY: &str = "API key";
 const MODEL: &str = "Model name";
 const THEME_SECTION: &str = "Color theme";
 const PROVIDER_SECTION: &str = "Provider connection";
+const STATUS: &str = "Connection status";
 const SEND_KEY: &str = "Send message with";
 const CHAT_SECTION: &str = "Message input";
 
@@ -138,7 +140,15 @@ impl Category {
             Self::Appearance => &[THEME_SECTION, THEME, "Dark", "Light"],
             // "Enter" is found on every system, also where the key is shown as a symbol.
             Self::Chat => &[CHAT_SECTION, SEND_KEY, "Enter"],
-            Self::Providers => &[PROVIDER_SECTION, PROVIDER, CATALOG_MODEL, BASE_URL, API_KEY, MODEL],
+            Self::Providers => &[
+                PROVIDER_SECTION,
+                PROVIDER,
+                CATALOG_MODEL,
+                BASE_URL,
+                API_KEY,
+                MODEL,
+                STATUS,
+            ],
         };
         titles.iter().any(|title| self.shows(query, title))
             || self == Self::Chat && SendKey::ALL.iter().any(|key| self.shows(query, &key.label()))
@@ -415,6 +425,8 @@ impl SettingsView {
                             this.app.update(cx, |app, _| app.settings = settings);
                         }
                         this.error = Some(message.into());
+                        // What is stored may have changed; the old result is void.
+                        status::reset(cx);
                         cx.notify();
                     }
                 }
@@ -430,6 +442,51 @@ impl SettingsView {
             app.settings_error = None;
         });
         self.set_fields(base_url, model, window, cx);
+        self.test_connection(cx);
+    }
+
+    /// Tests what is saved; demo runs have nothing saved to test.
+    fn test_connection(&mut self, cx: &mut Context<Self>) {
+        if let Some(settings_store) = self.app.read(cx).settings_store.clone() {
+            status::start(settings_store, cx);
+        }
+    }
+
+    fn status_row(&self, cx: &mut Context<Self>) -> (&'static str, SharedString, AnyElement) {
+        let demo = self.app.read(cx).settings_store.is_none();
+        let current = status::current(cx);
+        let testing = current == status::Status::Testing;
+        let mut note = if demo {
+            "Not available in demo runs.".to_owned()
+        } else {
+            current.label()
+        };
+        if !demo && self.is_dirty(cx) {
+            note.push_str(" Save to test your changes.");
+        }
+        // The state also has a symbol, so it can be told apart at a glance.
+        let symbol = match current {
+            status::Status::Connected { .. } => Some(IconName::CircleCheck),
+            status::Status::Failed(_) => Some(IconName::CircleAlert),
+            _ => None,
+        };
+        let control = div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(space::S2))
+            .children(symbol.map(|symbol| Icon::new(symbol).size(px(control::ICON))))
+            .child(
+                Button::new("test-connection")
+                    .outline()
+                    .h(px(control::ROW))
+                    .px(px(space::S3))
+                    .icon(IconName::RefreshCw)
+                    .label(if testing { "Testing…" } else { "Test connection" })
+                    .disabled(demo || testing || self.saving)
+                    .on_click(cx.listener(|this, _, _, cx| this.test_connection(cx))),
+            );
+        (STATUS, note.into(), control.into_any_element())
     }
 
     /// Save and Discard stay in view while there is a draft or an error.
@@ -802,6 +859,7 @@ impl SettingsView {
                 input(MODEL, &self.model, colors).into_any_element(),
             ),
         ]);
+        rows.push(self.status_row(cx));
         let rows = rows
             .into_iter()
             .filter(|(title, ..)| Category::Providers.shows(query, title));
@@ -919,6 +977,14 @@ impl Render for SettingsView {
                 cx.defer_in(window, |this, _, cx| this.load_catalog(cx));
             }
             self.provider_select(window, cx);
+            // A saved connection shows its state without a click.
+            if status::current(cx) == status::Status::Unknown && self.app.read(cx).settings_store.is_some() {
+                cx.defer_in(window, |this, _, cx| {
+                    if status::current(cx) == status::Status::Unknown {
+                        this.test_connection(cx);
+                    }
+                });
+            }
         }
         let dirty = self.is_dirty(cx);
         let narrow = dialog_size(window).width - px(SETTINGS_NAV_WIDTH) < px(SETTINGS_STACK_BELOW);
@@ -1061,6 +1127,7 @@ impl App {
             }
             cx.observe_global::<Catalog>(|_, cx| cx.notify()).detach();
             cx.observe_global::<logos::LogoStore>(|_, cx| cx.notify()).detach();
+            status::observe(cx, |cx| cx.notify());
             SettingsView {
                 app,
                 search: search.clone(),
