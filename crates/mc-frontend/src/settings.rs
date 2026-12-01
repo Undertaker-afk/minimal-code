@@ -2,6 +2,7 @@
 //! Settings for the current run. Provider values are only applied on Save.
 
 mod catalog;
+mod logos;
 mod store;
 
 use std::cell::Cell;
