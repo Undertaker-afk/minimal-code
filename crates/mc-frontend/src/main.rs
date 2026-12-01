@@ -115,9 +115,11 @@ fn palette_item(
             .into_iter()
             .map(|range| (range, mark));
         let muted = palette(cx).text_muted;
+        let end_kind = end.clone();
         let end = match &end {
             RowEnd::Nothing => None,
-            RowEnd::Shortcut(keys) => Some(shortcuts::hint(keys).into_any_element()),
+            // Shown while the pointer is on the row.
+            RowEnd::Shortcut(_) => None,
             RowEnd::Project(project) => Some(
                 div()
                     .max_w(px(PROJECT_LABEL_MAX_WIDTH))
@@ -127,7 +129,15 @@ fn palette_item(
                     .into_any_element(),
             ),
         };
+        let hint = match &end_kind {
+            RowEnd::Shortcut(keys) => Some(SharedString::from(format!("{title} ({})", shortcuts::label(keys)))),
+            _ => None,
+        };
         div()
+            .id(title.clone())
+            .when_some(hint, |row, hint| {
+                row.tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+            })
             .flex()
             .flex_1()
             .min_w_0()

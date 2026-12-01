@@ -80,11 +80,6 @@ pub fn label(keys: &'static str) -> String {
     Kbd::format(&keystroke(keys))
 }
 
-/// The shortcut as shown at the end of a sidebar row.
-pub fn hint(keys: &'static str) -> Kbd {
-    Kbd::new(keystroke(keys)).appearance(false)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{NEW_CHAT, SEARCH, SETTINGS, SendKey, TOGGLE_SIDEBAR, bindings, label};

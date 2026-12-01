@@ -29,20 +29,13 @@ pub const LOGO_WIDTH: f32 = 134.;
 /// What is being dragged while the sidebar's edge moves.
 pub struct SidebarEdge;
 
-/// A keyboard shortcut shown at the end of a row.
-fn shortcut(keys: &'static str) -> impl Fn(&mut Window, &mut gpui_kit::App) -> AnyElement {
-    move |_, _| shortcuts::hint(keys).into_any_element()
-}
-
-/// A shortcut that lines up with the one of "New chat", which shares its line
-/// with the "New project" button.
-fn aligned_shortcut(keys: &'static str) -> impl Fn(&mut Window, &mut gpui_kit::App) -> AnyElement {
-    move |_, _| {
-        div()
-            .pr(px(control::ROW + space::S1))
-            .child(shortcuts::hint(keys))
-            .into_any_element()
-    }
+/// A main entry whose keyboard shortcut shows while the pointer is on it.
+fn hinted(id: &'static str, label: &'static str, keys: &'static str, entry: AnyElement) -> Stateful<Div> {
+    let hint = SharedString::from(format!("{label} ({})", shortcuts::label(keys)));
+    div()
+        .id(id)
+        .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+        .child(entry)
 }
 
 /// How long ago, in the largest unit that fits.
@@ -115,7 +108,6 @@ impl App {
 
         let new_chat = SidebarMenu::new()
             .child(row(entry("New chat", "✨", IconName::Plus, cx)
-                .suffix(shortcut(shortcuts::NEW_CHAT))
                 .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx)))))
             .render("sidebar-new-chat", window, cx)
             .into_any_element();
@@ -127,11 +119,9 @@ impl App {
             .tooltip("New project")
             .on_click(cx.listener(|this, _, window, cx| this.new_project(window, cx)));
         let search = SidebarMenu::new()
-            .child(row(entry("Search", "🔍", IconName::Search, cx)
-                .suffix(aligned_shortcut(shortcuts::SEARCH))
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.open_palette(window, cx)),
-                )))
+            .child(row(entry("Search", "🔍", IconName::Search, cx).on_click(
+                cx.listener(|this, _, window, cx| this.open_palette(window, cx)),
+            )))
             .render("sidebar-search", window, cx)
             .into_any_element();
         let actions = div()
@@ -145,17 +135,20 @@ impl App {
                     .flex()
                     .items_center()
                     .gap(px(space::S1))
-                    .child(div().flex_1().min_w_0().child(new_chat))
+                    .child(div().flex_1().min_w_0().child(hinted(
+                        "hint-new-chat",
+                        "New chat",
+                        shortcuts::NEW_CHAT,
+                        new_chat,
+                    )))
                     .child(new_project),
             )
-            .child(search);
+            .child(hinted("hint-search", "Search", shortcuts::SEARCH, search));
         // Pinned to the bottom, outside the scrolling chat list.
         let settings = SidebarMenu::new()
-            .child(row(entry("Settings", "⚙️", IconName::Settings, cx)
-                .suffix(aligned_shortcut(shortcuts::SETTINGS))
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                )))
+            .child(row(entry("Settings", "⚙️", IconName::Settings, cx).on_click(
+                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+            )))
             .flex_shrink_0()
             .render("sidebar-footer", window, cx)
             .into_any_element();
@@ -187,7 +180,12 @@ impl App {
                     .children(groups)
                     .overflow_y_scrollbar(),
             )
-            .child(div().flex_shrink_0().pb(px(space::S3)).child(settings))
+            .child(div().flex_shrink_0().pb(px(space::S3)).child(hinted(
+                "hint-settings",
+                "Settings",
+                shortcuts::SETTINGS,
+                settings,
+            )))
     }
 
     /// A folder from the system dialog becomes a project, ready for its first chat.
