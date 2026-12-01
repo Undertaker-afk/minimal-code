@@ -261,7 +261,11 @@ impl App {
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Steering is not connected yet. Keep the draft while a run is active.
-        if self.chats.active().is_some_and(|chat| chat.is_running()) {
+        if self
+            .chats
+            .active()
+            .is_some_and(|chat| chat.is_running() || chat.opening)
+        {
             return;
         }
         let text = self.prompt.read(cx).value();
@@ -273,6 +277,12 @@ impl App {
             .chain((0..draft.images.len()).map(attachments::image_name))
             .collect();
         if self.chats.send(&text, files) {
+            let prompt = text.trim();
+            if let Some(id) = self.chats.active_id()
+                && !prompt.is_empty()
+            {
+                self.start_live_session(id, prompt.to_owned(), cx);
+            }
             self.prompt.update(cx, |state, cx| state.set_value("", window, cx));
             self.scroll_to_latest(cx);
             self.focus_prompt(window, cx);

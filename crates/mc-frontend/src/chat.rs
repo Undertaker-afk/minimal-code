@@ -82,6 +82,8 @@ pub struct Chat {
     pub pinned: bool,
     /// The live backend session, if the chat has one; mock chats have none.
     pub session: Option<Session>,
+    /// The session is being opened; sending waits.
+    pub opening: bool,
     /// When the chat was created or got its newest row.
     pub updated: SystemTime,
 }
@@ -105,6 +107,7 @@ impl Chat {
             pinned: false,
             updated: SystemTime::now(),
             session: None,
+            opening: false,
         }
     }
 
@@ -133,6 +136,11 @@ impl Chat {
     // shortcut: attachments stay chips only; sending them is integration step 5.
     pub fn submit(&mut self, text: &str, files: Vec<String>) {
         self.push_prompt(text, files);
+        self.send_to_session(text);
+    }
+
+    /// Hands a message that already has its row to the session, if there is one.
+    pub fn send_to_session(&mut self, text: &str) {
         if let Some(session) = &self.session
             && !text.is_empty()
             && let Err(error) = session.prompt(text)

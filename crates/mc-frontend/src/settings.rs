@@ -66,6 +66,18 @@ impl From<store::Connection> for Settings {
     }
 }
 
+/// Saves a connection the way the dialog does.
+#[cfg(test)]
+pub(crate) fn save_connection_for_test(
+    settings_store: &mc_runtime::RuntimeSettings,
+    base_url: &str,
+    model: &str,
+    key: Option<SecretString>,
+) {
+    let change = key.map_or(store::KeyChange::Keep, store::KeyChange::Replace);
+    store::save(settings_store, base_url, model, change).expect("saved");
+}
+
 /// The key field never holds a saved key; the placeholder says there is one.
 fn key_placeholder(key: &store::KeyState) -> &'static str {
     match key {
