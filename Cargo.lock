@@ -4725,6 +4725,7 @@ dependencies = [
  "gpui-pre-windows",
  "mc-agent",
  "mc-runtime",
+ "mc-settings",
  "reqwest",
  "serde_json",
  "similar",
