@@ -1,0 +1,32 @@
+diff --git a/src/MiniSql.Sql/Tokenizer.cs b/src/MiniSql.Sql/Tokenizer.cs
+index 73b53e0..92b5a3a 100644
+--- a/src/MiniSql.Sql/Tokenizer.cs
++++ b/src/MiniSql.Sql/Tokenizer.cs
+@@ -52,13 +52,13 @@ public sealed class Tokenizer
+         var start = CurrentPosition();
+         char c = Peek();
+ 
++        if ((c == 'X' || c == 'x') && Peek(1) == '\'') return ScanBlob(start);
+         if (IsIdentifierStart(c)) return ScanIdentifierOrKeyword(start);
+         if (char.IsDigit(c)) return ScanNumber(start);
+         if (c == '\'') return ScanString(start);
+         if (c == '"') return ScanQuotedIdentifier(start, '"', '"');
+         if (c == '[') return ScanQuotedIdentifier(start, '[', ']');
+         if (c == '`') return ScanQuotedIdentifier(start, '`', '`');
+-        if ((c == 'X' || c == 'x') && Peek(1) == '\'') return ScanBlob(start);
+         if (c == '.' && char.IsDigit(Peek(1))) return ScanNumber(start);
+         if (c == '?') return ScanQuestionParameter(start);
+         if (c == ':' || c == '@' || c == '$') return ScanNamedParameter(start);
+@@ -107,9 +107,9 @@ public sealed class Tokenizer
+         }
+         else if (!IsAtEnd() && Peek() == '.' && !IsIdentifierStart(Peek(1)) && Peek(1) != '.')
+         {
+-            // trailing dot like 1. is tolerated as float in many SQL dialects; keep simple
+-            // but only if next isn't another dot.
+-            // Do not consume lone dot; leave it for dot token or range-like constructs.
++            // trailing dot: 1. is a REAL literal (as in SQLite)
++            isFloat = true;
++            Advance();
+         }
+ 
+         if (!IsAtEnd() && (Peek() == 'e' || Peek() == 'E'))

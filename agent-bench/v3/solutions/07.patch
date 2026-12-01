@@ -1,0 +1,25 @@
+diff --git a/src/MiniSql.Catalog/Collations.cs b/src/MiniSql.Catalog/Collations.cs
+index 3c8b2e8..957084a 100644
+--- a/src/MiniSql.Catalog/Collations.cs
++++ b/src/MiniSql.Catalog/Collations.cs
+@@ -65,7 +65,19 @@ public sealed class NoCaseCollation : ICollation
+     public int GetHashCode(string value) => StringComparer.Ordinal.GetHashCode(Normalize(value));
+ 
+     /// <inheritdoc />
+-    public string Normalize(string value) => value.ToUpperInvariant();
++    public string Normalize(string value)
++    {
++        // SQLite NOCASE folds only ASCII letters, and folds them to lower case.
++        ArgumentNullException.ThrowIfNull(value);
++        return string.Create(value.Length, value, static (span, src) =>
++        {
++            for (int i = 0; i < src.Length; i++)
++            {
++                char c = src[i];
++                span[i] = c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
++            }
++        });
++    }
+ }
+ 
+ /// <summary>Collation that ignores trailing ASCII spaces.</summary>

@@ -1,0 +1,12 @@
+diff --git b/src/MiniSql.Wal/WalWriter.cs a/src/MiniSql.Wal/WalWriter.cs
+index 48b552f..2f77fc5 100644
+--- b/src/MiniSql.Wal/WalWriter.cs
++++ a/src/MiniSql.Wal/WalWriter.cs
+@@ -52,6 +52,7 @@ public sealed class WalWriter : IDisposable
+                 long next = pos + WalFrameHeader.Size + fh.DataLength;
+                 if (next > _stream.Length) break;
+                 _frameCount++;
++                if (fh.IsCommit && fh.CommitSequence >= _nextCommitSequence) _nextCommitSequence = fh.CommitSequence + 1;
+                 pos = next;
+             }
+             _stream.Seek(pos, SeekOrigin.Begin);
