@@ -112,12 +112,14 @@ impl App {
         let prompt = format!("Delete “{}”? This cannot be undone.", chat.title);
         let app = cx.entity();
         let cancel_focus = cx.focus_handle();
+        let delete_focus = cx.focus_handle();
         let needs_focus = Cell::new(true);
         window.open_dialog(cx, move |dialog, window, cx| {
             if needs_focus.replace(false) {
                 cancel_focus.focus(window, cx);
             }
             let app = app.clone();
+            let delete_focus = delete_focus.clone();
             dialog
                 .title("Delete chat")
                 .w(px(CHAT_DIALOG_WIDTH))
@@ -134,9 +136,15 @@ impl App {
                                     .outline()
                                     .h(px(control::ROW))
                                     .label("Delete")
-                                    .tab_stop(false)
+                                    .track_focus(&delete_focus.clone())
                                     .on_click(move |event, window, cx| {
-                                        if matches!(event, ClickEvent::Mouse(_) | ClickEvent::Touch(_)) {
+                                        // The key can reach this only by Tab to the button: Cancel has the
+                                        // focus first, so Enter or Space there never deletes.
+                                        let deliberate = match event {
+                                            ClickEvent::Mouse(_) | ClickEvent::Touch(_) => true,
+                                            _ => delete_focus.is_focused(window),
+                                        };
+                                        if deliberate {
                                             window.close_dialog(cx);
                                             app.update(cx, |this, cx| {
                                                 this.end_session(id, cx);
