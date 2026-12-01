@@ -1,7 +1,3 @@
-﻿//! The agent's questions (`ask`). The run waits for the answer, so a pending
-//! request always has a card. A request's questions are answered one by one:
-//! with an option button, or by typing in the input field.
-
 use gpui_kit::component::{Icon, IconName, button::Button};
 use gpui_kit::*;
 
@@ -154,8 +150,33 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use super::Answer;
     use crate::chat::Chat;
-    use mc_runtime::QuestionId;
+    use mc_runtime::{Question, QuestionId, QuestionOutcome, QuestionPrompt};
+
+    fn prompt(id: u64, questions: Vec<Question>) -> QuestionPrompt {
+        QuestionPrompt {
+            id: QuestionId(id),
+            run: 1,
+            call_id: "c".to_owned(),
+            questions,
+            outcome: None,
+        }
+    }
+
+    fn options(text: &str, options: &[&str]) -> Question {
+        Question {
+            text: text.to_owned(),
+            options: options.iter().map(|option| (*option).to_owned()).collect(),
+        }
+    }
+
+    fn free(text: &str) -> Question {
+        Question {
+            text: text.to_owned(),
+            options: Vec::new(),
+        }
+    }
 
     #[test]
     fn restore_answers_keeps_earlier_answers() {
@@ -163,5 +184,106 @@ mod tests {
         let id = QuestionId(1);
         chat.restore_answers(id, vec!["a".to_owned(), "b".to_owned()]);
         assert_eq!(chat.answers, Some((id, vec!["a".to_owned()])));
+    }
+
+    #[test]
+    fn take_answer_returns_none_when_no_open_question() {
+        let mut chat = Chat::titled("t");
+        assert_eq!(chat.take_answer("anything"), None);
+
+        let mut answered = prompt(1, vec![free("name?")]);
+        answered.outcome = Some(QuestionOutcome::Answered);
+        chat.view.questions.push(answered);
+        assert_eq!(chat.take_answer("anything"), None);
+    }
+
+    #[test]
+    fn options_question_refuses_non_option_and_accepts_option() {
+        let mut chat = Chat::titled("t");
+        let id = QuestionId(1);
+        chat.view
+            .questions
+            .push(prompt(1, vec![options("pick", &["yes", "no"])]));
+
+        assert_eq!(chat.take_answer("maybe"), Some(Answer::NotAnOption));
+        assert_eq!(chat.answers, None);
+        assert_eq!(chat.pending_question().map(|prompt| prompt.id), Some(id));
+
+        assert_eq!(
+            chat.take_answer("yes"),
+            Some(Answer::Complete(id, vec!["yes".to_owned()]))
+        );
+        assert_eq!(chat.answers, None);
+    }
+
+    #[test]
+    fn two_question_request_advances_then_completes() {
+        let mut chat = Chat::titled("t");
+        let id = QuestionId(1);
+        chat.view
+            .questions
+            .push(prompt(1, vec![options("side?", &["left", "right"]), free("name?")]));
+
+        assert_eq!(chat.take_answer("right"), Some(Answer::Next));
+        assert_eq!(chat.answers, Some((id, vec!["right".to_owned()])));
+
+        assert_eq!(
+            chat.take_answer("parser"),
+            Some(Answer::Complete(id, vec!["right".to_owned(), "parser".to_owned()]))
+        );
+        assert_eq!(chat.answers, None);
+    }
+
+    #[test]
+    fn free_text_question_accepts_text_with_spaces() {
+        let mut chat = Chat::titled("t");
+        let id = QuestionId(1);
+        chat.view.questions.push(prompt(1, vec![free("say it")]));
+
+        assert_eq!(
+            chat.take_answer("hello world from test"),
+            Some(Answer::Complete(id, vec!["hello world from test".to_owned()]))
+        );
+    }
+
+    #[test]
+    fn answers_do_not_leak_into_newer_request() {
+        let mut chat = Chat::titled("t");
+        let first = QuestionId(1);
+        chat.view
+            .questions
+            .push(prompt(1, vec![options("side?", &["left", "right"]), free("name?")]));
+        assert_eq!(chat.take_answer("right"), Some(Answer::Next));
+        assert_eq!(chat.answers, Some((first, vec!["right".to_owned()])));
+
+        chat.view.questions[0].outcome = Some(QuestionOutcome::Cancelled);
+        let second = QuestionId(2);
+        chat.view.questions.push(prompt(2, vec![free("other?")]));
+
+        assert_eq!(
+            chat.take_answer("only second"),
+            Some(Answer::Complete(second, vec!["only second".to_owned()]))
+        );
+        assert_eq!(chat.answers, None);
+    }
+
+    #[test]
+    fn restore_answers_continues_at_third_question() {
+        let mut chat = Chat::titled("t");
+        let id = QuestionId(7);
+        chat.restore_answers(id, vec!["a".to_owned(), "b".to_owned(), "c".to_owned()]);
+        assert_eq!(chat.answers, Some((id, vec!["a".to_owned(), "b".to_owned()])));
+
+        chat.view
+            .questions
+            .push(prompt(7, vec![free("q1"), free("q2"), free("q3")]));
+
+        assert_eq!(
+            chat.take_answer("x"),
+            Some(Answer::Complete(
+                id,
+                vec!["a".to_owned(), "b".to_owned(), "x".to_owned()]
+            ))
+        );
     }
 }
