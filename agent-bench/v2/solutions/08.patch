@@ -1,0 +1,25 @@
+diff -ruN a/crates/depot-reporting/src/buckets.rs b/crates/depot-reporting/src/buckets.rs
+--- a/crates/depot-reporting/src/buckets.rs	2026-11-30 20:56:47.097928152 +0100
++++ b/crates/depot-reporting/src/buckets.rs	2026-11-30 19:30:55.354780843 +0100
+@@ -530,16 +530,12 @@
+     let (year, month, day) = civil_from_days(day_index);
+     let weekday = weekday_from_civil(year, month, day) as i64; // Mon=1
+     let thursday = day_index + (4 - weekday);
+-    let jan4 = days_from_civil(year, 1, 4);
+-    let jan4_wd = weekday_from_civil(year, 1, 4) as i64;
++    let (iso_year, _, _) = civil_from_days(thursday);
++    let jan4 = days_from_civil(iso_year, 1, 4);
++    let jan4_wd = weekday_from_civil(iso_year, 1, 4) as i64;
+     let week1_monday = jan4 - (jan4_wd - 1);
+-    let week = ((thursday - week1_monday).div_euclid(7) + 1) as i32;
+-    if week < 1 {
+-        let prev_year = year - 1;
+-        let prev_weeks = iso_weeks_in_year(prev_year);
+-        return (prev_year, prev_weeks);
+-    }
+-    (year, week as u32)
++    let week = ((thursday - week1_monday) / 7 + 1) as u32;
++    (iso_year, week)
+ }
+ 
+ /// Day index of Monday for an ISO year/week.

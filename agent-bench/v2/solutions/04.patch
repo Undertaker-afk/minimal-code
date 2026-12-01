@@ -1,0 +1,14 @@
+diff -ruN a/crates/depot-billing/src/report.rs b/crates/depot-billing/src/report.rs
+--- a/crates/depot-billing/src/report.rs	2026-11-30 19:55:34.140581126 +0100
++++ b/crates/depot-billing/src/report.rs	2026-11-30 19:39:22.285772370 +0100
+@@ -247,7 +247,9 @@
+ 
+ fn push_csv_field(out: &mut String, field: &str) {
+     let needs_quotes = field.contains(',')
+-        || field.contains('"');
++        || field.contains('"')
++        || field.contains('\n')
++        || field.contains('\r');
+     if !needs_quotes {
+         out.push_str(field);
+         return;

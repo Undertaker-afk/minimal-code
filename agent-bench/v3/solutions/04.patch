@@ -1,0 +1,13 @@
+diff --git b/src/MiniSql.Transactions/MvccVersionStore.cs a/src/MiniSql.Transactions/MvccVersionStore.cs
+index e7e8df7..d43ca23 100644
+--- b/src/MiniSql.Transactions/MvccVersionStore.cs
++++ a/src/MiniSql.Transactions/MvccVersionStore.cs
+@@ -237,7 +237,7 @@ public sealed class MvccVersionStore : IDisposable
+                         && m.EndTimestamp.Value <= oldestActiveSnapshot;
+ 
+                     // Also allow pruning very old closed nodes when a newer node already covers oldest snapshot.
+-                    bool supersededAndOld = m.EndTimestamp.HasValue;
++                    bool supersededAndOld = m.EndTimestamp.HasValue && m.EndTimestamp.Value <= oldestActiveSnapshot;
+ 
+                     if (!seenVisibleBoundary)
+                     {

@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>MiniSql.Functions</RootNamespace>
+    
+  </PropertyGroup>
+  <ItemGroup><ProjectReference Include="../MiniSql.Core/MiniSql.Core.csproj" /></ItemGroup>
+</Project>

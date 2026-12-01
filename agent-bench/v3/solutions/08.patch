@@ -1,0 +1,25 @@
+diff --git b/src/MiniSql.Execution/Plan/SortNode.cs a/src/MiniSql.Execution/Plan/SortNode.cs
+index dcaae37..2b1702e 100644
+--- b/src/MiniSql.Execution/Plan/SortNode.cs
++++ a/src/MiniSql.Execution/Plan/SortNode.cs
+@@ -134,17 +134,14 @@ public sealed class SortNode : UnaryPlanNode
+             _ => key.Direction == SortDirection.Ascending,
+         };
+ 
+-        int cmp;
+         if (va.IsNull || vb.IsNull)
+         {
+             if (va.IsNull && vb.IsNull) return 0;
+-            cmp = va.IsNull ? (nullsFirst ? -1 : 1) : (nullsFirst ? 1 : -1);
+-        }
+-        else
+-        {
+-            cmp = SqlValue.Compare(va, vb, key.Collation);
++            if (va.IsNull) return nullsFirst ? -1 : 1;
++            return nullsFirst ? 1 : -1;
+         }
+ 
++        int cmp = SqlValue.Compare(va, vb, key.Collation);
+         if (key.Direction == SortDirection.Descending) cmp = -cmp;
+         return cmp;
+     }

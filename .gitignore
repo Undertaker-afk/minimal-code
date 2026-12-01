@@ -20,8 +20,8 @@ graphify-out/*
 
 # Rust build output (repo root only; agent-bench/target is source)
 /target/
-!agent-bench/target/
-!agent-bench/target/**
+!agent-bench/v1/target/
+!agent-bench/v1/target/**
 
 /forward.ps1
 /foreward.ps1
@@ -31,6 +31,6 @@ models.local.toml
 *.local.toml
 
 # agent-bench runtime
-agent-bench/results/
+agent-bench/*/results/
 agent-bench/**/node_modules/
-agent-bench/*.key
+agent-bench/**/*.key

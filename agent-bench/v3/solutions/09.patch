@@ -1,0 +1,19 @@
+diff --git a/src/MiniSql.Planner/Rules/LimitPushdown.cs b/src/MiniSql.Planner/Rules/LimitPushdown.cs
+index 3eb98ef..259275e 100644
+--- a/src/MiniSql.Planner/Rules/LimitPushdown.cs
++++ b/src/MiniSql.Planner/Rules/LimitPushdown.cs
+@@ -15,12 +15,8 @@ public sealed class LimitPushdownRewriter
+             var newInput = new LogicalPlans.Limit(proj.Input, limit.RowCount, limit.Offset);
+             return new LogicalPlans.Project(newInput, proj.OutputExpressions);
+         }
+-        // Push limit through Filter only if we are conservative (small heuristic): allow
+-        if (input is LogicalPlans.Filter filter)
+-        {
+-            var newInput = new LogicalPlans.Limit(filter.Input, limit.RowCount, limit.Offset);
+-            return new LogicalPlans.Filter(newInput, filter.Predicate);
+-        }
++        // Never push a limit below a Filter: the filter can drop rows, so limiting its input first
++        // returns too few rows (and OFFSET would skip the wrong ones).
+         if (ReferenceEquals(input, limit.Input)) return limit;
+         return new LogicalPlans.Limit(input, limit.RowCount, limit.Offset);
+     }

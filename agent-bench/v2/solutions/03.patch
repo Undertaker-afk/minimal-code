@@ -1,0 +1,24 @@
+diff -ruN a/crates/depot-orders/src/returns.rs b/crates/depot-orders/src/returns.rs
+--- a/crates/depot-orders/src/returns.rs	2026-11-30 20:06:23.877890957 +0100
++++ b/crates/depot-orders/src/returns.rs	2026-11-30 19:30:31.814701594 +0100
+@@ -493,7 +493,7 @@
+             });
+         }
+         let gross = l.gross().minor;
+-        let net = l.gross().minor;
++        let net = l.net_before_restocking().minor;
+         gross_minor += gross;
+         disc_minor += gross - net;
+         net_minor += net;
+diff -ruN a/crates/depot-orders/src/state.rs b/crates/depot-orders/src/state.rs
+--- a/crates/depot-orders/src/state.rs	2026-11-30 20:07:51.249185054 +0100
++++ b/crates/depot-orders/src/state.rs	2026-11-30 19:27:42.413847034 +0100
+@@ -155,7 +155,7 @@
+ 
+ /// Check whether a transition is allowed.
+ pub fn can_transition(from: OrderState, to: OrderState) -> bool {
+-    allowed_transitions(from).contains(&to) || (from == OrderState::Shipped && to == OrderState::Paid)
++    allowed_transitions(from).contains(&to)
+ }
+ 
+ /// A small helper for validating and applying transitions without mutating

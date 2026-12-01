@@ -1,0 +1,25 @@
+diff --git b/src/MiniSql.Functions/Pattern/PatternFunctionModule.cs a/src/MiniSql.Functions/Pattern/PatternFunctionModule.cs
+index cb0efac..28ded95 100644
+--- b/src/MiniSql.Functions/Pattern/PatternFunctionModule.cs
++++ a/src/MiniSql.Functions/Pattern/PatternFunctionModule.cs
+@@ -118,6 +118,7 @@ internal static class LikeMatcher
+             return false;
+         }
+ 
++        while (pi < pattern.Length && pattern[pi] == '%') pi++;
+         // handle trailing escape+char impossible case: if escape at end, not valid match
+         if (pi < pattern.Length && escape.HasValue && pattern[pi] == escape.Value)
+         {
+diff --git b/src/MiniSql.Functions/Scalar/ScalarHelpers.cs a/src/MiniSql.Functions/Scalar/ScalarHelpers.cs
+index 46c9f6c..a5b4ce5 100644
+--- b/src/MiniSql.Functions/Scalar/ScalarHelpers.cs
++++ a/src/MiniSql.Functions/Scalar/ScalarHelpers.cs
+@@ -50,7 +50,7 @@ internal static class ScalarHelpers
+         else
+         {
+             // negative: count from right end; -1 means last char
+-            long fromEnd = n + s + 1; // s is negative
++            long fromEnd = n + s; // s is negative
+             start0 = (int)Math.Max(0, fromEnd);
+         }
+ 
