@@ -331,7 +331,9 @@ pub fn set_look(look: Look, cx: &mut App) {
         if look == Look::AiSlop {
             apply_slop_tokens(theme);
         }
-        theme.scrollbar_mode = ScrollbarMode::Scrolling;
+        // Stays visible, so it is always clear that there is more to read. It
+        // only shows where the content is longer than its area.
+        theme.scrollbar_mode = ScrollbarMode::Always;
         // Code keeps the library's colored syntax theme of the selected mode.
         theme.highlight_theme = match mode {
             ThemeMode::Dark => HighlightTheme::default_dark(),
