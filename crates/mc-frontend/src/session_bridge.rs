@@ -305,6 +305,13 @@ impl App {
     }
 
     fn apply_events(&mut self, id: ChatId, batch: &[SessionEvent], cx: &mut Context<Self>) {
+        let needs_scroll = self.chats.active_id() == Some(id)
+            && batch.iter().any(|event| {
+                matches!(
+                    event,
+                    SessionEvent::ApprovalRequested(..) | SessionEvent::QuestionAsked { .. }
+                )
+            });
         let Some(chat) = self.chats.get_mut(id) else { return };
         chat.apply_all(batch);
         // A steering message that came too late for its run is not lost silently.
@@ -324,6 +331,9 @@ impl App {
             } else {
                 panel.set_files(&chat.changes, cx);
             }
+        }
+        if needs_scroll {
+            self.scroll_to_latest(cx);
         }
         cx.notify();
     }

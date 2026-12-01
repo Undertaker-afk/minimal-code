@@ -46,13 +46,14 @@ impl App {
         let colors = palette(cx);
         let id = format!("approval-{chat_id:?}-{}", request.id);
         let approval = request.id;
+        let pending = request.outcome.is_none();
         let label = match request.outcome {
             None => "Run this command?",
             Some(ApprovalOutcome::Allowed) => "Allowed once",
             Some(ApprovalOutcome::Denied) => "Denied",
             Some(ApprovalOutcome::Cancelled) => "Not approved — run stopped",
         };
-        crate::slop::glass(
+        let card = crate::slop::glass(
             div()
                 .w_full()
                 .min_w_0()
@@ -60,8 +61,8 @@ impl App {
                 .flex_col()
                 .gap(px(space::S3))
                 .p(px(space::S4))
-                .border_1()
-                .border_color(colors.border_strong)
+                .when(pending, |d| d.border_2().border_color(colors.text).bg(colors.raised))
+                .when(!pending, |d| d.border_1().border_color(colors.border))
                 .rounded(px(radius::MD))
                 .text_size(px(text::SM)),
             cx,
@@ -71,9 +72,24 @@ impl App {
                 .flex()
                 .items_center()
                 .gap(px(space::S2))
-                .font_weight(FontWeight::SEMIBOLD)
+                .when(pending, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .when(!pending, |d| {
+                    d.font_weight(FontWeight::NORMAL).text_color(colors.text_muted)
+                })
                 .child(Icon::new(IconName::CircleAlert).size(px(control::ICON)))
-                .child(label),
+                .child(label)
+                .when(pending, |d| {
+                    d.child(div().flex_1()).child(
+                        div()
+                            .text_size(px(text::XS))
+                            .bg(colors.text)
+                            .text_color(colors.background)
+                            .rounded_full()
+                            .px(px(space::S2))
+                            .py(px(space::S1))
+                            .child("Waiting for you"),
+                    )
+                }),
         )
         .child(detail(
             format!("{id}-command").into(),
@@ -81,13 +97,15 @@ impl App {
             &request.command,
             colors,
         ))
-        .child(detail(
-            format!("{id}-folder").into(),
-            "Working folder",
-            &request.cwd.display().to_string(),
-            colors,
-        ))
-        .when(request.outcome.is_none(), |this| {
+        .when(pending, |this| {
+            this.child(detail(
+                format!("{id}-folder").into(),
+                "Working folder",
+                &request.cwd.display().to_string(),
+                colors,
+            ))
+        })
+        .when(pending, |this| {
             this.child(
                 div()
                     .flex()
@@ -129,7 +147,8 @@ impl App {
                     .text_color(colors.text_muted)
                     .child("Mock data: nothing is executed."),
             )
-        })
+        });
+        card.when(pending, |d| d.border_2().border_color(colors.text))
     }
 
     fn answer_approval(
