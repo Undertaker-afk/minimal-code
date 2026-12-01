@@ -1,3 +1,7 @@
+//! The agent's questions (`ask`). The run waits for the answer, so a pending
+//! request always has a card. A request's questions are answered one by one:
+//! with an option button, or by typing in the input field.
+
 use gpui_kit::component::{Icon, IconName, button::Button};
 use gpui_kit::*;
 
