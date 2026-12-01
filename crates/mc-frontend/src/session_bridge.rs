@@ -151,8 +151,15 @@ impl App {
                     Ok(handle) => {
                         // A chat deleted meanwhile gets its session shut down here.
                         this.attach_session(id, handle, None, cx);
-                        if let Some(session) = this.chats.get_mut(id).and_then(|chat| chat.session.clone()) {
-                            this.submit_inputs(id, session, inputs, cx);
+                        if let Some(chat) = this.chats.get_mut(id)
+                            && let Some(session) = chat.session.clone()
+                        {
+                            // Chosen before the session existed. Never send with a
+                            // broader mode than the one shown.
+                            match session.set_mode(chat.view.mode) {
+                                Ok(()) => this.submit_inputs(id, session, inputs, cx),
+                                Err(error) => this.session_failed(id, &error.to_string()),
+                            }
                         }
                     }
                     Err(message) => this.session_failed(id, &message),

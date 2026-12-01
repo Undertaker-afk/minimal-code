@@ -8,7 +8,7 @@ use crate::changes::ChangedFile;
 use crate::run::is_running;
 use mc_runtime::{
     AgentEvent, ApprovalDecision, ApprovalId, ApprovalOutcome, ApprovalPrompt, ChatView, DisplayRow, FinishReason,
-    ResultOrigin, RunState, RunSummary, Session, SessionEvent, UserKind,
+    Mode, ResultOrigin, RunState, RunSummary, Session, SessionEvent, UserKind,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -370,6 +370,8 @@ pub struct Chats {
     start_draft: Draft,
     /// The last folder chosen on the start page, reused for subsequent chats.
     pub new_project_folder: Option<PathBuf>,
+    /// The mode of the chat the start page will create.
+    pub new_mode: Mode,
     /// None is the start page for a new chat.
     active: Option<ChatId>,
 }
@@ -612,6 +614,29 @@ impl Chats {
         false
     }
 
+    /// The mode of the open chat, or of the one the start page will create.
+    pub fn mode(&self) -> Mode {
+        self.active().map_or(self.new_mode, |chat| chat.view.mode)
+    }
+
+    /// Switches between Build and Plan. A session switches only while idle and
+    /// reports why when it cannot; without one the choice waits for it.
+    pub fn toggle_mode(&mut self) -> Result<(), String> {
+        let next = match self.mode() {
+            Mode::Build => Mode::Plan,
+            Mode::Plan => Mode::Build,
+        };
+        let Some(chat) = self.active_mut() else {
+            self.new_mode = next;
+            return Ok(());
+        };
+        if let Some(session) = &chat.session {
+            session.set_mode(next).map_err(|error| error.to_string())?;
+        }
+        chat.view.mode = next;
+        Ok(())
+    }
+
     /// Adds the message to the open chat, or starts a chat with it.
     /// Returns false for a message without text and files, which is not sent.
     pub fn send(&mut self, text: &str, files: Vec<String>) -> bool {
@@ -628,6 +653,7 @@ impl Chats {
             let mut chat = Chat::titled(title);
             chat.push_prompt(text, files);
             chat.project_folder = self.new_project_folder.clone();
+            chat.view.mode = std::mem::take(&mut self.new_mode);
             self.start_draft = Draft::default();
             self.push(chat);
         }
@@ -643,6 +669,18 @@ fn title_from(text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{Chat, ChatId, ChatStatus, Chats, Live, title_from};
+    use mc_runtime::Mode;
+
+    #[test]
+    fn the_start_pages_mode_goes_to_the_new_chat_only() {
+        let mut chats = Chats::default();
+        chats.toggle_mode().unwrap();
+        assert_eq!(chats.mode(), Mode::Plan);
+        assert!(chats.send("plan this", Vec::new()));
+        assert_eq!(chats.mode(), Mode::Plan);
+        chats.start_new();
+        assert_eq!(chats.mode(), Mode::Build);
+    }
     use crate::mock::Mock;
     use mc_runtime::{
         ApprovalDecision, ApprovalOutcome, DisplayRow, FinishReason, ToolRowState, UserKind, apply_all, fixtures,

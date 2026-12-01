@@ -45,6 +45,32 @@ impl App {
                     this.pick_files(window, cx);
                 }
             }));
+        let planning = self.chats.mode() == mc_runtime::Mode::Plan;
+        let mode = Button::new("mode")
+            .outline()
+            .h(px(control::ROUND_SMALL))
+            .rounded(px(radius::FULL))
+            .px(px(space::S3))
+            .label(if planning { "Plan" } else { "Build" })
+            .tooltip(if planning {
+                "Plan: the agent only reads. Click to let it build."
+            } else {
+                "Build: the agent may edit files and ask to run commands. Click to plan only."
+            })
+            .disabled(running)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.chats.active_id() != target {
+                    return;
+                }
+                match this.chats.toggle_mode() {
+                    Ok(()) => cx.notify(),
+                    Err(error) => {
+                        if let Some(id) = target {
+                            this.session_notice(id, &format!("The mode did not change: {error}"), cx);
+                        }
+                    }
+                }
+            }));
         let app = cx.entity().downgrade();
         let input = div().min_w_0().px(px(space::S1)).child(
             Textarea::new(&self.prompt)
@@ -88,11 +114,17 @@ impl App {
                     .flex()
                     .gap(px(space::S2))
                     .child(attach)
+                    .child(mode)
                     .child(div().flex_1())
                     .child(send),
             )
         } else {
-            controls.items_end().child(attach).child(input.flex_1()).child(send)
+            controls
+                .items_end()
+                .child(attach)
+                .child(input.flex_1())
+                .child(mode)
+                .child(send)
         };
 
         // The same frosted glass on both pages.
