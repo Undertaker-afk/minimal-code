@@ -4,9 +4,7 @@
 //!
 //! It sends ordinary wheel events at the start point, so whatever the wheel
 //! would scroll there scrolls: the chat, the diff, the sidebar or a dialog.
-//!
-//! Only vertical scrolling is supported. The cursor shows upward or downward
-//! arrow direction based on pointer position.
+//! It only goes up and down; moving the pointer sideways does nothing.
 
 use std::time::Instant;
 
@@ -180,7 +178,7 @@ impl App {
 }
 
 /// Windows has the autoscroll cursors browsers use, under these ids: a dot with
-/// arrows at rest, and one arrow, straight or slanted, toward the pointer.
+/// arrows at rest, and one arrow up or down toward the pointer.
 fn cursor_id(y: f32) -> u16 {
     if y < -DEAD_ZONE {
         32655
@@ -260,7 +258,7 @@ mod tests {
         assert!(wheel_delta(0.).is_none());
         let down = wheel_delta(8.).unwrap();
         assert_eq!(down.y, px(-8.));
-        assert!(f32::from(down.x).abs() < 0.001);
+        assert!(down.x != px(0.) && f32::from(down.x).abs() < 0.001);
     }
 
     #[test]
