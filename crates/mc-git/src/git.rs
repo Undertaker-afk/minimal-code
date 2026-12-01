@@ -5,7 +5,6 @@
 //! resets. This matches the task-worktree posture in `mc-runtime`: detached
 //! `git worktree add`, an empty hooks directory, and no edits to the caller's index.
 
-use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -76,10 +75,20 @@ impl Git {
     }
 
     pub(crate) fn output_stdin(&self, cwd: &Path, args: &[&str], stdin: Option<&[u8]>) -> Result<Output> {
+        self.output_with_config(cwd, &[], args, stdin)
+    }
+
+    pub(crate) fn output_with_config(
+        &self,
+        cwd: &Path,
+        extra_config: &[&str],
+        args: &[&str],
+        stdin: Option<&[u8]>,
+    ) -> Result<Output> {
         let mut cmd = Command::new("git");
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().starts_with("GIT_") {
-                cmd.env_remove(OsString::from(key));
+                cmd.env_remove(key);
             }
         }
         let hooks = hooks_config(&self.hooks);
@@ -105,6 +114,8 @@ impl Git {
             .arg("-c")
             .arg("core.fsmonitor=")
             .arg("-c")
+            .arg("diff.external=")
+            .arg("-c")
             .arg("maintenance.auto=false")
             .arg("-c")
             .arg("safe.directory=*")
@@ -117,10 +128,12 @@ impl Git {
             .arg("-c")
             .arg("filter.lfs.clean=")
             .arg("-c")
-            .arg("filter.lfs.process=")
-            .arg("-C")
+            .arg("filter.lfs.process=");
+        for cfg in extra_config {
+            cmd.arg("-c").arg(cfg);
+        }
+        cmd.arg("-C")
             .arg(cwd)
-            .arg("--")
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -186,7 +199,16 @@ impl Git {
                 reason: "branch name is empty or contains whitespace or control characters".to_owned(),
             });
         }
-        let full = self.text(repo, &["rev-parse", "--verify", "--symbolic-full-name", "--end-of-options", reference])?;
+        let full = self.text(
+            repo,
+            &[
+                "rev-parse",
+                "--verify",
+                "--symbolic-full-name",
+                "--end-of-options",
+                reference,
+            ],
+        )?;
         if !full.starts_with("refs/heads/") || full.contains("..") || full.ends_with(".lock") {
             return Err(Error::InvalidRef {
                 reference: reference.to_owned(),
@@ -240,12 +262,20 @@ impl Git {
         parse_worktrees_z(&out.stdout)
     }
 
-    pub(crate) fn checkout_of<'a>(&self, repo: &Path, branch: &str) -> Result<Option<WorktreeEntry>> {
-        let found = self.worktrees(repo)?.into_iter().find(|entry| entry.branch.as_deref() == Some(branch));
+    pub(crate) fn checkout_of(&self, repo: &Path, branch: &str) -> Result<Option<WorktreeEntry>> {
+        let found = self
+            .worktrees(repo)?
+            .into_iter()
+            .find(|entry| entry.branch.as_deref() == Some(branch));
         Ok(found)
     }
 
-    pub(crate) fn log_range(&self, repo: &Path, base: &str, head: &str) -> Result<Vec<(CommitOid, Vec<CommitOid>, String)>> {
+    pub(crate) fn log_range(
+        &self,
+        repo: &Path,
+        base: &str,
+        head: &str,
+    ) -> Result<Vec<(CommitOid, Vec<CommitOid>, String)>> {
         let range = format!("{base}..{head}");
         let out = self.output(repo, &["log", "--reverse", "--format=%H%x1f%P%x1f%s%x1e", &range])?;
         if !out.status.success() {
@@ -286,10 +316,14 @@ impl Git {
 
     pub(crate) fn add_detached_worktree(&self, repo: &Path, dest: &Path, commit: &str) -> Result<()> {
         if dest.exists() {
-            return Err(Error::OccupiedPath { path: dest.to_path_buf() });
+            return Err(Error::OccupiedPath {
+                path: dest.to_path_buf(),
+            });
         }
         if dest.symlink_metadata().is_ok_and(|meta| meta.file_type().is_symlink()) {
-            return Err(Error::OccupiedPath { path: dest.to_path_buf() });
+            return Err(Error::OccupiedPath {
+                path: dest.to_path_buf(),
+            });
         }
         let dest_text = path_arg(dest)?;
         let out = self.output(repo, &["worktree", "add", "--detach", "--quiet", &dest_text, commit])?;
@@ -310,8 +344,56 @@ impl Git {
         Err(self.fail(&["worktree", "remove", &dest_text], &out))
     }
 
+    /// Forcefully removes a worktree, used only on explicit `force_abort`.
+    pub(crate) fn remove_worktree_force(&self, repo: &Path, dest: &Path) -> Result<()> {
+        let dest_text = path_arg(dest)?;
+        let out = self.output(repo, &["worktree", "remove", "--force", &dest_text])?;
+        if out.status.success() {
+            return Ok(());
+        }
+        Err(self.fail(&["worktree", "remove", "--force", &dest_text], &out))
+    }
+
+    fn committer_config(&self, worktree: &Path) -> Vec<&'static str> {
+        let mut cfg = Vec::new();
+        let has_name = self
+            .text(worktree, &["config", "--get", "user.name"])
+            .is_ok_and(|s| !s.is_empty());
+        let has_email = self
+            .text(worktree, &["config", "--get", "user.email"])
+            .is_ok_and(|s| !s.is_empty());
+        if !has_name {
+            cfg.push("user.name=minimal-code");
+        }
+        if !has_email {
+            cfg.push("user.email=mc@local");
+        }
+        cfg
+    }
+
     pub(crate) fn cherry_pick(&self, worktree: &Path, commit: &str) -> Result<Output> {
-        self.output(worktree, &["cherry-pick", "--no-edit", commit])
+        let cfg = self.committer_config(worktree);
+        self.output_with_config(worktree, &cfg, &["cherry-pick", "--no-edit", commit], None)
+    }
+
+    pub(crate) fn cherry_pick_continue(&self, worktree: &Path) -> Result<Output> {
+        let mut cfg = self.committer_config(worktree);
+        cfg.push("core.editor=true");
+        self.output_with_config(worktree, &cfg, &["cherry-pick", "--continue"], None)
+    }
+
+    pub(crate) fn cherry_pick_skip(&self, worktree: &Path) -> Result<Output> {
+        let cfg = self.committer_config(worktree);
+        self.output_with_config(worktree, &cfg, &["cherry-pick", "--skip"], None)
+    }
+
+    pub(crate) fn has_staged_changes(&self, worktree: &Path) -> Result<bool> {
+        let out = self.output(worktree, &["diff", "--cached", "--quiet"])?;
+        match out.status.code() {
+            Some(0) => Ok(false),
+            Some(1) => Ok(true),
+            _ => Err(self.fail(&["diff", "--cached", "--quiet"], &out)),
+        }
     }
 
     pub(crate) fn fast_forward(&self, checkout: &Path, candidate: &str) -> Result<()> {
@@ -325,7 +407,9 @@ impl Git {
 
     pub(crate) fn validate_check(&self, args: &[String]) -> Result<()> {
         let Some(command) = args.first() else {
-            return Err(Error::CheckRejected { reason: "check argv is empty".to_owned() });
+            return Err(Error::CheckRejected {
+                reason: "check argv is empty".to_owned(),
+            });
         };
         if !READ_ONLY_GIT.contains(&command.as_str()) {
             return Err(Error::CheckRejected {
@@ -333,11 +417,25 @@ impl Git {
             });
         }
         for arg in args {
-            if arg.bytes().any(|b| b == 0 || b == b'\n' || b == b'\r') || arg.starts_with("-c") || arg == "--config" {
-                return Err(Error::CheckRejected { reason: format!("argument `{arg}` is not allowed in a check") });
+            if arg.bytes().any(|b| b == 0 || b == b'\n' || b == b'\r')
+                || arg.starts_with("-c")
+                || arg.starts_with("--config")
+                || arg.starts_with("--git-dir")
+                || arg.starts_with("--work-tree")
+                || arg.starts_with("--exec-path")
+                || (arg.starts_with("-o") && command != "log")
+            {
+                return Err(Error::CheckRejected {
+                    reason: format!("argument `{arg}` is not allowed in a check"),
+                });
             }
-            if DENIED_CHECK_ARGS.contains(&arg.as_str()) {
-                return Err(Error::CheckRejected { reason: format!("argument `{arg}` is not allowed in a check") });
+            if DENIED_CHECK_ARGS
+                .iter()
+                .any(|denied| arg == denied || arg.starts_with(&format!("{denied}=")))
+            {
+                return Err(Error::CheckRejected {
+                    reason: format!("argument `{arg}` is not allowed in a check"),
+                });
             }
         }
         Ok(())
@@ -360,10 +458,12 @@ fn hooks_config(hooks: &Path) -> String {
 }
 
 fn path_arg(path: &Path) -> Result<String> {
-    path.to_str().map(str::to_owned).ok_or_else(|| Error::InvalidRequest(format!(
-        "path `{}` is not valid Unicode; Git on this host receives arguments as Unicode",
-        path.display()
-    )))
+    path.to_str().map(str::to_owned).ok_or_else(|| {
+        Error::InvalidRequest(format!(
+            "path `{}` is not valid Unicode; Git on this host receives arguments as Unicode",
+            path.display()
+        ))
+    })
 }
 
 fn parse_status_z(bytes: &[u8]) -> Result<Vec<StatusEntry>> {
@@ -407,13 +507,23 @@ fn parse_status_z(bytes: &[u8]) -> Result<Vec<StatusEntry>> {
 
 fn parse_worktrees_z(bytes: &[u8]) -> Result<Vec<WorktreeEntry>> {
     let mut entries = Vec::new();
-    let mut current = WorktreeEntry { path: PathBuf::new(), head: None, branch: None, detached: false };
+    let mut current = WorktreeEntry {
+        path: PathBuf::new(),
+        head: None,
+        branch: None,
+        detached: false,
+    };
     let mut saw_path = false;
     for part in bytes.split(|b| *b == 0) {
         if part.is_empty() {
             if saw_path {
                 entries.push(current);
-                current = WorktreeEntry { path: PathBuf::new(), head: None, branch: None, detached: false };
+                current = WorktreeEntry {
+                    path: PathBuf::new(),
+                    head: None,
+                    branch: None,
+                    detached: false,
+                };
                 saw_path = false;
             }
             continue;

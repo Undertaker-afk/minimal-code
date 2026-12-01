@@ -9,7 +9,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use mc_review::ReviewLimits;
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,10 @@ pub(crate) struct Record {
     pub task_base: String,
     pub task_head: String,
     pub source_commits: Vec<String>,
+    #[serde(default)]
+    pub next_commit: usize,
+    #[serde(default)]
+    pub last_head: Option<String>,
     pub worktree: PathBuf,
     pub integrate_ref: String,
     pub candidate: Option<String>,
@@ -69,7 +73,8 @@ pub(crate) fn lock_file(path: PathBuf) -> Result<FileLock> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    for _ in 0..100 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut file) => {
                 let _ = writeln!(file, "{}", std::process::id());
@@ -78,6 +83,8 @@ pub(crate) fn lock_file(path: PathBuf) -> Result<FileLock> {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 if stale(&path) {
                     let _ = fs::remove_file(&path);
+                } else if Instant::now() >= deadline {
+                    return Err(Error::LockBusy { path });
                 } else {
                     thread::sleep(Duration::from_millis(20));
                 }
@@ -85,7 +92,6 @@ pub(crate) fn lock_file(path: PathBuf) -> Result<FileLock> {
             Err(error) => return Err(error.into()),
         }
     }
-    Err(Error::LockBusy { path })
 }
 
 fn stale(path: &Path) -> bool {

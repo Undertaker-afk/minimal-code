@@ -27,7 +27,10 @@ impl OperationId {
     pub(crate) fn generate() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         Self(format!("op{nanos:x}{n:x}"))
     }
 
@@ -35,7 +38,10 @@ impl OperationId {
         if valid_token(raw) {
             Ok(Self(raw.to_owned()))
         } else {
-            Err(Error::InvalidId { kind: "operation id", value: raw.to_owned() })
+            Err(Error::InvalidId {
+                kind: "operation id",
+                value: raw.to_owned(),
+            })
         }
     }
 }
@@ -188,7 +194,9 @@ impl PrepareRequest {
     }
 
     pub fn check(mut self, args: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.checks.push(GitCheck { args: args.into_iter().map(Into::into).collect() });
+        self.checks.push(GitCheck {
+            args: args.into_iter().map(Into::into).collect(),
+        });
         self
     }
 
@@ -234,6 +242,28 @@ pub struct Candidate {
     pub approval: Option<Approval>,
 }
 
+impl Candidate {
+    /// Builds an explicit [`Approval`] bound to this candidate and its inputs.
+    ///
+    /// Returns `None` when the candidate commit is not ready, checks failed, or
+    /// the operation is in a conflict/abandoned state.
+    pub fn to_approval(&self) -> Option<Approval> {
+        let candidate = self.candidate.clone()?;
+        if !self.checks_passed || !matches!(self.phase, Phase::Prepared | Phase::Approved) {
+            return None;
+        }
+        Some(Approval {
+            operation_id: self.operation_id.clone(),
+            candidate,
+            target_ref: self.target_ref.clone(),
+            expected_target: self.expected_target.clone(),
+            source_commits: self.source_commits.clone(),
+            task_base: self.task_base.clone(),
+            task_head: self.task_head.clone(),
+        })
+    }
+}
+
 /// Result of moving the target to the approved candidate.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Promotion {
@@ -255,9 +285,16 @@ pub enum Recovery {
     /// `checkout_clean` is `None` when the branch is not checked out. `Some(false)`
     /// means the ref matches but the checkout was dirty or its `HEAD` differed.
     /// Recovery does not clean or reset that checkout.
-    Promoted { promotion: Promotion, checkout_clean: Option<bool> },
+    Promoted {
+        promotion: Promotion,
+        checkout_clean: Option<bool>,
+    },
     /// The target is neither the expected tip nor the approved candidate.
-    TargetMoved { expected: CommitOid, actual: CommitOid, candidate: Option<CommitOid> },
+    TargetMoved {
+        expected: CommitOid,
+        actual: CommitOid,
+        candidate: Option<CommitOid>,
+    },
     /// Cherry-pick stopped. The integration worktree is still on disk.
     Conflict(Candidate),
     /// No promotion is in flight.
@@ -277,14 +314,19 @@ pub(crate) fn valid_token(raw: &str) -> bool {
         && !raw.contains("..")
         && !raw.starts_with('.')
         && !raw.ends_with(".lock")
-        && raw.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 pub(crate) fn require_token(kind: &'static str, raw: &str) -> Result<()> {
     if valid_token(raw) {
         Ok(())
     } else {
-        Err(Error::InvalidId { kind, value: raw.to_owned() })
+        Err(Error::InvalidId {
+            kind,
+            value: raw.to_owned(),
+        })
     }
 }
 

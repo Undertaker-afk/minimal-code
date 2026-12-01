@@ -100,6 +100,13 @@ pub use mc_changes::{
     CaptureError, ChangeKind, ChangeLimits, ChangeLog, FileSnapshot, PatchTruncationReason, UncommittedChange,
 };
 pub use mc_checklist::{ChecklistItem, ItemId, Status as ChecklistStatus};
+pub use mc_git::{
+    AbortReport as GitAbortReport, Approval as GitApproval, Candidate as GitCandidate, CheckResult as GitCheckResult,
+    CompletedTask as GitCompletedTask, Error as GitError, GitCheck, GitService, InterruptAt as GitInterruptAt,
+    OperationId as GitOperationId, Phase as GitIntegrationPhase, PrepareRequest as GitPrepareRequest,
+    PromoteMethod as GitPromoteMethod, Promotion as GitPromotion, Recovery as GitRecovery,
+    SourceCommit as GitSourceCommit, TaskInspection as GitTaskInspection,
+};
 pub use mc_settings::{
     CredentialError, CredentialRef, CredentialSource, CredentialStore, EffectiveSettings, Paths, SecretString,
     SessionOverrides, Settings, SettingsError,

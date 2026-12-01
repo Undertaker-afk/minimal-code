@@ -4744,6 +4744,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mc-git"
+version = "0.0.1"
+dependencies = [
+ "mc-review",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "mc-llm"
 version = "0.0.1"
 dependencies = [
@@ -4792,6 +4803,7 @@ dependencies = [
  "mc-edit",
  "mc-exec",
  "mc-fs",
+ "mc-git",
  "mc-llm",
  "mc-patch",
  "mc-settings",
