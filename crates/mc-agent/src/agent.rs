@@ -1,6 +1,6 @@
 //! The agent loop (PLAN.md §9.1): request → stream → guard → schedule → append results → repeat.
 
-use std::{fmt, sync::Arc, time::Instant};
+use std::{collections::HashMap, fmt, sync::Arc, time::Instant};
 
 use futures_util::StreamExt;
 use mc_llm::{CacheBreakpoint, CacheScope, ContentBlock, Event, OpaqueBlock, Provider, Request, StopReason};
@@ -11,6 +11,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     budget::{Budget, BudgetState},
+    compaction::{
+        self, CompactionConfig, CompactionOutcome, InvalidationOutcome, SeenInvalidator, TrackedEntryEvidence,
+    },
     control::{AgentHandle, Control},
     event::{
         AgentEvent, EventSink, FinishReason, InjectKind, PREVIEW_BYTE_CAP, ResultOrigin, RunSummary, TokenCount,
@@ -59,6 +62,8 @@ pub struct AgentConfig {
     pub tokenizer: Option<Arc<dyn Tokenizer>>,
     /// Id of the ledger `task` row written when a run finishes.
     pub task_id: String,
+    /// Context compaction policy (PLAN.md §11, §28.7).
+    pub compaction: CompactionConfig,
 }
 
 impl AgentConfig {
@@ -81,6 +86,7 @@ impl AgentConfig {
             cache_tail: true,
             tokenizer: None,
             task_id: "session".to_owned(),
+            compaction: CompactionConfig::default(),
         }
     }
 
@@ -104,6 +110,7 @@ impl AgentConfig {
         if let Some(max) = spec.max_output {
             cfg.max_tokens = max;
         }
+        cfg.compaction.context_window = spec.context;
         cfg.wire = if spec.provider == "anthropic" {
             WireFormat::Anthropic
         } else {
@@ -179,6 +186,11 @@ pub struct Agent {
     state: BudgetState,
     repeat: RepeatGuard,
     control: Arc<Control>,
+    seen_invalidator: Option<Arc<dyn SeenInvalidator>>,
+    evidence_by_entry: HashMap<usize, TrackedEntryEvidence>,
+    last_request_tokens: u32,
+    ranged_read_nudged: bool,
+    deferred_compaction_len: Option<usize>,
 }
 
 impl Agent {
@@ -212,7 +224,17 @@ impl Agent {
             transcript: Transcript::new(),
             state: BudgetState::default(),
             control: Arc::new(Control::default()),
+            seen_invalidator: None,
+            evidence_by_entry: HashMap::new(),
+            last_request_tokens: 0,
+            ranged_read_nudged: false,
+            deferred_compaction_len: None,
         })
+    }
+
+    /// Attach a host store hook used to invalidate seen-line sets when compaction drops file evidence.
+    pub fn set_seen_invalidator(&mut self, invalidator: Arc<dyn SeenInvalidator>) {
+        self.seen_invalidator = Some(invalidator);
     }
 
     /// Changes the model between turns while retaining conversation and usage.
@@ -228,6 +250,9 @@ impl Agent {
         self.preamble_tokens = counter.count(&config.system_prompt)
             + counter.count(&serde_json::to_string(&self.prefix.tools).unwrap_or_default());
         self.cfg = config;
+        self.last_request_tokens = 0;
+        self.ranged_read_nudged = false;
+        self.deferred_compaction_len = None;
         Ok(())
     }
 
@@ -252,6 +277,10 @@ impl Agent {
         self.state.tokens = totals.usage.total_input() + u64::from(totals.usage.output);
         self.state.usd = totals.usd;
         self.replay_opaque_from = 0;
+        self.evidence_by_entry.clear();
+        self.last_request_tokens = 0;
+        self.ranged_read_nudged = false;
+        self.deferred_compaction_len = None;
         Ok(())
     }
 
@@ -347,6 +376,60 @@ impl Agent {
         self.provider.caps(&self.cfg.model).vision
     }
 
+    /// Manually compacts older transcript entries using the configured retention policy while preserving
+    /// paired tool calls/results, recent user intent, and seen-set invariants (PLAN.md §11, §28.7).
+    pub fn compact_now(&mut self) -> CompactionOutcome {
+        let Some((from, to)) = compaction::plan_compaction_range(&self.transcript, &self.cfg.compaction, 1) else {
+            return CompactionOutcome::NotNeeded;
+        };
+        match self.compact_range(from, to) {
+            Ok(outcome) => outcome,
+            Err(reason) => CompactionOutcome::Deferred { reason },
+        }
+    }
+
+    /// Compacts an explicit `[from, to)` entry range if boundaries and seen-set invariants hold.
+    pub fn compact_range(&mut self, from: usize, to: usize) -> Result<CompactionOutcome, String> {
+        self.transcript
+            .validate_compaction_range(from, to, self.transcript.len())?;
+
+        let collected = compaction::collect_evidence(&self.transcript, from, to, &self.evidence_by_entry);
+        if !collected.forgotten.is_empty() || !collected.untracked_file_paths.is_empty() {
+            let Some(invalidator) = &self.seen_invalidator else {
+                return Ok(CompactionOutcome::Deferred {
+                    reason: "cannot enforce seen-set invalidation without a store invalidator".into(),
+                });
+            };
+            if let InvalidationOutcome::Deferred { reason } = invalidator.invalidate_compacted(
+                &collected.forgotten,
+                &collected.still_live,
+                &collected.untracked_file_paths,
+            ) {
+                return Ok(CompactionOutcome::Deferred { reason });
+            }
+        }
+
+        let forgotten_evidence = collected.forgotten.len();
+        let record = compaction::build_compaction_record(
+            &self.transcript,
+            from,
+            to,
+            collected.record_evidence,
+            self.replay_opaque_from,
+            self.cfg.wire,
+            &self.cfg.model,
+        );
+        self.transcript.compact(record)?;
+        self.last_request_tokens = 0;
+        self.ranged_read_nudged = false;
+        self.deferred_compaction_len = None;
+        Ok(CompactionOutcome::Compacted {
+            from,
+            to,
+            forgotten_evidence,
+        })
+    }
+
     // ---- loop -----------------------------------------------------------------------------------------------
 
     async fn drive(&mut self, tx: &EventSink) -> RunSummary {
@@ -366,11 +449,87 @@ impl Agent {
                 );
                 break FinishReason::Budget(kind);
             }
+            self.maybe_compact_at_turn_boundary(tx);
             if let Some(reason) = self.turn(tx, &cancel, &mut retries).await {
                 break reason;
             }
         };
         self.finish(reason, tx)
+    }
+
+    fn maybe_compact_at_turn_boundary(&mut self, tx: &EventSink) {
+        let Some(window) = self.cfg.compaction.context_window else {
+            return;
+        };
+        if window == 0 {
+            return;
+        }
+        let counter = Counter(self.cfg.tokenizer.clone());
+        let estimated = compaction::estimate_live_tokens(
+            &self.transcript,
+            self.cfg.wire,
+            self.replay_opaque_from,
+            Some(&self.cfg.model),
+            self.preamble_tokens,
+            |text| counter.count(text),
+        );
+        let current_tokens = self.last_request_tokens.max(estimated);
+        let compact_threshold = ((window as f64) * self.cfg.compaction.compact_fraction).ceil() as u32;
+        if current_tokens >= compact_threshold {
+            if self.deferred_compaction_len == Some(self.transcript.len()) {
+                return;
+            }
+            let min_entries = self.cfg.compaction.min_compact_entries;
+            let Some((from, to)) =
+                compaction::plan_compaction_range(&self.transcript, &self.cfg.compaction, min_entries)
+            else {
+                return;
+            };
+            match self.compact_range(from, to) {
+                Ok(CompactionOutcome::Compacted {
+                    from,
+                    to,
+                    forgotten_evidence,
+                }) => {
+                    emit(
+                        tx,
+                        AgentEvent::Guard {
+                            kind: "compaction".into(),
+                            detail: format!(
+                                "compacted entries {from}..{to} ({forgotten_evidence} file evidence handle(s) invalidated)"
+                            ),
+                        },
+                    );
+                }
+                Ok(CompactionOutcome::Deferred { reason }) | Err(reason) => {
+                    self.deferred_compaction_len = Some(self.transcript.len());
+                    emit(
+                        tx,
+                        AgentEvent::Guard {
+                            kind: "compaction_deferred".into(),
+                            detail: reason,
+                        },
+                    );
+                }
+                Ok(CompactionOutcome::NotNeeded) => {}
+            }
+            return;
+        }
+
+        let nudge_threshold = ((window as f64) * self.cfg.compaction.nudge_fraction).ceil() as u32;
+        if !self.ranged_read_nudged && current_tokens >= nudge_threshold {
+            self.ranged_read_nudged = true;
+            self.transcript.push(Entry::System(
+                "[context >=40%: prefer ranged reads and concise tool outputs]".into(),
+            ));
+            emit(
+                tx,
+                AgentEvent::Guard {
+                    kind: "context_nudge".into(),
+                    detail: "context reached 40%; preferring ranged reads".into(),
+                },
+            );
+        }
     }
 
     /// One request cycle. `None` = go around again.
@@ -526,7 +685,7 @@ impl Agent {
             return Some(FinishReason::Done);
         }
 
-        let (results, pause, system_notes) = self.execute_calls(parsed, turn, cancel, tx).await;
+        let (results, pause, system_notes, evidence) = self.execute_calls(parsed, turn, cancel, tx).await;
         let notes = if cancel.is_cancelled() {
             Vec::new()
         } else {
@@ -542,7 +701,14 @@ impl Agent {
             }
             notes
         };
+        let entry_idx = self.transcript.len();
         self.transcript.push(Entry::ToolResults { results, notes });
+        if !evidence.handles.is_empty() || !evidence.untracked_paths.is_empty() {
+            self.evidence_by_entry.insert(entry_idx, evidence);
+        } else {
+            self.evidence_by_entry
+                .insert(entry_idx, TrackedEntryEvidence::default());
+        }
         if !cancel.is_cancelled() {
             for note in system_notes {
                 self.transcript.push(Entry::System(note));
@@ -558,7 +724,9 @@ impl Agent {
     // ---- streaming ------------------------------------------------------------------------------------------
 
     fn build_request(&self) -> Request {
-        let messages = self.transcript.lower_since(self.cfg.wire, self.replay_opaque_from);
+        let messages = self
+            .transcript
+            .lower_for(self.cfg.wire, self.replay_opaque_from, Some(&self.cfg.model));
         let mut system = self.prefix.system.clone();
         if self.plan_mode {
             system.push(ContentBlock::Text(
@@ -743,10 +911,13 @@ impl Agent {
             })
             .collect();
         self.ledger_guard(turn, "interrupted", parsed.len() as u32, None);
+        let entry_idx = self.transcript.len();
         self.transcript.push(Entry::ToolResults {
             results,
             notes: Vec::new(),
         });
+        self.evidence_by_entry
+            .insert(entry_idx, TrackedEntryEvidence::default());
     }
 
     // ---- tool execution -------------------------------------------------------------------------------------
@@ -757,7 +928,7 @@ impl Agent {
         turn: u32,
         cancel: &CancellationToken,
         tx: &EventSink,
-    ) -> (Vec<CallResult>, Option<String>, Vec<String>) {
+    ) -> (Vec<CallResult>, Option<String>, Vec<String>, TrackedEntryEvidence) {
         let cap = self.cfg.max_calls_per_message;
         let plan = guard::plan_message(&parsed, cap);
         let counter = Counter(self.cfg.tokenizer.clone());
@@ -876,12 +1047,23 @@ impl Agent {
 
         let mut interrupted = 0u32;
         let mut system_notes = Vec::new();
+        let mut evidence = TrackedEntryEvidence::default();
         for (outcome, &i) in outcomes.into_iter().zip(&job_slot) {
             let call = &parsed[i];
             slots[i] = Some(match outcome {
                 Outcome::Done(r) => {
                     if let Some(note) = r.system_note {
                         system_notes.push(note);
+                    }
+                    if r.evidence_tracked {
+                        evidence.handles.extend(r.evidence);
+                    } else if compaction::is_file_evidence_tool(&call.name) && (!r.is_error || call.name == "edit") {
+                        let paths = compaction::extract_paths_from_args(&call.name, &call.args);
+                        if paths.is_empty() {
+                            evidence.untracked_paths.push("<unknown>".to_owned());
+                        } else {
+                            evidence.untracked_paths.extend(paths);
+                        }
                     }
                     CallResult {
                         id: call.id.clone(),
@@ -900,7 +1082,7 @@ impl Agent {
             self.ledger_guard(turn, "interrupted", interrupted, None);
         }
         let results = slots.into_iter().map(|s| s.expect("every call has a result")).collect();
-        (results, pause, system_notes)
+        (results, pause, system_notes, evidence)
     }
 
     /// Why this call must not run. Plan mode is checked first so its message stays stable.
@@ -968,6 +1150,10 @@ impl Agent {
         }
         let usd = self.cfg.price.map(|p| p.cost_usd(&usage));
         self.state.record(&usage, usd);
+        self.last_request_tokens = usage
+            .total_input()
+            .saturating_add(u64::from(usage.output))
+            .min(u32::MAX as u64) as u32;
         let ratio = usage.cache_hit_ratio();
         self.ledger
             .record(LedgerEvent::Request(mc_tokens::ledger::RequestEvent {

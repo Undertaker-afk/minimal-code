@@ -739,6 +739,10 @@ fn push_record(view: &mut ChatView, record: &TranscriptRecord, seen_user: &mut O
             run,
             text: text.clone(),
         }),
+        Entry::Compaction(c) => view.rows.push(DisplayRow::Notice {
+            run,
+            text: format!("[compaction {}..{}] {}", c.from, c.to, c.summary),
+        }),
     }
 }
 

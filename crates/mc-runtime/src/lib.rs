@@ -87,9 +87,10 @@ pub use goal::{
 pub use host::{AgentHost, HostConfig, ModelSwitch, ProjectCommandStore, ProjectStoreError, load_registry};
 // Everything a front-end needs to match on events and render transcripts, so it depends on mc-runtime alone.
 pub use mc_agent::{
-    AgentEvent, AssistantBlock, BudgetKind, CallRecord, CallResult, CommandResult, CommandState,
-    EXPENSIVE_RESULT_TOKENS, Entry, FinishReason, InjectKind, PREVIEW_BYTE_CAP, PatchEvent, ResultOrigin, RunSummary,
-    TagRef, TokenCount, ToolTokens, WRITE_DENIED,
+    AgentEvent, AssistantBlock, BudgetKind, CallRecord, CallResult, CommandResult, CommandState, CompactionConfig,
+    CompactionOutcome, CompactionRecord, EXPENSIVE_RESULT_TOKENS, Entry, EvidenceHandle, FinishReason, InjectKind,
+    InvalidationOutcome, PREVIEW_BYTE_CAP, PatchEvent, ResultOrigin, RunSummary, SeenInvalidator, TagRef, TokenCount,
+    ToolTokens, WRITE_DENIED,
 };
 pub use mc_core::{PathKey, Tag, VersionId};
 pub use mc_llm::{ContentBlock, OpaqueBlock, StopReason};

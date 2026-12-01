@@ -9,6 +9,7 @@
 
 pub mod agent;
 pub mod budget;
+pub mod compaction;
 pub mod control;
 pub mod event;
 pub mod guard;
@@ -22,6 +23,9 @@ pub mod transcript;
 
 pub use agent::{Agent, AgentConfig, AgentError, RestoredTotals, WRITE_DENIED};
 pub use budget::{Budget, BudgetKind, BudgetState};
+pub use compaction::{
+    CompactionConfig, CompactionOutcome, InvalidationOutcome, SeenInvalidator, plan_compaction_range,
+};
 pub use control::AgentHandle;
 pub use event::{
     AgentEvent, EXPENSIVE_RESULT_TOKENS, EventSink, FinishReason, InjectKind, PREVIEW_BYTE_CAP, ResultOrigin,
@@ -36,4 +40,6 @@ pub use mc_patch::{PatchEvent, TagRef};
 pub use prompt::{PromptParts, PromptVariant, build_system_prompt};
 pub use registry::{DefinitionOptions, RegistryError, ToolRegistry, canonical, canonical_string};
 pub use tool::{CommandResult, CommandState, Effect, LedgerInfo, Tool, ToolCtx, ToolResult, WritePaths, classify};
-pub use transcript::{AssistantBlock, CallRecord, CallResult, Entry, Transcript, WireFormat};
+pub use transcript::{
+    AssistantBlock, CallRecord, CallResult, CompactionRecord, Entry, EvidenceHandle, Transcript, WireFormat,
+};
