@@ -58,11 +58,24 @@ function loadPrompts(): PromptMeta[] {
 }
 
 // ---------- helpers ----------
+const bashPath = (p: string) => p.replace(/\\/g, "/");
 const sh = (cmd: string, cwd: string) => spawnSync("bash", ["-c", cmd], { cwd, encoding: "utf8", maxBuffer: 64 << 20 });
 function exportBase(dest: string) {
-  const r = sh(`git -C "${ROOT}" archive "${args.tag}" target | tar -x -C "${dest}" --strip-components=1`, ROOT);
-  if (r.status !== 0) throw new Error(`git archive failed: ${r.stderr}`);
-  sh(`git init -q -b main && git add -A && git -c user.name=bench -c user.email=bench@localhost commit -qm base`, dest);
+  const root = bashPath(ROOT);
+  const out = bashPath(dest);
+  const attempts: Array<[string, number]> = [["target", 1], ["agent-bench/target", 2]];
+  let lastErr = "";
+  for (const [prefix, strip] of attempts) {
+    const probe = sh(`git -C "${root}" ls-tree -r --name-only "${args.tag}" -- "${prefix}" | head -1`, ROOT);
+    if (probe.status !== 0 || !probe.stdout.trim()) continue;
+    const r = sh(`git -C "${root}" archive "${args.tag}" -- "${prefix}" | tar -x -C "${out}" --strip-components=${strip}`, ROOT);
+    if (r.status === 0) {
+      sh(`git init -q -b main && git add -A && git -c user.name=bench -c user.email=bench@localhost commit -qm base`, dest);
+      return;
+    }
+    lastErr = (r.stderr || r.stdout || "").trim();
+  }
+  throw new Error(`git archive failed: ${lastErr || "target path not found in tag"}`);
 }
 interface TestResult { pass: number; fail: number; ok: boolean; output: string }
 function bunTest(cwd: string, path: string): TestResult {
