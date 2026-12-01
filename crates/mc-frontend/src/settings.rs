@@ -218,11 +218,16 @@ impl SettingsView {
         cx.set_global(Catalog::Loading);
         let download = cx.background_spawn(async { catalog::fetch() });
         cx.spawn(async move |_, cx| {
-            let catalog = match download.await {
-                Ok(providers) => Catalog::Loaded(providers.into()),
-                Err(message) => Catalog::Failed(message),
+            let providers = match download.await {
+                Ok(providers) => providers,
+                Err(message) => return cx.update(|cx| cx.set_global(Catalog::Failed(message))),
             };
-            cx.update(|cx| cx.set_global(catalog));
+            let ids: Vec<String> = providers.iter().map(|provider| provider.id.clone()).collect();
+            cx.update(|cx| cx.set_global(Catalog::Loaded(providers.into())));
+            // The list is usable at once; the logos follow.
+            let download = cx.background_spawn(async move { logos::fetch_all(&ids) });
+            let found = download.await;
+            cx.update(|cx| cx.set_global(logos::LogoStore(found)));
         })
         .detach();
     }
@@ -637,12 +642,25 @@ impl SettingsView {
                     Some(Pick::Provider(index)) => providers.get(index).map(|provider| provider.details().into()),
                     _ => None,
                 };
+                // The closed picker shows text only, so the chosen logo stands beside it.
+                let chosen = match self.pick {
+                    Some(Pick::Provider(index)) => providers.get(index).map(|provider| provider.id.as_str()),
+                    _ => None,
+                };
+                let logo = chosen.map(|id| logos::mark(Some(id), cx));
                 let control = self.provider_select.as_ref().map(|select| {
-                    Select::new(select)
+                    let picker = Select::new(select)
                         .min_h(px(control::ROW))
                         .placeholder("Choose a provider")
                         .search_placeholder("Search providers")
-                        .accessibility_label(PROVIDER)
+                        .accessibility_label(PROVIDER);
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::S2))
+                        .children(logo)
+                        .child(div().flex_1().min_w_0().child(picker))
                         .into_any_element()
                 });
                 (
@@ -1042,6 +1060,7 @@ impl App {
                 .detach();
             }
             cx.observe_global::<Catalog>(|_, cx| cx.notify()).detach();
+            cx.observe_global::<logos::LogoStore>(|_, cx| cx.notify()).detach();
             SettingsView {
                 app,
                 search: search.clone(),

@@ -10,8 +10,8 @@ use gpui_kit::component::select::SelectItem;
 use gpui_kit::*;
 use serde_json::{Map, Value};
 
-use super::valid_base_url;
-use crate::theme::{palette, text};
+use super::{logos, valid_base_url};
+use crate::theme::{palette, space, text};
 
 const URL: &str = "https://models.dev/api.json";
 /// About 7 MB today; room to grow, but not without limit.
@@ -290,6 +290,8 @@ pub(super) struct ProviderItem {
     pick: Pick,
     title: SharedString,
     search: String,
+    /// The catalog's id, which also names the logo; none for Custom.
+    logo: Option<SharedString>,
 }
 
 pub(super) fn provider_items(providers: &[Provider]) -> Vec<ProviderItem> {
@@ -297,11 +299,13 @@ pub(super) fn provider_items(providers: &[Provider]) -> Vec<ProviderItem> {
         pick: Pick::Custom,
         title: "Custom".into(),
         search: "custom".into(),
+        logo: None,
     };
     let listed = providers.iter().enumerate().map(|(index, provider)| ProviderItem {
         pick: Pick::Provider(index),
         title: provider.name.clone().into(),
         search: format!("{} {}", provider.name, provider.id).to_lowercase(),
+        logo: Some(provider.id.clone().into()),
     });
     std::iter::once(custom).chain(listed).collect()
 }
@@ -311,6 +315,16 @@ impl SelectItem for ProviderItem {
 
     fn title(&self) -> SharedString {
         self.title.clone()
+    }
+
+    fn render(&self, _: &mut Window, cx: &mut gpui_kit::App) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(space::S2))
+            .min_w_0()
+            .child(logos::mark(self.logo.as_deref(), cx))
+            .child(div().min_w_0().truncate().child(self.title.clone()))
     }
 
     fn value(&self) -> &Pick {

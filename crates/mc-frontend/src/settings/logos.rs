@@ -1,6 +1,27 @@
-#![allow(dead_code)] // removed when the picker shows the logos
+//! The providers' brand logos from Models.dev, kept in memory for this run.
+//! They are monochrome, so each takes the color of the text around it. The
+//! downloads are untrusted: see [`is_safe_svg`].
+
+use gpui_kit::component::Icon;
+use gpui_kit::*;
+
+use crate::theme::control;
 
 pub(super) type Logos = std::collections::HashMap<String, std::sync::Arc<[u8]>>;
+
+/// What has been downloaded so far.
+pub(super) struct LogoStore(pub Logos);
+
+impl Global for LogoStore {}
+
+/// The provider's logo in a fixed box, so names line up with or without one.
+pub(super) fn mark(id: Option<&str>, cx: &gpui_kit::App) -> Div {
+    let logo = id.and_then(|id| cx.try_global::<LogoStore>()?.0.get(id));
+    div()
+        .flex_shrink_0()
+        .size(px(control::ICON))
+        .children(logo.map(|bytes| Icon::default().data(bytes).size(px(control::ICON))))
+}
 
 const MAX_LOGO_BYTES: usize = 64 * 1024;
 
@@ -125,7 +146,7 @@ fn is_safe_svg(bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{is_safe_svg, logo_url, read_limited};
 
     #[test]
     fn logo_url_accepts_valid_ids() {
