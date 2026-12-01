@@ -234,10 +234,20 @@ impl SettingsView {
             };
             let ids: Vec<String> = providers.iter().map(|provider| provider.id.clone()).collect();
             cx.update(|cx| cx.set_global(Catalog::Loaded(providers.into())));
-            // The list is usable at once; the logos follow.
-            let download = cx.background_spawn(async move { logos::fetch_all(&ids) });
-            let found = download.await;
-            cx.update(|cx| cx.set_global(logos::LogoStore(found)));
+            // The list is usable at once; the logos follow in batches, so the first
+            // ones show up while the rest still load and one slow logo holds nobody.
+            for batch in ids.chunks(logos::BATCH) {
+                let batch = batch.to_vec();
+                let found = cx.background_spawn(async move { logos::fetch_all(&batch) }).await;
+                cx.update(|cx| {
+                    let mut all = cx
+                        .try_global::<logos::LogoStore>()
+                        .map(|store| store.0.clone())
+                        .unwrap_or_default();
+                    all.extend(found);
+                    cx.set_global(logos::LogoStore(all));
+                });
+            }
         })
         .detach();
     }
@@ -312,6 +322,20 @@ impl SettingsView {
             }
         })
         .detach();
+        // A saved connection to a catalog provider is shown as chosen, with its logo.
+        let saved = self.app.read(cx).settings.base_url.clone();
+        let found = self
+            .providers_loaded(cx)
+            .and_then(|providers| catalog::provider_for_url(providers, &saved));
+        if self.pick.is_none()
+            && let Some(index) = found
+        {
+            // Set first: choosing a provider would otherwise refill the fields.
+            self.pick = Some(Pick::Provider(index));
+            select.update(cx, |state, cx| {
+                state.set_selected_value(&Pick::Provider(index), window, cx)
+            });
+        }
         self.provider_select = Some(select);
     }
 
@@ -812,45 +836,52 @@ impl SettingsView {
             (
                 API_KEY,
                 key_note,
+                // The buttons stand under the field: beside it, "Saved. Type to replace." was cut off.
                 div()
                     .flex()
-                    .items_center()
+                    .flex_col()
                     .gap(px(space::S2))
                     .child(
                         div()
-                            .flex_1()
+                            .w_full()
                             .min_w_0()
                             .child(input(API_KEY, &self.api_key, colors).content_type(InputContentType::Password)),
                     )
                     .child(
-                        Button::new("reveal-api-key")
-                            .outline()
-                            .h(px(control::ROW))
-                            .flex_shrink_0()
-                            .label(if self.revealed { "Hide" } else { "Show" })
-                            .icon(if self.revealed { IconName::EyeOff } else { IconName::Eye })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.revealed = !this.revealed;
-                                this.api_key
-                                    .update(cx, |state, cx| state.set_masked(!this.revealed, window, cx));
-                                cx.notify();
-                            })),
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(space::S2))
+                            .child(
+                                Button::new("reveal-api-key")
+                                    .outline()
+                                    .h(px(control::ROW))
+                                    .flex_shrink_0()
+                                    .label(if self.revealed { "Hide" } else { "Show" })
+                                    .icon(if self.revealed { IconName::EyeOff } else { IconName::Eye })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.revealed = !this.revealed;
+                                        this.api_key
+                                            .update(cx, |state, cx| state.set_masked(!this.revealed, window, cx));
+                                        cx.notify();
+                                    })),
+                            )
+                            .when(has_saved_key, |this| {
+                                this.child(
+                                    Button::new("remove-api-key")
+                                        .outline()
+                                        .h(px(control::ROW))
+                                        .flex_shrink_0()
+                                        .label(removal_label)
+                                        .disabled(self.saving)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.removal_marked = !this.removal_marked;
+                                            this.api_key.update(cx, |state, cx| state.set_value("", window, cx));
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
                     )
-                    .when(has_saved_key, |this| {
-                        this.child(
-                            Button::new("remove-api-key")
-                                .outline()
-                                .h(px(control::ROW))
-                                .flex_shrink_0()
-                                .label(removal_label)
-                                .disabled(self.saving)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.removal_marked = !this.removal_marked;
-                                    this.api_key.update(cx, |state, cx| state.set_value("", window, cx));
-                                    cx.notify();
-                                })),
-                        )
-                    })
                     .into_any_element(),
             ),
             (

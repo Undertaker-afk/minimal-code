@@ -278,6 +278,20 @@ fn decimal(value: f64) -> String {
     format!("{value:.*}", decimals.max(2))
 }
 
+/// The catalog provider whose base URL is this one, ignoring a trailing slash.
+pub(super) fn provider_for_url(providers: &[Provider], url: &str) -> Option<usize> {
+    let url = url.trim().trim_end_matches('/');
+    if url.is_empty() {
+        return None;
+    }
+    providers.iter().position(|provider| {
+        provider
+            .api
+            .as_deref()
+            .is_some_and(|api| api.trim_end_matches('/') == url)
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Pick {
     Custom,
@@ -391,7 +405,7 @@ impl SelectItem for ModelItem {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse, price, tokens};
+    use super::{parse, price, provider_for_url, tokens};
 
     const FIXTURE: &str = r#"{
         "zeta": {
@@ -414,6 +428,17 @@ mod tests {
         },
         "broken": 42
     }"#;
+
+    #[test]
+    fn a_saved_url_finds_its_catalog_provider_whatever_the_trailing_slash() {
+        let providers = parse(FIXTURE.as_bytes()).unwrap();
+        // Sorted by name: Alpha (no usable address), Zeta Cloud.
+        assert_eq!(provider_for_url(&providers, "https://api.zeta.example/v1"), Some(1));
+        assert_eq!(provider_for_url(&providers, " https://api.zeta.example/v1/ "), Some(1));
+        assert_eq!(provider_for_url(&providers, "https://api.zeta.example"), None);
+        assert_eq!(provider_for_url(&providers, "https://other.example/v1"), None);
+        assert_eq!(provider_for_url(&providers, ""), None);
+    }
 
     #[test]
     fn parses_tolerantly_and_drops_unsafe_values() {

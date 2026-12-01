@@ -24,6 +24,8 @@ pub(super) fn mark(id: Option<&str>, cx: &gpui_kit::App) -> Div {
 }
 
 const MAX_LOGO_BYTES: usize = 64 * 1024;
+/// How many logos one download round fetches before the list is updated.
+pub(super) const BATCH: usize = 40;
 
 pub(super) fn fetch_all(ids: &[String]) -> Logos {
     let client = match reqwest::blocking::Client::builder()
