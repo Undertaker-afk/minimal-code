@@ -158,7 +158,11 @@ impl App {
                             // broader mode than the one shown.
                             match session.set_mode(chat.view.mode) {
                                 Ok(()) => this.submit_inputs(id, session, inputs, cx),
-                                Err(error) => this.session_failed(id, &error.to_string()),
+                                Err(error) => this.session_notice(
+                                    id,
+                                    &format!("Not sent: the mode could not be set ({error})."),
+                                    cx,
+                                ),
                             }
                         }
                     }
