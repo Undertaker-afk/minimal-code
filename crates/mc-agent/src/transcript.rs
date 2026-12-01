@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The agent's transcript format for provider-specific opaque blocks.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WireFormat {
     /// Anthropic Messages: `tool_use` blocks in the assistant message; ALL results (plus steer notes) in ONE
     /// user message of `tool_result` blocks.
@@ -44,6 +44,46 @@ pub struct CallResult {
     pub is_error: bool,
 }
 
+/// A file-version handle that survives compaction as auditable evidence (PLAN.md §11.4, §28.7).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceHandle {
+    pub path: String,
+    pub version_id: u32,
+    pub tag: u16,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ranges: Vec<(u32, u32)>,
+}
+
+impl EvidenceHandle {
+    /// Four-digit uppercase hex tag (PLAN.md §8.3).
+    pub fn format_tag(&self) -> String {
+        format!("{:04X}", self.tag)
+    }
+}
+
+/// A compacted transcript range and its replay-safe summary (PLAN.md §11.4, §28.7).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CompactionRecord {
+    /// Inclusive-exclusive entry indices `[from, to)` in the transcript at compaction time.
+    pub from: usize,
+    pub to: usize,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<EvidenceHandle>,
+    /// Non-file handles (for example `out://N`, `job://N`) preserved across compaction (PLAN.md §11.5).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handles: Vec<String>,
+    /// Opaque/provider blocks retained verbatim for provider-scoped replay.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retained_opaque: Vec<OpaqueBlock>,
+    /// Provider wire format that produced `retained_opaque`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained_format: Option<WireFormat>,
+    /// Model identifier that produced `retained_opaque`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained_model: Option<String>,
+}
+
 /// One transcript entry. Serializable so hosts can persist a conversation and resume it (PLAN.md §21.8).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,6 +101,8 @@ pub enum Entry {
     },
     /// Mid-conversation operator note (runaway stop, truncation, ...).
     System(String),
+    /// Append-only compaction summary (PLAN.md §11, §28.7).
+    Compaction(CompactionRecord),
 }
 
 /// The conversation so far. Entries are only ever appended.
@@ -162,6 +204,18 @@ impl Transcript {
                         return Err(format!("entry {i}: calls {pending:?} have no results"));
                     }
                 }
+                Entry::Compaction(c) => {
+                    if !pending.is_empty() {
+                        return Err(format!("entry {i}: calls {pending:?} have no results"));
+                    }
+                    if c.from >= c.to || c.to > i {
+                        return Err(format!(
+                            "entry {i}: compaction range {}..{} is out of bounds",
+                            c.from, c.to
+                        ));
+                    }
+                    self.validate_compaction_range(c.from, c.to, i)?;
+                }
             }
         }
         Ok(())
@@ -174,8 +228,36 @@ impl Transcript {
     }
 
     pub(crate) fn lower_since(&self, wire: WireFormat, replay_opaque_from: usize) -> Vec<Message> {
+        self.lower_for(wire, replay_opaque_from, None)
+    }
+
+    pub(crate) fn lower_for(&self, wire: WireFormat, replay_opaque_from: usize, model: Option<&str>) -> Vec<Message> {
+        let mut skip = vec![false; self.entries.len()];
+        for entry in &self.entries {
+            if let Entry::Compaction(c) = entry {
+                let end = c.to.min(self.entries.len());
+                let start = c.from.min(end);
+                for s in skip.iter_mut().take(end).skip(start) {
+                    *s = true;
+                }
+            }
+        }
+
         let mut out = Vec::with_capacity(self.entries.len());
         for (index, entry) in self.entries.iter().enumerate() {
+            // Emit active (non-skipped) compactions in place at `c.from` so summary chronology stays intact
+            // while appended entries after the compaction remain append-only.
+            for (c_idx, c_entry) in self.entries.iter().enumerate() {
+                if !skip[c_idx]
+                    && let Entry::Compaction(c) = c_entry
+                    && c.from == index
+                {
+                    push_compaction(&mut out, c, wire, c_idx >= replay_opaque_from, model);
+                }
+            }
+            if skip[index] {
+                continue;
+            }
             match entry {
                 Entry::User(text) => out.push(Message::User {
                     content: vec![ContentBlock::Text(text.clone())],
@@ -187,7 +269,10 @@ impl Transcript {
                 Entry::Assistant(blocks) => {
                     let content: Vec<_> = blocks
                         .iter()
-                        .filter(|block| index >= replay_opaque_from || !matches!(block, AssistantBlock::Thinking(_)))
+                        .filter(|block| match block {
+                            AssistantBlock::Thinking(o) => index >= replay_opaque_from && opaque_allowed(o, wire),
+                            _ => true,
+                        })
                         .map(lower_block)
                         .collect();
                     if !content.is_empty() {
@@ -213,9 +298,159 @@ impl Transcript {
                         }
                     }
                 },
+                Entry::Compaction(_) => {}
             }
         }
         out
+    }
+
+    /// Collect opaque blocks from non-skipped assistant entries (and subsumed compactions matching scope)
+    /// in `[from, to)` at or after `replay_opaque_from` for provider-scoped retention.
+    pub fn collect_opaque_for(
+        &self,
+        from: usize,
+        to: usize,
+        replay_opaque_from: usize,
+        wire: WireFormat,
+        model: Option<&str>,
+    ) -> Vec<OpaqueBlock> {
+        let end = to.min(self.entries.len());
+        let start = from.min(end);
+        let mut skip = vec![false; end];
+        for (i, entry) in self.entries[..end].iter().enumerate() {
+            if let Entry::Compaction(c) = entry {
+                let c_end = c.to.min(end);
+                let c_start = c.from.min(c_end);
+                for s in skip.iter_mut().take(c_end).skip(c_start) {
+                    *s = true;
+                }
+                let _ = i;
+            }
+        }
+        let mut out = Vec::new();
+        for (idx, entry) in self.entries[..end].iter().enumerate().skip(start) {
+            if skip[idx] || idx < replay_opaque_from {
+                continue;
+            }
+            match entry {
+                Entry::Assistant(blocks) => {
+                    for block in blocks {
+                        if let AssistantBlock::Thinking(opaque) = block
+                            && opaque_allowed(opaque, wire)
+                        {
+                            out.push(opaque.clone());
+                        }
+                    }
+                }
+                Entry::Compaction(c) if compaction_opaque_matches(c, wire, model) => {
+                    for opaque in &c.retained_opaque {
+                        if opaque_allowed(opaque, wire) {
+                            out.push(opaque.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Collect opaque blocks from assistant entries in `[from, to)` for provider-scoped retention.
+    pub fn collect_opaque(&self, from: usize, to: usize) -> Vec<OpaqueBlock> {
+        let end = to.min(self.entries.len());
+        let start = from.min(end);
+        let mut out = Vec::new();
+        for entry in &self.entries[start..end] {
+            if let Entry::Assistant(blocks) = entry {
+                for block in blocks {
+                    if let AssistantBlock::Thinking(opaque) = block {
+                        out.push(opaque.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Append a compaction record. Append-only; does not mutate prior entries.
+    pub fn compact(&mut self, record: CompactionRecord) -> Result<(), String> {
+        let end = record.to.min(self.entries.len());
+        let start = record.from.min(end);
+        if start >= end {
+            return Err("compaction range is empty".into());
+        }
+        self.validate_compaction_range(start, end, self.entries.len())?;
+        self.push(Entry::Compaction(CompactionRecord {
+            from: start,
+            to: end,
+            ..record
+        }));
+        Ok(())
+    }
+
+    /// Checks whether `[start, end)` is a valid compaction boundary within `entries[..limit]`.
+    pub fn validate_compaction_range(&self, start: usize, end: usize, limit: usize) -> Result<(), String> {
+        let limit = limit.min(self.entries.len());
+        if start >= end || end > limit {
+            return Err(format!(
+                "compaction range {start}..{end} out of bounds for {limit} entries"
+            ));
+        }
+        if start > 0
+            && matches!(self.entries[start], Entry::ToolResults { .. })
+            && matches!(self.entries[start - 1], Entry::Assistant(_))
+        {
+            return Err(format!("compaction range starts at {start} inside a tool-call group"));
+        }
+        if let Entry::Assistant(blocks) = &self.entries[end - 1]
+            && blocks.iter().any(|b| matches!(b, AssistantBlock::Call(_)))
+        {
+            return Err(format!(
+                "compaction range ends at {end} between assistant tool calls and results"
+            ));
+        }
+        if end == start + 1
+            && let Entry::Assistant(blocks) = &self.entries[start]
+            && blocks.iter().any(|b| matches!(b, AssistantBlock::Call(_)))
+        {
+            return Err(format!("compaction range isolates assistant tool calls at {start}"));
+        }
+        for (idx, entry) in self.entries[..limit].iter().enumerate() {
+            if let Entry::Compaction(inner) = entry {
+                if idx >= start && idx < end && start > inner.from {
+                    return Err(format!(
+                        "compaction range {start}..{end} hides prior compaction at {idx} without subsuming its start {}",
+                        inner.from
+                    ));
+                }
+                if !(idx >= start && idx < end) && inner.from == start && inner.to == end {
+                    return Err(format!("compaction range {start}..{end} is already compacted at {idx}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Indices of entries not hidden by any compaction.
+    pub fn live_indices(&self) -> Vec<usize> {
+        let mut skip = vec![false; self.entries.len()];
+        for entry in &self.entries {
+            if let Entry::Compaction(c) = entry {
+                let end = c.to.min(self.entries.len());
+                let start = c.from.min(end);
+                for s in skip.iter_mut().take(end).skip(start) {
+                    *s = true;
+                }
+            }
+        }
+        (0..self.entries.len()).filter(|&i| !skip[i]).collect()
+    }
+
+    /// Whether an entry index is hidden by compaction.
+    pub fn is_compacted(&self, index: usize) -> bool {
+        self.entries.iter().any(
+            |entry| matches!(entry, Entry::Compaction(c) if index >= c.from && index < c.to.min(self.entries.len())),
+        )
     }
 }
 
@@ -224,6 +459,66 @@ fn lower_result(result: &CallResult) -> ToolResultBlock {
         tool_call_id: result.id.clone(),
         content: result.text.clone(),
         is_error: result.is_error,
+    }
+}
+
+fn opaque_allowed(opaque: &OpaqueBlock, wire: WireFormat) -> bool {
+    match opaque.value.get("type").and_then(Value::as_str) {
+        Some("thinking" | "redacted_thinking") => wire == WireFormat::Anthropic,
+        Some("reasoning" | "response.reasoning.delta") => wire == WireFormat::Responses,
+        _ => true,
+    }
+}
+
+fn compaction_opaque_matches(c: &CompactionRecord, wire: WireFormat, model: Option<&str>) -> bool {
+    let format_ok = c.retained_format.is_none_or(|f| f == wire);
+    let model_ok = model.is_none_or(|cur| c.retained_model.as_deref().is_none_or(|m| m == cur));
+    format_ok && model_ok
+}
+
+fn push_compaction(
+    out: &mut Vec<Message>,
+    c: &CompactionRecord,
+    wire: WireFormat,
+    allow_opaque: bool,
+    model: Option<&str>,
+) {
+    let mut summary = format!("[COMPACTION SUMMARY range={}..{}]\n{}", c.from, c.to, c.summary);
+    if !c.evidence.is_empty() {
+        summary.push_str("\n[EVIDENCE]");
+        for e in &c.evidence {
+            summary.push_str(&format!("\n- {}#{} v{}", e.path, e.format_tag(), e.version_id));
+            if !e.ranges.is_empty() {
+                let ranges = e
+                    .ranges
+                    .iter()
+                    .map(|(a, b)| if a == b { a.to_string() } else { format!("{a}-{b}") })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                summary.push_str(&format!(" lines={ranges}"));
+            }
+        }
+    }
+    if !c.handles.is_empty() {
+        summary.push_str("\n[HANDLES]");
+        for handle in &c.handles {
+            summary.push_str(&format!("\n- {handle}"));
+        }
+    }
+    out.push(Message::User {
+        content: vec![ContentBlock::Text(summary)],
+    });
+    if allow_opaque && compaction_opaque_matches(c, wire, model) && !c.retained_opaque.is_empty() {
+        let blocks: Vec<ContentBlock> = c
+            .retained_opaque
+            .iter()
+            .filter(|o| opaque_allowed(o, wire))
+            .cloned()
+            .map(ContentBlock::Opaque)
+            .collect();
+        if !blocks.is_empty() {
+            out.push(Message::Assistant { content: blocks });
+        }
     }
 }
 

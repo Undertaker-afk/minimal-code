@@ -2573,6 +2573,11 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
                 s.cache.observe_request(*usage, now, ttl);
                 drop(s);
             }
+            if let AgentEvent::Guard { kind, .. } = &event
+                && kind == "compaction"
+            {
+                shared.lock().cache.note_history_edited();
+            }
             if matches!(event, AgentEvent::Finished(_)) {
                 // Held back until the agent is stored again, so a front-end that reacts to it can prompt at once.
                 finished = Some(event);

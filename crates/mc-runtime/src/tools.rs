@@ -11,6 +11,7 @@
 //! `run` is a shell, gated by its approval policy, not by `allow_network`.
 
 use std::{
+    collections::{BTreeMap, HashSet},
     path::Path,
     sync::{
         Arc, Mutex,
@@ -19,10 +20,11 @@ use std::{
 };
 
 use async_trait::async_trait;
-use mc_agent::{Tool, ToolCtx, ToolRegistry, ToolResult};
+use mc_agent::{EvidenceHandle, InvalidationOutcome, SeenInvalidator, Tool, ToolCtx, ToolRegistry, ToolResult};
 use mc_changes::{ChangeLog, UncommittedChange};
+use mc_core::{PathKey, Tag, VersionId};
 use mc_edit::{EditCtx, PatchInput, apply as apply_patch};
-use mc_fs::WorkspaceFs;
+use mc_fs::{AccessPolicy, WorkspaceFs};
 use mc_store::{CallId, Store};
 use mc_tools::{RunApproval, RunTool, SyntaxOutline, ToolContext, read, search, write, write_request_path};
 use serde_json::{Value, json};
@@ -201,6 +203,13 @@ impl Workspace {
         Arc::clone(&self.ctx)
     }
 
+    /// Hook for `mc-agent` compaction to mark compacted file versions as forgotten in `Store`.
+    pub fn seen_invalidator(&self) -> Arc<dyn SeenInvalidator> {
+        Arc::new(StoreSeenInvalidator {
+            ctx: Arc::clone(&self.ctx),
+        })
+    }
+
     pub fn into_registry(self) -> ToolRegistry {
         self.registry
     }
@@ -258,27 +267,40 @@ impl Tool for WorkspaceTool {
         };
         let call_id = self.next_call.fetch_add(1, Ordering::Relaxed) + 1;
         let arg_json = args.to_string();
+        let mut evidence = Vec::new();
         let output = match self.name {
             "read" => {
                 ctx.turn = call.turn;
-                read(&mut ctx, &arg_json)
+                let out = read(&mut ctx, &arg_json);
+                evidence = handles_from_seen(&ctx.store, &out.seen);
+                out
             }
             "search" => {
                 ctx.turn = call.turn;
-                search(&mut ctx, &arg_json)
+                let out = search(&mut ctx, &arg_json);
+                evidence = handles_from_seen(&ctx.store, &out.seen);
+                out
             }
             "write" => {
                 ctx.turn = call.turn;
                 ctx.call_id = call_id;
                 let prepared =
                     write_request_path(&arg_json).and_then(|raw| capture::prepare_write(&ctx.fs, &ctx.store, &raw));
-                let output = write(&mut ctx, &arg_json);
-                if !output.is_error
+                let out = write(&mut ctx, &arg_json);
+                if !out.is_error
                     && let Some(prepared) = prepared.as_ref()
                 {
                     capture::record_write(&ctx.store, &self.changes, &call.call_id, prepared);
+                    if let Some(version) = ctx.store.current(prepared.key()) {
+                        evidence.push(EvidenceHandle {
+                            path: prepared.key().0.clone(),
+                            version_id: version.id.0,
+                            tag: version.snap.tag.0,
+                            ranges: version.seen.ranges().to_vec(),
+                        });
+                    }
                 }
-                output
+                out
             }
             _ => {
                 let mc_tools::ToolContext { fs, store, .. } = &mut *ctx;
@@ -289,6 +311,38 @@ impl Tool for WorkspaceTool {
                 if result.is_ok() {
                     for file in &result.written {
                         capture::record_edit(&self.changes, &call.call_id, file);
+                        if let (Some(ver), Some(tag)) = (file.version, file.tag) {
+                            let ranges = store
+                                .version(&file.path, ver)
+                                .map(|v| v.seen.ranges().to_vec())
+                                .unwrap_or_default();
+                            evidence.push(EvidenceHandle {
+                                path: file.path.0.clone(),
+                                version_id: ver.0,
+                                tag: tag.0,
+                                ranges,
+                            });
+                        }
+                    }
+                } else {
+                    // Failed edits (notably Error[unseen]) can reveal lines on the targeted tag's version.
+                    let patch = mc_patch::parse(input);
+                    for sec in &patch.sections {
+                        let key = fs
+                            .resolve_path(&sec.path, AccessPolicy::WorkspaceOnly)
+                            .map(|r| r.key)
+                            .unwrap_or_else(|_| PathKey(sec.path.clone()));
+                        if let mc_patch::TagRef::Hex(tag) = sec.tag
+                            && let Some(version) = store.version_by_tag(&key, tag)
+                            && !version.seen.is_empty()
+                        {
+                            evidence.push(EvidenceHandle {
+                                path: key.0,
+                                version_id: version.id.0,
+                                tag: tag.0,
+                                ranges: version.seen.ranges().to_vec(),
+                            });
+                        }
                     }
                 }
                 mc_tools::ToolOutput {
@@ -299,10 +353,115 @@ impl Tool for WorkspaceTool {
             }
         };
         if output.is_error {
-            ToolResult::error(output.text)
+            ToolResult::error(output.text).with_evidence(evidence)
         } else {
-            ToolResult::ok(output.text)
+            ToolResult::ok(output.text).with_evidence(evidence)
         }
+    }
+}
+
+fn handles_from_seen(store: &Store, seen: &[mc_tools::SeenRecord]) -> Vec<EvidenceHandle> {
+    seen.iter()
+        .map(|(path, tag, ranges)| EvidenceHandle {
+            path: path.0.clone(),
+            version_id: store.version_by_tag(path, *tag).map(|v| v.id.0).unwrap_or(0),
+            tag: tag.0,
+            ranges: ranges.clone(),
+        })
+        .collect()
+}
+
+struct StoreSeenInvalidator {
+    ctx: Arc<Mutex<ToolContext>>,
+}
+
+impl SeenInvalidator for StoreSeenInvalidator {
+    fn invalidate_compacted(
+        &self,
+        forgotten: &[EvidenceHandle],
+        still_live: &[EvidenceHandle],
+        untracked_file_paths: &[String],
+    ) -> InvalidationOutcome {
+        let Ok(mut ctx) = self.ctx.lock() else {
+            return InvalidationOutcome::Deferred {
+                reason: "workspace store lock poisoned".into(),
+            };
+        };
+
+        let mut forgot_ids: HashSet<(String, u32)> = HashSet::new();
+
+        if !untracked_file_paths.is_empty() && ctx.store.path_count() > 0 {
+            for raw in untracked_file_paths {
+                if raw == "<unknown>" {
+                    return InvalidationOutcome::Deferred {
+                        reason: "cannot identify paths for untracked file tool calls".into(),
+                    };
+                }
+                let key = ctx
+                    .fs
+                    .resolve_path(raw, AccessPolicy::WorkspaceOnly)
+                    .map(|r| r.key)
+                    .unwrap_or_else(|_| PathKey(raw.clone()));
+                let ids: Vec<VersionId> = ctx.store.versions(&key).map(|v| v.id).collect();
+                for id in ids {
+                    if let Err(err) = ctx.store.forget(&key, id) {
+                        return InvalidationOutcome::Deferred {
+                            reason: format!("failed to forget {} v{}: {err:?}", key.0, id.0),
+                        };
+                    }
+                    forgot_ids.insert((key.0.clone(), id.0));
+                }
+            }
+        }
+
+        for h in forgotten {
+            let key = PathKey(h.path.clone());
+            let resolved = if h.version_id != 0 && ctx.store.version(&key, VersionId(h.version_id)).is_some() {
+                Some(VersionId(h.version_id))
+            } else {
+                ctx.store.version_by_tag(&key, Tag(h.tag)).map(|v| v.id)
+            };
+            if let Some(id) = resolved {
+                if let Err(err) = ctx.store.forget(&key, id) {
+                    return InvalidationOutcome::Deferred {
+                        reason: format!("failed to forget {} v{}: {err:?}", key.0, id.0),
+                    };
+                }
+                forgot_ids.insert((key.0, id.0));
+            }
+        }
+
+        let mut live_ranges: BTreeMap<(String, u32), Vec<(u32, u32)>> = BTreeMap::new();
+        for h in still_live {
+            if h.ranges.is_empty() {
+                continue;
+            }
+            let key = PathKey(h.path.clone());
+            let resolved = if h.version_id != 0 && ctx.store.version(&key, VersionId(h.version_id)).is_some() {
+                Some(VersionId(h.version_id))
+            } else {
+                ctx.store.version_by_tag(&key, Tag(h.tag)).map(|v| v.id)
+            };
+            if let Some(id) = resolved
+                && forgot_ids.contains(&(key.0.clone(), id.0))
+            {
+                live_ranges
+                    .entry((key.0, id.0))
+                    .or_default()
+                    .extend(h.ranges.iter().copied());
+            }
+        }
+
+        for ((path, id), ranges) in live_ranges {
+            let key = PathKey(path);
+            if let Err(err) = ctx.store.mark_seen(&key, VersionId(id), &ranges) {
+                return InvalidationOutcome::Deferred {
+                    reason: format!("failed to restore still-live seen lines for {} v{id}: {err:?}", key.0),
+                };
+            }
+        }
+
+        InvalidationOutcome::Enforced
     }
 }
 
