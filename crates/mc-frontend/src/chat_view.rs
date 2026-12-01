@@ -129,7 +129,14 @@ impl App {
                     }
                     DisplayRow::Outcome { reason, .. } => {
                         let ended = chat.ended.get(&start).copied().unwrap_or(chat.updated);
-                        crate::run_view::outcome_row(id, reason, ended, colors)
+                        let latest = start + len == chat.view.rows.len();
+                        let idle = chat.session.is_some() && !chat.busy && !chat.is_running();
+                        let resume = (latest && idle).then(|| {
+                            Box::new(
+                                cx.listener(move |this: &mut App, _: &ClickEvent, _, cx| this.resume_run(chat_id, cx)),
+                            ) as crate::run_view::ResumeClick
+                        });
+                        crate::run_view::outcome_row(id, reason, ended, resume, colors)
                     }
                     DisplayRow::Notice { text, .. } => crate::run_view::notice_row(text.clone(), colors),
                     DisplayRow::User { text, .. } => {

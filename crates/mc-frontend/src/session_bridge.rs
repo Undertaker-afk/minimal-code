@@ -21,7 +21,7 @@ use gpui_kit::{AppContext as _, Context, Global};
 use mc_agent::testing::{Script, ScriptedProvider};
 use mc_runtime::{
     DesktopRuntime, DisplayRow, HostConfig, ModelRegistry, RuntimeSettings, Session, SessionEvent, SessionEvents,
-    SessionHandle, SessionOptions, SessionOverrides, StopReason,
+    SessionHandle, SessionOptions, SessionOverrides, StopReason, UncommittedChange, UserInput,
 };
 use tempfile::TempDir;
 
@@ -100,20 +100,22 @@ pub fn shutdown_all(cx: &mut gpui_kit::App) {
 }
 
 impl App {
-    /// Opens the chat's session from the saved settings and sends `prompt` to
-    /// it. Does nothing in demo runs, or while the chat has or opens a session.
-    pub(crate) fn start_live_session(&mut self, id: ChatId, prompt: String, cx: &mut Context<Self>) {
-        let Some(settings_store) = self.settings_store.clone() else {
-            return;
-        };
+    /// Sends a message that already has its row. A chat without a session opens
+    /// one from the saved settings first; demo runs send nothing.
+    pub(crate) fn deliver(&mut self, id: ChatId, inputs: Vec<UserInput>, cx: &mut Context<Self>) {
+        let settings_store = self.settings_store.clone();
         let Some(chat) = self.chats.get_mut(id) else { return };
-        if chat.session.is_some() || chat.opening {
+        if chat.busy || inputs.is_empty() {
             return;
         }
+        if let Some(session) = chat.session.clone() {
+            return self.submit_inputs(id, session, inputs, cx);
+        }
+        let Some(settings_store) = settings_store else { return };
         let Some(root) = chat.project_folder.clone() else {
-            return self.session_failed(id, "this chat has no project folder. Start a new chat and choose one.");
+            return self.session_notice(id, "Not sent: choose a project folder, then start a new chat.", cx);
         };
-        chat.opening = true;
+        chat.busy = true;
         // The settings file and the keychain block.
         let host = cx.background_spawn(async move { live_host(&settings_store, &root) });
         cx.spawn(async move |this, cx| {
@@ -132,17 +134,74 @@ impl App {
             };
             let _ = this.update(cx, |this, cx| {
                 if let Some(chat) = this.chats.get_mut(id) {
-                    chat.opening = false;
+                    chat.busy = false;
                 }
                 match handle {
                     Ok(handle) => {
                         // A chat deleted meanwhile gets its session shut down here.
                         this.attach_session(id, handle, None, cx);
-                        if let Some(chat) = this.chats.get_mut(id) {
-                            chat.send_to_session(&prompt);
+                        if let Some(session) = this.chats.get_mut(id).and_then(|chat| chat.session.clone()) {
+                            this.submit_inputs(id, session, inputs, cx);
                         }
                     }
                     Err(message) => this.session_failed(id, &message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Reading attachments blocks, so the prompt is submitted in the background.
+    fn submit_inputs(&mut self, id: ChatId, session: Session, inputs: Vec<UserInput>, cx: &mut Context<Self>) {
+        self.session_task(id, cx, move || {
+            session
+                .submit(inputs)
+                .map(|_| ())
+                .map_err(|error| format!("Not sent: {error}"))
+        });
+    }
+
+    /// Puts back every uncommitted change of the chat, newest first.
+    pub(crate) fn undo_changes(&mut self, id: ChatId, cx: &mut Context<Self>) {
+        let Some(chat) = self.chats.get(id) else { return };
+        let (Some(session), false) = (chat.session.clone(), chat.busy || chat.is_running()) else {
+            return;
+        };
+        let changes = chat.view.changes.clone();
+        self.session_task(id, cx, move || undo_all(&session, &changes));
+    }
+
+    /// Continues a run that stopped early.
+    pub(crate) fn resume_run(&mut self, id: ChatId, cx: &mut Context<Self>) {
+        let Some(chat) = self.chats.get(id) else { return };
+        let (Some(session), false) = (&chat.session, chat.busy || chat.is_running()) else {
+            return;
+        };
+        if let Err(error) = session.continue_run() {
+            self.session_notice(id, &format!("Could not resume: {error}"), cx);
+        }
+    }
+
+    /// One blocking session call at a time per chat; a failure becomes a notice.
+    fn session_task(
+        &mut self,
+        id: ChatId,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) {
+        if let Some(chat) = self.chats.get_mut(id) {
+            chat.busy = true;
+        }
+        let task = cx.background_spawn(async move { work() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(chat) = this.chats.get_mut(id) {
+                    chat.busy = false;
+                }
+                if let Err(message) = result {
+                    this.session_notice(id, &message, cx);
                 }
                 cx.notify();
             });
@@ -176,11 +235,19 @@ impl App {
     }
 
     fn session_failed(&mut self, id: ChatId, error: &str) {
+        let text = format!("The session could not start: {error}");
+        if let Some(chat) = self.chats.get_mut(id) {
+            chat.view.rows.push(DisplayRow::Notice { run: 0, text });
+        }
+    }
+
+    pub(crate) fn session_notice(&mut self, id: ChatId, text: &str, cx: &mut Context<Self>) {
         if let Some(chat) = self.chats.get_mut(id) {
             chat.view.rows.push(DisplayRow::Notice {
                 run: 0,
-                text: format!("The session could not start: {error}"),
+                text: text.to_owned(),
             });
+            cx.notify();
         }
     }
 
@@ -218,6 +285,13 @@ impl App {
     fn apply_events(&mut self, id: ChatId, batch: &[SessionEvent], cx: &mut Context<Self>) {
         let Some(chat) = self.chats.get_mut(id) else { return };
         chat.apply_all(batch);
+        // A steering message that came too late for its run is not lost silently.
+        for text in std::mem::take(&mut chat.view.undelivered) {
+            chat.view.rows.push(DisplayRow::Notice {
+                run: 0,
+                text: format!("The run ended before this message arrived. Send it again: {text}"),
+            });
+        }
         if batch
             .iter()
             .any(|event| matches!(event, SessionEvent::ChangesUpdated { .. }))
@@ -245,10 +319,11 @@ const NO_KEY: &str = "save an API key for this provider in Settings first.";
 
 /// The host for a chat in `root`, from the saved provider connection.
 ///
+/// File edits stay inside `root` and can be undone while the session is open.
+///
 /// It needs a saved URL and a saved key: without them the backend would fall
 /// back to environment variables, and could send an unrelated key to this URL.
-/// Every command asks first, and the agent cannot write files yet.
-// shortcut: read-only until Undo is connected (integration step 6).
+/// Every command asks first.
 fn live_host(settings_store: &RuntimeSettings, root: &Path) -> Result<HostConfig, String> {
     let settings = settings_store.load().map_err(|error| error.to_string())?;
     let (Some(provider), Some(model)) = (&settings.general.default_provider, &settings.general.default_model) else {
@@ -285,8 +360,20 @@ fn live_host(settings_store: &RuntimeSettings, root: &Path) -> Result<HostConfig
     config.approve_commands = true;
     config.run_commands.clear();
     config.project_grants = None;
-    config.allow_write = false;
+    config.allow_write = true;
     Ok(config)
+}
+
+/// Undoes `changes` from the newest to the oldest and stops at the first
+/// failure, such as a file that was edited by hand since.
+fn undo_all(session: &Session, changes: &[UncommittedChange]) -> Result<(), String> {
+    for change in changes.iter().rev() {
+        let path = change.new_path.as_deref().or(change.old_path.as_deref());
+        session
+            .undo_path(&change.call_id, path.unwrap_or_default())
+            .map_err(|error| format!("Undo stopped: {error}"))?;
+    }
+    Ok(())
 }
 
 /// The note the scripted session reads and rewrites.
@@ -366,12 +453,14 @@ mod tests {
     use mc_runtime::{CredentialStore, Paths, RuntimeSettings, SecretString};
     use mc_settings::MemoryCredentialBackend;
 
-    use super::{NO_KEY, NOT_SET_UP, SCRIPTED_COMMAND, SCRIPTED_FILE, live_host, scripted_folder, scripted_host};
+    use super::{
+        NO_KEY, NOT_SET_UP, SCRIPTED_COMMAND, SCRIPTED_FILE, live_host, scripted_folder, scripted_host, undo_all,
+    };
     use crate::chat::Chat;
     use crate::settings::save_connection_for_test;
 
     #[test]
-    fn a_live_host_needs_a_saved_url_and_key_and_starts_read_only() {
+    fn a_live_host_needs_a_saved_url_and_key_and_asks_before_commands() {
         let dir = tempfile::tempdir().unwrap();
         let credentials = CredentialStore::new(Arc::new(MemoryCredentialBackend::default()));
         let paths = Paths::app_dirs(dir.path().join("data"), dir.path().join("config"));
@@ -388,7 +477,7 @@ mod tests {
         save_connection_for_test(&store, "https://provider.example/v1", "some/model.v1", key);
         let config = live_host(&store, dir.path()).unwrap();
         assert_eq!(config.model, "some/model.v1");
-        assert!(config.approve_commands && !config.allow_write);
+        assert!(config.approve_commands && config.allow_write);
         assert!(config.run_commands.is_empty() && config.project_grants.is_none());
     }
 
@@ -455,6 +544,21 @@ mod tests {
                 .iter()
                 .any(|row| matches!(row, DisplayRow::Assistant { text, .. } if text.contains("PAPAYA-7")))
         );
+
+        // An edit by the real model shows up as a change, and Undo reverts it.
+        let before = std::fs::read(dir.path().join("secret.txt")).unwrap();
+        chat.push_prompt("change", Vec::new());
+        handle
+            .session()
+            .prompt("Change the codeword in secret.txt to MANGO-3. Do not run commands.")
+            .unwrap();
+        run_until_finished(&mut handle, &mut chat, ApprovalDecision::Deny);
+        let edited = std::fs::read_to_string(dir.path().join("secret.txt")).unwrap();
+        assert!(edited.contains("MANGO-3"), "{edited}");
+        assert_eq!(chat.changes.len(), 1);
+        undo_all(handle.session(), &chat.view.changes.clone()).unwrap();
+        assert_eq!(std::fs::read(dir.path().join("secret.txt")).unwrap(), before);
+        println!("edit and undo confirmed");
         let (done, _) = handle.shutdown_on(&runtime);
         drive(done);
     }
@@ -525,6 +629,15 @@ mod tests {
             .collect();
         assert_eq!(files, [(SCRIPTED_FILE.to_owned(), 1)]);
         assert!(!chat.is_running());
+
+        // Undo puts the file back and empties the change list.
+        undo_all(handle.session(), &chat.view.changes.clone()).unwrap();
+        for event in handle.drain() {
+            chat.apply(&event);
+        }
+        let body = std::fs::read_to_string(folder.path().join(SCRIPTED_FILE)).unwrap();
+        assert_eq!(body.replace("\r\n", "\n"), "alpha\n");
+        assert!(chat.changes.is_empty());
 
         // The second prompt waits until Stop.
         chat.push_prompt("Keep going", Vec::new());

@@ -3,7 +3,7 @@
 use std::time::{Duration, SystemTime};
 
 use gpui_kit::component::{
-    Disableable, Icon, IconName,
+    Icon, IconName,
     button::{Button, ButtonCustomVariant, ButtonVariants},
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -340,7 +340,16 @@ pub(crate) fn activity_line(
 }
 
 /// A thin rule across the column with how and when the run ended.
-pub(crate) fn outcome_row(id: SharedString, reason: &FinishReason, ended: SystemTime, colors: &Palette) -> Div {
+pub(crate) type ResumeClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui_kit::App)>;
+
+/// `resume` continues the run; only the latest outcome of an idle session has one.
+pub(crate) fn outcome_row(
+    id: SharedString,
+    reason: &FinishReason,
+    ended: SystemTime,
+    resume: Option<ResumeClick>,
+    colors: &Palette,
+) -> Div {
     let rule = || {
         div()
             .flex_1()
@@ -386,17 +395,14 @@ pub(crate) fn outcome_row(id: SharedString, reason: &FinishReason, ended: System
                             end_time(ended, SystemTime::now())
                         )),
                 )
-                .when(can_resume(reason), |this| {
-                    this.child(
-                        Button::new(id.clone())
-                            .outline()
-                            .h(px(control::ROW))
-                            .icon(IconName::Play)
-                            .label("Resume")
-                            .disabled(true)
-                            .tooltip("Resume is not connected yet."),
-                    )
-                })
+                .children(resume.filter(|_| can_resume(reason)).map(|resume| {
+                    Button::new(id.clone())
+                        .outline()
+                        .h(px(control::ROW))
+                        .icon(IconName::Play)
+                        .label("Resume")
+                        .on_click(move |event, window, cx| resume(event, window, cx))
+                }))
                 .child(rule()),
         )
         .children(detail.map(|detail| output(format!("{id}-detail").into(), detail, colors)))

@@ -260,15 +260,15 @@ impl App {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Steering is not connected yet. Keep the draft while a run is active.
-        if self
-            .chats
-            .active()
-            .is_some_and(|chat| chat.is_running() || chat.opening)
-        {
-            return;
-        }
         let text = self.prompt.read(cx).value();
+        if let Some(chat) = self.chats.active() {
+            if chat.busy {
+                return;
+            }
+            if chat.is_running() {
+                return self.steer(chat.id(), &text, window, cx);
+            }
+        }
         let draft = self.chats.draft();
         let files = draft
             .attachments
@@ -276,16 +276,34 @@ impl App {
             .map(|path| attachments::file_name(path))
             .chain((0..draft.images.len()).map(attachments::image_name))
             .collect();
+        let (paths, images) = (draft.attachments.clone(), draft.images.clone());
         if self.chats.send(&text, files) {
-            let prompt = text.trim();
-            if let Some(id) = self.chats.active_id()
-                && !prompt.is_empty()
-            {
-                self.start_live_session(id, prompt.to_owned(), cx);
+            if let Some(chat) = self.chats.active() {
+                let root = chat.project_folder.clone();
+                let inputs = attachments::inputs(text.trim(), root.as_deref(), &paths, &images);
+                self.deliver(chat.id(), inputs, cx);
             }
             self.prompt.update(cx, |state, cx| state.set_value("", window, cx));
             self.scroll_to_latest(cx);
             self.focus_prompt(window, cx);
+        }
+    }
+
+    /// Sending during a run adds the text to that run. Attachments stay in the
+    /// draft; without a session, and on failure, so does the text.
+    fn steer(&mut self, id: ChatId, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.chats.get(id).and_then(|chat| chat.session.as_ref()) else {
+            return;
+        };
+        if text.trim().is_empty() {
+            return;
+        }
+        match session.steer(text.trim()) {
+            Ok(_) => {
+                self.prompt.update(cx, |state, cx| state.set_value("", window, cx));
+                self.scroll_to_latest(cx);
+            }
+            Err(error) => self.session_notice(id, &format!("Not sent: {error}"), cx),
         }
     }
 

@@ -82,8 +82,8 @@ pub struct Chat {
     pub pinned: bool,
     /// The live backend session, if the chat has one; mock chats have none.
     pub session: Option<Session>,
-    /// The session is being opened; sending waits.
-    pub opening: bool,
+    /// A session call is under way (opening, sending or undoing); sending waits.
+    pub busy: bool,
     /// When the chat was created or got its newest row.
     pub updated: SystemTime,
 }
@@ -107,7 +107,7 @@ impl Chat {
             pinned: false,
             updated: SystemTime::now(),
             session: None,
-            opening: false,
+            busy: false,
         }
     }
 
@@ -130,26 +130,6 @@ impl Chat {
             kind: UserKind::Prompt,
         });
         self.updated = SystemTime::now();
-    }
-
-    /// The user's message, and a run for it when the chat has a session.
-    // shortcut: attachments stay chips only; sending them is integration step 5.
-    pub fn submit(&mut self, text: &str, files: Vec<String>) {
-        self.push_prompt(text, files);
-        self.send_to_session(text);
-    }
-
-    /// Hands a message that already has its row to the session, if there is one.
-    pub fn send_to_session(&mut self, text: &str) {
-        if let Some(session) = &self.session
-            && !text.is_empty()
-            && let Err(error) = session.prompt(text)
-        {
-            self.view.rows.push(DisplayRow::Notice {
-                run: 0,
-                text: format!("Not sent: {error}"),
-            });
-        }
     }
 
     /// Folds one session event into the transcript.
@@ -635,7 +615,7 @@ impl Chats {
         }
         if let Some(chat) = self.active_mut() {
             chat.draft = Draft::default();
-            chat.submit(text, files);
+            chat.push_prompt(text, files);
         } else {
             // A message of files only is named after the first one.
             let title = if text.is_empty() { &files[0] } else { text };

@@ -1,6 +1,6 @@
 //! Files attached to the message being written: picked, dropped or pasted.
-//! Only their paths are kept, and pasted pictures in memory; nothing is read
-//! or sent until a backend is connected.
+//! Only their paths are kept, and pasted pictures in memory; the session reads
+//! them when the message is sent.
 
 use std::path::{Path, PathBuf};
 
@@ -10,6 +10,7 @@ use gpui_kit::component::{
     notification::Notification,
 };
 use gpui_kit::*;
+use mc_runtime::UserInput;
 
 use crate::theme::{Palette, palette, radius, space, text};
 use crate::{App, backdrop};
@@ -30,6 +31,32 @@ pub fn file_name(path: &Path) -> String {
 }
 
 /// A pasted picture's name; `index` counts the draft's pictures from zero.
+/// The prompt as the session takes it: the text, then files and pasted pictures.
+/// Paths inside the project become relative; the backend refuses all others.
+pub fn inputs(text: &str, root: Option<&Path>, paths: &[PathBuf], images: &[gpui_kit::Image]) -> Vec<UserInput> {
+    let text = (!text.is_empty()).then(|| UserInput::Text(text.to_owned()));
+    let files = paths.iter().map(|path| {
+        let inside = root.and_then(|root| path.strip_prefix(root).ok()).unwrap_or(path);
+        let path = inside.to_string_lossy().replace('\\', "/");
+        let extension = inside.extension().and_then(|extension| extension.to_str());
+        let picture = extension.is_some_and(|extension| {
+            ["png", "jpg", "jpeg", "gif", "webp"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        });
+        if picture {
+            UserInput::Image { path }
+        } else {
+            UserInput::File { path }
+        }
+    });
+    let pictures = images.iter().enumerate().map(|(index, image)| UserInput::ImageBytes {
+        name: image_name(index),
+        bytes: image.bytes.clone(),
+    });
+    text.into_iter().chain(files).chain(pictures).collect()
+}
+
 pub fn image_name(index: usize) -> String {
     format!("Pasted image {}", index + 1)
 }
