@@ -307,7 +307,14 @@ fn rows(chat: &Chat, show_activity: bool) -> Vec<Row> {
     let mut changes = (!chat.changes.is_empty()).then_some(false);
     let mut rows = Vec::new();
     let mut start = 0;
-    for group in chat.view.rows.chunk_by(|a, b| is_tool(a) && is_tool(b)) {
+    for group in chat.view.rows.chunk_by(|a, b| {
+        is_tool(a)
+            && is_tool(b)
+            && !match a {
+                DisplayRow::Tool(tool) => approvals.iter().any(|ap| ap.call_id == tool.call_id),
+                _ => false,
+            }
+    }) {
         let len = group.len();
         let tools = || {
             group.iter().filter_map(|row| match row {
@@ -584,6 +591,34 @@ mod tests {
         let thinking = Mock::new("t", None).user("go").start().chat();
         assert_eq!(rows(&thinking, false), [Row::Rows { start: 0, len: 1 }]);
         assert_eq!(rows(&thinking, true), [Row::Rows { start: 0, len: 1 }, Row::Thinking]);
+    }
+
+    #[test]
+    fn an_approved_tool_call_is_split_from_the_next_tool_call() {
+        let chat = Mock::new("t", None)
+            .user("go")
+            .start()
+            .tool("a", "run", r#"{"cmd":"echo a"}"#, "ok", Some(0))
+            .event(mc_runtime::SessionEvent::ApprovalRequested(
+                mc_runtime::ApprovalRequest {
+                    id: 1,
+                    run: 1,
+                    call_id: "a".to_owned(),
+                    command: "echo a".to_owned(),
+                    cwd: ".".into(),
+                },
+            ))
+            .tool("b", "run", r#"{"cmd":"echo b"}"#, "ok", Some(0))
+            .chat();
+        assert_eq!(
+            rows(&chat, true),
+            [
+                Row::Rows { start: 0, len: 1 },
+                Row::Rows { start: 1, len: 1 },
+                Row::Approval(0),
+                Row::Rows { start: 2, len: 1 },
+            ]
+        );
     }
 
     #[test]
