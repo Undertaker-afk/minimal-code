@@ -1,0 +1,49 @@
+diff --git a/src/MiniSql.Cli/StatementSplitter.cs b/src/MiniSql.Cli/StatementSplitter.cs
+index 4fe8dca..012a031 100644
+--- a/src/MiniSql.Cli/StatementSplitter.cs
++++ b/src/MiniSql.Cli/StatementSplitter.cs
+@@ -56,6 +56,10 @@ public static class StatementSplitter
+         bool inLineComment = false;
+         bool inBlockComment = false;
+         int beginDepth = 0;
++        // BEGIN only opens a block inside CREATE [TEMP] TRIGGER; elsewhere it starts a transaction.
++        int stmtWordIndex = 0;
++        bool stmtStartsWithCreate = false;
++        bool isTriggerStatement = false;
+ 
+         for (int i = 0; i < input.Length; i++)
+         {
+@@ -242,8 +246,23 @@ public static class StatementSplitter
+                     Advance(word[k], ref line, ref col);
+                 }
+ 
++                if (stmtWordIndex == 0)
++                {
++                    stmtStartsWithCreate = word.Equals("CREATE", StringComparison.OrdinalIgnoreCase);
++                }
++                else if (stmtStartsWithCreate && stmtWordIndex <= 2 && word.Equals("TRIGGER", StringComparison.OrdinalIgnoreCase))
++                {
++                    isTriggerStatement = true;
++                }
++                stmtWordIndex++;
++
+                 if (word.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
+                 {
++                    if (isTriggerStatement) beginDepth++;
++                }
++                else if (word.Equals("CASE", StringComparison.OrdinalIgnoreCase) && beginDepth > 0)
++                {
++                    // CASE ... END inside a trigger body must not close the body.
+                     beginDepth++;
+                 }
+                 else if (word.Equals("END", StringComparison.OrdinalIgnoreCase) && beginDepth > 0)
+@@ -265,6 +284,9 @@ public static class StatementSplitter
+ 
+                 current.Clear();
+                 hasContent = false;
++                stmtWordIndex = 0;
++                stmtStartsWithCreate = false;
++                isTriggerStatement = false;
+                 Advance(c, ref line, ref col);
+                 continue;
+             }

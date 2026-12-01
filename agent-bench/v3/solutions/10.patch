@@ -1,0 +1,51 @@
+diff --git a/src/MiniSql.Storage/Pager/Pager.cs b/src/MiniSql.Storage/Pager/Pager.cs
+index 5ac9a47..19a2e14 100644
+--- a/src/MiniSql.Storage/Pager/Pager.cs
++++ b/src/MiniSql.Storage/Pager/Pager.cs
+@@ -71,13 +71,22 @@ public sealed class Pager : IDisposable
+         {
+             // Try to read what we can, but better to enforce min size
+         }
+-        var ps = (int)PageConstants.DefaultPageSize;
+-        // Try to detect page size from file: read first 4 bytes of header body? We'll read fixed chunk
+-        var buf = new byte[ps];
++        // The page size is stored in the header itself: read the fixed-size prefix first,
++        // then read page 1 with the recorded size (the checksum covers the whole page).
++        var prefix = new byte[PageConstants.MinPageSize];
+         _stream.Seek(0, SeekOrigin.Begin);
+-        var read = _stream.Read(buf, 0, ps);
+-        if (read < PageConstants.MinPageSize)
++        if (ReadFully(prefix, prefix.Length) < PageConstants.MinPageSize)
+             throw DbException.Corrupt("database file too small to contain a header");
++        int ps = PageConstants.DefaultPageSize;
++        var body = prefix.AsSpan(PageConstants.PageHeaderSize);
++        if (body.Slice(0, 4).SequenceEqual(DbHeader.Magic))
++            ps = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(4, 2));
++        if (ps < PageConstants.MinPageSize || ps > PageConstants.MaxPageSize || (ps & (ps - 1)) != 0)
++            throw DbException.Corrupt($"invalid page size {ps} in database header");
++        var buf = new byte[ps];
++        _stream.Seek(0, SeekOrigin.Begin);
++        if (ReadFully(buf, ps) != ps)
++            throw DbException.Corrupt("short read for page 1");
+ 
+         var page = new Page(1, buf);
+         if (!page.VerifyChecksum())
+@@ -93,6 +102,18 @@ public sealed class Pager : IDisposable
+             _header.PageSize = (ushort)ps;
+     }
+ 
++    private int ReadFully(byte[] buffer, int count)
++    {
++        int total = 0;
++        while (total < count)
++        {
++            int n = _stream.Read(buffer, total, count - total);
++            if (n <= 0) break;
++            total += n;
++        }
++        return total;
++    }
++
+     private void WriteHeaderPage(bool newPage)
+     {
+         var ps = _header.PageSize;

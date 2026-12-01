@@ -1,6 +1,6 @@
 //! Files attached to the message being written: picked, dropped or pasted.
-//! Only their paths are kept, and pasted pictures in memory; nothing is read
-//! or sent until a backend is connected.
+//! Only their paths are kept, and pasted pictures in memory; the session reads
+//! them when the message is sent.
 
 use std::path::{Path, PathBuf};
 
@@ -10,6 +10,7 @@ use gpui_kit::component::{
     notification::Notification,
 };
 use gpui_kit::*;
+use mc_runtime::UserInput;
 
 use crate::theme::{Palette, palette, radius, space, text};
 use crate::{App, backdrop};
@@ -30,6 +31,44 @@ pub fn file_name(path: &Path) -> String {
 }
 
 /// A pasted picture's name; `index` counts the draft's pictures from zero.
+/// Why a session would refuse this prompt, if that is already certain.
+pub fn refusal(root: Option<&Path>, paths: &[PathBuf]) -> Option<String> {
+    let Some(root) = root else {
+        return Some("Choose a project folder first.".to_owned());
+    };
+    let outside = paths.iter().find(|path| !path.starts_with(root))?;
+    Some(format!(
+        "{} is outside the project folder. Remove it or copy it into the project.",
+        file_name(outside)
+    ))
+}
+
+/// The prompt as the session takes it: the text, then files and pasted pictures.
+/// Paths inside the project become relative; the backend refuses all others.
+pub fn inputs(text: &str, root: Option<&Path>, paths: &[PathBuf], images: &[gpui_kit::Image]) -> Vec<UserInput> {
+    let text = (!text.is_empty()).then(|| UserInput::Text(text.to_owned()));
+    let files = paths.iter().map(|path| {
+        let inside = root.and_then(|root| path.strip_prefix(root).ok()).unwrap_or(path);
+        let path = inside.to_string_lossy().replace('\\', "/");
+        let extension = inside.extension().and_then(|extension| extension.to_str());
+        let picture = extension.is_some_and(|extension| {
+            ["png", "jpg", "jpeg", "gif", "webp"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        });
+        if picture {
+            UserInput::Image { path }
+        } else {
+            UserInput::File { path }
+        }
+    });
+    let pictures = images.iter().enumerate().map(|(index, image)| UserInput::ImageBytes {
+        name: image_name(index),
+        bytes: image.bytes.clone(),
+    });
+    text.into_iter().chain(files).chain(pictures).collect()
+}
+
 pub fn image_name(index: usize) -> String {
     format!("Pasted image {}", index + 1)
 }
@@ -364,5 +403,29 @@ mod tests {
     #[test]
     fn chips_show_the_name_without_folders() {
         assert_eq!(file_name(&PathBuf::from("src/main.rs")), "main.rs");
+    }
+
+    #[test]
+    fn the_prompt_keeps_order_and_names_project_files_relative_to_the_project() {
+        use mc_runtime::UserInput;
+        let root = std::path::Path::new("project");
+        let paths = [root.join("src").join("main.rs"), root.join("Shot.PNG")];
+        let picture = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, vec![1, 2, 3]);
+        let inputs = super::inputs("look", Some(root), &paths, &[picture]);
+        assert!(matches!(&inputs[0], UserInput::Text(text) if text == "look"));
+        assert!(matches!(&inputs[1], UserInput::File { path } if path == "src/main.rs"));
+        assert!(matches!(&inputs[2], UserInput::Image { path } if path == "Shot.PNG"));
+        assert!(matches!(&inputs[3], UserInput::ImageBytes { bytes, .. } if bytes == &[1, 2, 3]));
+        assert_eq!(inputs.len(), 4);
+        assert!(super::inputs("", Some(root), &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn a_missing_folder_or_a_file_outside_it_is_refused_before_sending() {
+        let root = std::path::Path::new("project");
+        assert!(super::refusal(None, &[]).is_some());
+        assert_eq!(super::refusal(Some(root), &[root.join("a.rs")]), None);
+        let reason = super::refusal(Some(root), &["elsewhere/key.txt".into()]).unwrap();
+        assert!(reason.starts_with("key.txt is outside"), "{reason}");
     }
 }

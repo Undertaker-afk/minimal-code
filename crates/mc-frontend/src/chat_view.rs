@@ -45,7 +45,16 @@ impl App {
             .text_size(px(font_size))
             .line_height(relative(1.1))
             .font_weight(FontWeight::BOLD)
-            .child(HEADLINE);
+            .map(|headline| {
+                if crate::theme::is_slop(cx) {
+                    headline
+                        .font_weight(FontWeight::EXTRA_BOLD)
+                        .text_color(crate::theme::ai::WHITE)
+                        .child(crate::slop::headline(HEADLINE, 2))
+                } else {
+                    headline.child(HEADLINE)
+                }
+            });
 
         div()
             .relative()
@@ -107,6 +116,7 @@ impl App {
             Row::Approval(index) => {
                 self.approval_card(chat_id, &chat.view.approvals[index], chat.session.is_none(), cx)
             }
+            Row::Question(index) => self.question_card(chat, &chat.view.questions[index], cx),
             Row::Changes => self.changes_card(chat_id, &chat.changes, cx),
             Row::Thinking => crate::run_view::activity_line(
                 format!("thinking-{chat_id:?}").into(),
@@ -129,7 +139,14 @@ impl App {
                     }
                     DisplayRow::Outcome { reason, .. } => {
                         let ended = chat.ended.get(&start).copied().unwrap_or(chat.updated);
-                        crate::run_view::outcome_row(id, reason, ended, colors)
+                        let latest = start + len == chat.view.rows.len();
+                        let idle = chat.session.is_some() && !chat.busy && !chat.is_running();
+                        let resume = (latest && idle).then(|| {
+                            Box::new(
+                                cx.listener(move |this: &mut App, _: &ClickEvent, _, cx| this.resume_run(chat_id, cx)),
+                            ) as crate::run_view::ResumeClick
+                        });
+                        crate::run_view::outcome_row(id, reason, ended, resume, colors)
                     }
                     DisplayRow::Notice { text, .. } => crate::run_view::notice_row(text.clone(), colors),
                     DisplayRow::User { text, .. } => {
@@ -260,6 +277,8 @@ impl App {
 /// One entry of the message list.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Row {
+    /// An open question card, by position in the chat's questions.
+    Question(usize),
     /// A row of the backend's transcript, or tool steps in a row that share
     /// one summary: positions in the chat's rows.
     Rows {
@@ -319,6 +338,13 @@ fn rows(chat: &Chat, show_activity: bool) -> Vec<Row> {
         start += len;
     }
     rows.extend((0..approvals.len()).filter(|index| !placed[*index]).map(Row::Approval));
+    // An open question is what the run waits for; the answer then shows in its tool row.
+    let questions = chat.view.questions.iter().enumerate();
+    rows.extend(
+        questions
+            .filter(|(_, prompt)| prompt.outcome.is_none())
+            .map(|(index, _)| Row::Question(index)),
+    );
     // An undo names no call of the transcript.
     if changes == Some(false) {
         rows.push(Row::Changes);
@@ -434,6 +460,11 @@ fn user_row(
                 .py(px(space::S2))
                 .bg(colors.raised)
                 .rounded(px(radius::MD))
+                .when(crate::theme::is_slop(cx), |this| {
+                    this.bg(crate::slop::gradient())
+                        .rounded(px(crate::theme::ai::CARD_RADIUS))
+                        .text_color(crate::theme::ai::WHITE)
+                })
                 .flex()
                 .flex_col()
                 .items_end()

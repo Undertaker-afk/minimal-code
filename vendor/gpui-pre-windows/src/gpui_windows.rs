@@ -39,5 +39,6 @@ pub(crate) use window::*;
 pub(crate) use wrapper::*;
 
 pub use platform::WindowsPlatform;
+pub use util::set_scroll_cursor; // minimal-code scroll cursor
 
 pub(crate) use windows::Win32::Foundation::HWND;

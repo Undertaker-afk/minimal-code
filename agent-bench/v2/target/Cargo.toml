@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/depot-core",
+    "crates/depot-catalog",
+    "crates/depot-inventory",
+    "crates/depot-orders",
+    "crates/depot-billing",
+    "crates/depot-shipping",
+    "crates/depot-store",
+    "crates/depot-auth",
+    "crates/depot-reporting",
+    "crates/depot-scheduler",
+    "crates/depot-api",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+depot-core = { path = "crates/depot-core" }

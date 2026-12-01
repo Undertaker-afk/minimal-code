@@ -6,7 +6,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use gpui_kit::component::{
-    Icon, IconName, Selectable as _, Sizable as _,
+    Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants},
     diff::{
         Diff, DiffChangeIndicator, DiffDecoration, DiffFile, DiffFileStatus, DiffGutterMarker, DiffHunkSeparator,
@@ -100,6 +100,20 @@ fn totals(files: &[ChangedFile], colors: &Palette) -> Div {
 impl App {
     pub(crate) fn changes_card(&self, chat_id: ChatId, files: &[ChangedFile], cx: &mut Context<Self>) -> Div {
         let colors = palette(cx);
+        // Only a session can restore files; it refuses while a run is active.
+        let undo = self
+            .chats
+            .get(chat_id)
+            .filter(|chat| chat.session.is_some())
+            .map(|chat| {
+                Button::new(SharedString::from(format!("undo-changes-{chat_id:?}")))
+                    .ghost()
+                    .h(px(control::ROW))
+                    .label("Undo all")
+                    .tooltip("Put these files back as they were before the agent changed them")
+                    .disabled(chat.busy || chat.is_running())
+                    .on_click(cx.listener(move |this, _, _, cx| this.undo_changes(chat_id, cx)))
+            });
         let noun = if files.len() == 1 { "file" } else { "files" };
         let (shown, left) = card_chips(files.len());
         let chips = div()
@@ -122,39 +136,45 @@ impl App {
                     .label(format!("{left} more"))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_changes(chat_id, window, cx)))
             }));
-        div()
+        crate::slop::glass(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(space::S3))
+                .p(px(space::S3))
+                .border_1()
+                .border_color(colors.border)
+                .rounded(px(radius::MD))
+                .text_size(px(text::SM)),
+            cx,
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(space::S2))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("{} {noun} changed", files.len())),
+                )
+                .child(totals(files, colors)),
+        )
+        .child(chips)
+        .child(
+            crate::slop::accent(
+                Button::new(SharedString::from(format!("review-changes-{chat_id:?}"))).outline(),
+                cx,
+            )
             .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(space::S3))
-            .p(px(space::S3))
-            .border_1()
-            .border_color(colors.border)
-            .rounded(px(radius::MD))
-            .text_size(px(text::SM))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(space::S2))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{} {noun} changed", files.len())),
-                    )
-                    .child(totals(files, colors)),
-            )
-            .child(chips)
-            .child(
-                Button::new(SharedString::from(format!("review-changes-{chat_id:?}")))
-                    .outline()
-                    .w_full()
-                    .h(px(control::ROW))
-                    .label("Review changes")
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_changes(chat_id, window, cx))),
-            )
+            .h(px(control::ROW))
+            .label(crate::slop::arrow("Review changes", cx))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_changes(chat_id, window, cx))),
+        )
+        .children(undo)
     }
 
     pub(crate) fn open_changes(&mut self, chat_id: ChatId, window: &mut Window, cx: &mut Context<Self>) {

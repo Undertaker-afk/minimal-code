@@ -1207,7 +1207,10 @@ impl WindowsWindowInner {
         {
             return None;
         }
-        let cursor = if self.state.cursor_visible.load(Ordering::Relaxed) {
+        // minimal-code scroll cursor: it wins while autoscroll is on.
+        let cursor = if let Some(cursor) = scroll_cursor() {
+            Some(cursor)
+        } else if self.state.cursor_visible.load(Ordering::Relaxed) {
             self.state.current_cursor.get()
         } else {
             None

@@ -1,0 +1,13 @@
+diff --git b/src/MiniSql.Wire/Protocol/ProtocolStateMachine.cs a/src/MiniSql.Wire/Protocol/ProtocolStateMachine.cs
+index dd998c6..e576dd9 100644
+--- b/src/MiniSql.Wire/Protocol/ProtocolStateMachine.cs
++++ a/src/MiniSql.Wire/Protocol/ProtocolStateMachine.cs
+@@ -15,7 +15,7 @@ public sealed class ProtocolStateMachine
+     public SessionState State => _state;
+ 
+     /// <summary>True when the session is in a failed transaction and only rollback/simple recovery is sensible.</summary>
+-    public bool IsFailedTransaction => _state == SessionState.FailedTransaction;
++    public bool IsFailedTransaction => _state == SessionState.FailedTransaction || (_state == SessionState.Processing && _processingFromFailed);
+ 
+     // True while processing a command that arrived in the failed-transaction state.
+     private bool _processingFromFailed;

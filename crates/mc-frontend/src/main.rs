@@ -14,6 +14,8 @@ mod chat_view;
 mod composer;
 mod dot_matrix;
 mod mock;
+mod persistence;
+mod question_view;
 mod run;
 mod run_view;
 mod session_bridge;
@@ -21,6 +23,7 @@ mod settings;
 mod shortcuts;
 mod sidebar;
 mod sidebar_size;
+mod slop;
 mod status_delay;
 mod theme;
 
@@ -32,8 +35,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use chat::{ChatId, ChatStatus, Chats};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
-    ActiveTheme, Icon, IconName, Sizable as _, ThemeMode, TitleBar, WindowExt,
+    ActiveTheme, Icon, IconName, Sizable as _, TitleBar, WindowExt,
     button::{Button, ButtonVariants},
     command::{Command, CommandGroup, CommandItem, CommandState},
     input::{InputEvent, TextareaState},
@@ -143,6 +147,12 @@ fn palette_item(
 
 struct App {
     settings: settings::Settings,
+    /// Where settings are saved; `None` in demo runs, which keep them in memory.
+    settings_store: Option<mc_runtime::RuntimeSettings>,
+    /// Why the saved settings could not be loaded.
+    settings_error: Option<SharedString>,
+    /// Where chats are kept; `None` in demo runs and when it cannot be opened.
+    chat_store: Option<std::sync::Arc<mc_runtime::SqliteChatStore>>,
     /// Applies at once, like the theme.
     send_key: shortcuts::SendKey,
     chats: Chats,
@@ -199,6 +209,9 @@ impl App {
         .detach();
         let mut app = Self {
             settings: settings::Settings::default(),
+            settings_store: None,
+            settings_error: None,
+            chat_store: None,
             send_key: shortcuts::SendKey::default(),
             chats,
             prompt,
@@ -254,11 +267,25 @@ impl App {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Steering is not connected yet. Keep the draft while a run is active.
-        if self.chats.active().is_some_and(|chat| chat.is_running()) {
-            return;
-        }
         let text = self.prompt.read(cx).value();
+        if let Some(chat) = self.chats.active() {
+            if chat.busy {
+                return;
+            }
+            if chat.pending_question().is_some() {
+                let id = chat.id();
+                if self.answer_question(id, text.trim(), cx) {
+                    self.prompt.update(cx, |state, cx| state.set_value("", window, cx));
+                } else if !text.trim().is_empty() {
+                    let note = "Choose one of the answers on the card.";
+                    window.push_notification(Notification::new().message(note), cx);
+                }
+                return;
+            }
+            if chat.is_running() {
+                return self.steer(chat.id(), &text, window, cx);
+            }
+        }
         let draft = self.chats.draft();
         let files = draft
             .attachments
@@ -266,10 +293,49 @@ impl App {
             .map(|path| attachments::file_name(path))
             .chain((0..draft.images.len()).map(attachments::image_name))
             .collect();
+        let (paths, images) = (draft.attachments.clone(), draft.images.clone());
+        // Refused here, while the draft still holds everything.
+        let session_to_open =
+            self.settings_store.is_some() && self.chats.active().is_none_or(|chat| chat.session.is_none());
+        let root = match self.chats.active() {
+            Some(chat) => chat.project_folder.clone(),
+            None => self.chats.new_project_folder.clone(),
+        };
+        let live = session_to_open || self.chats.active().is_some_and(|chat| chat.session.is_some());
+        if live && let Some(reason) = attachments::refusal(root.as_deref(), &paths) {
+            return window.push_notification(Notification::new().message(reason), cx);
+        }
         if self.chats.send(&text, files) {
+            if let Some(chat) = self.chats.active() {
+                let inputs = attachments::inputs(text.trim(), root.as_deref(), &paths, &images);
+                self.deliver(chat.id(), inputs, cx);
+            }
             self.prompt.update(cx, |state, cx| state.set_value("", window, cx));
             self.scroll_to_latest(cx);
             self.focus_prompt(window, cx);
+        }
+    }
+
+    /// Sending during a run adds the text to that run. Attachments stay in the
+    /// draft; without a session, and on failure, so does the text.
+    fn steer(&mut self, id: ChatId, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.chats.get(id).and_then(|chat| chat.session.as_ref()) else {
+            return;
+        };
+        if text.trim().is_empty() {
+            return;
+        }
+        let draft = self.chats.draft();
+        if !draft.attachments.is_empty() || !draft.images.is_empty() {
+            let note = "Only the text is added to the running reply. Attachments stay for your next message.";
+            window.push_notification(Notification::new().message(note), cx);
+        }
+        match session.steer(text.trim()) {
+            Ok(_) => {
+                self.prompt.update(cx, |state, cx| state.set_value("", window, cx));
+                self.scroll_to_latest(cx);
+            }
+            Err(error) => self.session_notice(id, &format!("Not sent: {error}"), cx),
         }
     }
 
@@ -351,10 +417,10 @@ impl App {
         } else {
             ("Show sidebar", IconName::PanelLeftOpen)
         };
-        let (theme, theme_icon) = if cx.theme().mode.is_dark() {
-            ("Switch to light theme", IconName::Sun)
-        } else {
-            ("Switch to dark theme", IconName::Moon)
+        let (theme, theme_icon) = match theme::look(cx).next() {
+            theme::Look::Light => ("Switch to light theme", IconName::Sun),
+            theme::Look::AiSlop => ("Switch to AI Slop theme", IconName::Star),
+            theme::Look::Dark => ("Switch to dark theme", IconName::Moon),
         };
         let mut actions = vec![
             item(
@@ -398,14 +464,7 @@ impl App {
             PaletteAction::NewProject => self.new_project(window, cx),
             PaletteAction::ReviewChanges(id) => self.open_changes(id, window, cx),
             PaletteAction::ToggleSidebar => self.toggle_sidebar(cx),
-            PaletteAction::SwitchTheme => {
-                let mode = if cx.theme().mode.is_dark() {
-                    ThemeMode::Light
-                } else {
-                    ThemeMode::Dark
-                };
-                theme::set_mode(mode, cx);
-            }
+            PaletteAction::SwitchTheme => theme::set_look(theme::look(cx).next(), cx),
             PaletteAction::Settings => {
                 // Open after the palette has finished closing.
                 let app = cx.entity();
@@ -629,10 +688,13 @@ impl Render for App {
                         div()
                             .size_full()
                             .overflow_hidden()
+                            .relative()
                             .bg(colors.background)
                             .border_1()
                             .border_color(colors.border)
                             .rounded(px(radius::MD))
+                            // Behind the page.
+                            .children(slop::glow(cx))
                             .child(page),
                     ),
             );
@@ -674,7 +736,6 @@ impl Render for App {
             .child(body)
             // Last, so it lies over everything.
             .child(self.drop_area(cx))
-            .children(self.autoscroll_mark(cx))
     }
 }
 
@@ -686,12 +747,14 @@ fn main() {
                 .zip(std::env::args().skip(1))
                 .any(|(arg, next)| arg == option && next == value)
         };
-        let mode = if has_option("--theme", "light") {
-            ThemeMode::Light
+        let look = if has_option("--theme", "light") {
+            theme::Look::Light
+        } else if has_option("--theme", "slop") {
+            theme::Look::AiSlop
         } else {
-            ThemeMode::Dark
+            theme::Look::Dark
         };
-        theme::install(mode, cx);
+        theme::install(look, cx);
         changes_view::bind_keys(cx);
         cx.bind_keys(shortcuts::bindings());
 
@@ -730,6 +793,10 @@ fn main() {
             }
             let app = cx.new(|cx| {
                 let mut app = App::new(chats, window, cx);
+                if !mock && !scripted {
+                    app.load_settings();
+                    app.load_chats();
+                }
                 if scripted {
                     // Added last, so it is the open chat.
                     app.open_scripted_chat(cx);

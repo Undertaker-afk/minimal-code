@@ -1,0 +1,9 @@
+[package]
+name = "depot-inventory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+depot-core.workspace = true

@@ -1,0 +1,76 @@
+diff -ruN a/crates/depot-catalog/src/promotion.rs b/crates/depot-catalog/src/promotion.rs
+--- a/crates/depot-catalog/src/promotion.rs	2026-11-30 20:39:59.501603044 +0100
++++ b/crates/depot-catalog/src/promotion.rs	2026-11-30 19:46:51.111426608 +0100
+@@ -174,7 +174,6 @@
+ 
+         let mut applications: Vec<PromotionApplication> = Vec::new();
+         let mut has_exclusive = false;
+-        let mut running_discount = Money::zero(currency);
+ 
+         for promo in promotions {
+             if !promo.is_valid_at(now) {
+@@ -184,7 +183,7 @@
+                 if min.currency != currency {
+                     continue;
+                 }
+-                if cart_subtotal.minor <= min.minor {
++                if cart_subtotal.minor < min.minor {
+                     continue;
+                 }
+             }
+@@ -196,6 +195,7 @@
+ 
+             if promo.stacking == Stacking::Exclusive {
+                 if has_exclusive {
++                    // keep the larger discount
+                     if let Some(existing) = applications.first() {
+                         if discount.minor > existing.discount.minor {
+                             applications.clear();
+@@ -203,24 +203,18 @@
+                                 promotion_id: promo.id.clone(),
+                                 discount,
+                             });
+-                            running_discount = discount;
+                         }
+                     }
+                 } else {
++                    // exclusive replaces all non-exclusive? simplest: exclusive wins alone
+                     applications.clear();
+                     applications.push(PromotionApplication {
+                         promotion_id: promo.id.clone(),
+                         discount,
+                     });
+-                    running_discount = discount;
+                     has_exclusive = true;
+                 }
+             } else if !has_exclusive {
+-                let next_total = running_discount.checked_add(discount)?;
+-                if next_total.minor > cart_subtotal.minor {
+-                    continue;
+-                }
+-                running_discount = next_total;
+                 applications.push(PromotionApplication {
+                     promotion_id: promo.id.clone(),
+                     discount,
+@@ -228,6 +222,21 @@
+             }
+         }
+ 
++        // Cap total discount at subtotal
++        let total_discount = applications
++            .iter()
++            .try_fold(Money::zero(currency), |acc, a| acc.checked_add(a.discount))?;
++        if total_discount.minor > cart_subtotal.minor && !applications.is_empty() {
++            // Scale down proportionally not worth complexity; cap last one
++            let mut remaining = cart_subtotal.minor;
++            for app in &mut applications {
++                let take = app.discount.minor.min(remaining);
++                app.discount = Money::new(take, currency);
++                remaining -= take;
++            }
++            applications.retain(|a| !a.discount.is_zero());
++        }
++
+         Ok(applications)
+     }
+ 

@@ -20,6 +20,14 @@ mc-runtime = { path = "../mc-runtime" }
 mc-agent = { path = "../mc-agent" }
 tempfile = "3.27.0"
 
+# The Windows autoscroll cursors; our patched copy, see vendor/README.md.
+[target.'cfg(windows)'.dependencies]
+gpui-pre-windows = "0.3.14"
+
+[dev-dependencies]
+# The in-memory credential store for settings tests.
+mc-settings = { path = "../mc-settings" }
+
 [build-dependencies]
 winresource = "0.1.34"
 

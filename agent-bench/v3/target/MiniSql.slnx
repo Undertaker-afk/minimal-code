@@ -1,0 +1,28 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MiniSql.Catalog/MiniSql.Catalog.csproj" />
+    <Project Path="src/MiniSql.Cli/MiniSql.Cli.csproj" />
+    <Project Path="src/MiniSql.Core/MiniSql.Core.csproj" />
+    <Project Path="src/MiniSql.Execution/MiniSql.Execution.csproj" />
+    <Project Path="src/MiniSql.Functions/MiniSql.Functions.csproj" />
+    <Project Path="src/MiniSql.Planner/MiniSql.Planner.csproj" />
+    <Project Path="src/MiniSql.Sql/MiniSql.Sql.csproj" />
+    <Project Path="src/MiniSql.Storage/MiniSql.Storage.csproj" />
+    <Project Path="src/MiniSql.Transactions/MiniSql.Transactions.csproj" />
+    <Project Path="src/MiniSql.Wal/MiniSql.Wal.csproj" />
+    <Project Path="src/MiniSql.Wire/MiniSql.Wire.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/MiniSql.Catalog.Tests/MiniSql.Catalog.Tests.csproj" />
+    <Project Path="tests/MiniSql.Cli.Tests/MiniSql.Cli.Tests.csproj" />
+    <Project Path="tests/MiniSql.Core.Tests/MiniSql.Core.Tests.csproj" />
+    <Project Path="tests/MiniSql.Execution.Tests/MiniSql.Execution.Tests.csproj" />
+    <Project Path="tests/MiniSql.Functions.Tests/MiniSql.Functions.Tests.csproj" />
+    <Project Path="tests/MiniSql.Planner.Tests/MiniSql.Planner.Tests.csproj" />
+    <Project Path="tests/MiniSql.Sql.Tests/MiniSql.Sql.Tests.csproj" />
+    <Project Path="tests/MiniSql.Storage.Tests/MiniSql.Storage.Tests.csproj" />
+    <Project Path="tests/MiniSql.Transactions.Tests/MiniSql.Transactions.Tests.csproj" />
+    <Project Path="tests/MiniSql.Wal.Tests/MiniSql.Wal.Tests.csproj" />
+    <Project Path="tests/MiniSql.Wire.Tests/MiniSql.Wire.Tests.csproj" />
+  </Folder>
+</Solution>
