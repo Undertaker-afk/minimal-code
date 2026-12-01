@@ -91,9 +91,9 @@ impl Settings {
     /// What Save keeps: trimmed values with a usable base URL.
     fn cleaned(base_url: &str, model: &str) -> Result<(String, String), &'static str> {
         let base_url = base_url.trim();
-        if !valid_base_url(base_url) {
-            return Err("Use an http:// or https:// URL with a host, or leave it empty.");
-        }
+    if !valid_base_url(base_url) {
+        return Err("Use an http:// or https:// URL with a host and without a user name or password, or leave it empty.");
+    }
         Ok((base_url.to_string(), model.trim().to_string()))
     }
 
@@ -163,6 +163,10 @@ fn valid_base_url(value: &str) -> bool {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    // Authority must not contain user info (indicated by '@').
+    if authority.contains('@') {
+        return false;
+    }
     // Neither user info nor a port is a host.
     let host_and_port = authority.rsplit('@').next().unwrap_or_default();
     let (host, after_host) = match host_and_port.strip_prefix('[') {
@@ -1154,9 +1158,9 @@ mod tests {
             "",
             "http://localhost:8080/v1",
             "http://[::1]:8080",
-            "http://user@host.example",
             "https://provider.example/v1",
             "HTTPS://provider.example",
+            "https://host.example/v1/@team",
         ] {
             assert!(super::valid_base_url(value));
         }
@@ -1169,6 +1173,8 @@ mod tests {
             "https://bad host/v1",
             "http://:80",
             "https://@",
+            "http://user@host.example",
+            "https://user:secret@host.example/v1",
             "http://[]:80",
             "http://host:abc",
             "http://host:70000",
