@@ -96,7 +96,7 @@ impl Settings {
         let base_url = base_url.trim();
         if !valid_base_url(base_url) {
             return Err(
-                "Use an http:// or https:// URL with a host and without a user name or password, or leave it empty.",
+                "Use an https:// URL (http:// only for this computer or your own network) with a host and without a user name or password, or leave it empty.",
             );
         }
         Ok((base_url.to_string(), model.trim().to_string()))
@@ -104,7 +104,10 @@ impl Settings {
 
     /// Whether the fields differ from what is saved, so closing would lose it.
     fn differs_from(&self, base_url: &str, api_key_typed: &str, model: &str, removal_marked: bool) -> bool {
-        self.base_url != base_url || self.model != model || !api_key_typed.trim().is_empty() || removal_marked
+        self.base_url.trim_end_matches('/') != base_url.trim().trim_end_matches('/')
+            || self.model.trim() != model.trim()
+            || !api_key_typed.trim().is_empty()
+            || removal_marked
     }
 }
 
@@ -189,10 +192,30 @@ fn valid_base_url(value: &str) -> bool {
         || after_host
             .strip_prefix(':')
             .is_some_and(|port| port.parse::<u16>().is_ok());
-    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-        && !host.is_empty()
-        && port_ok
-        && !value.chars().any(char::is_whitespace)
+    let scheme_ok = if scheme.eq_ignore_ascii_case("https") {
+        true
+    } else if scheme.eq_ignore_ascii_case("http") {
+        http_host_allowed(host)
+    } else {
+        false
+    };
+    scheme_ok && !host.is_empty() && port_ok && !value.chars().any(char::is_whitespace)
+}
+
+/// Plain HTTP is only safe on this computer or the user's own network.
+fn http_host_allowed(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
+        return true;
+    }
+    if let Ok(ipv4) = host.parse::<std::net::Ipv4Addr>() {
+        return ipv4.is_loopback() || ipv4.is_private() || ipv4.is_link_local();
+    }
+    if let Ok(ipv6) = host.parse::<std::net::Ipv6Addr>() {
+        let first = ipv6.segments()[0];
+        return ipv6.is_loopback() || (first & 0xfe00) == 0xfc00;
+    }
+    false
 }
 
 struct SettingsView {
@@ -1234,6 +1257,17 @@ mod tests {
     }
 
     #[test]
+    fn trimmed_and_trailing_slash_url_do_not_count_as_draft() {
+        let saved = Settings {
+            base_url: "https://a".to_string(),
+            model: "m".to_string(),
+            key: super::store::KeyState::None,
+        };
+        assert!(!saved.differs_from("https://a/ ", "", " m ", false));
+        assert!(saved.differs_from("https://b", "", "m", false));
+    }
+
+    #[test]
     fn a_typed_key_wins_over_removal_and_nothing_typed_keeps_it() {
         use super::store::KeyChange;
         let KeyChange::Replace(key) = pick_key_change(" abc ", true) else {
@@ -1280,8 +1314,16 @@ mod tests {
             "https://provider.example/v1",
             "HTTPS://provider.example",
             "https://host.example/v1/@team",
+            "http://127.0.0.1:11434",
+            "http://192.168.1.5:11434/v1",
+            "http://10.0.0.2",
+            "http://172.20.0.1",
+            "http://myhost.local",
+            "http://[fd12::1]:8080",
+            "https://example.com",
+            "HTTP://LOCALHOST:8080",
         ] {
-            assert!(super::valid_base_url(value));
+            assert!(super::valid_base_url(value), "{value}");
         }
         for value in [
             "provider.example",
@@ -1299,8 +1341,15 @@ mod tests {
             "http://host:abc",
             "http://host:70000",
             "http://[::1]junk",
+            "http://example.com",
+            "http://8.8.8.8",
+            "http://172.32.0.1",
+            "http://192.169.0.1",
+            "http://localhost.evil.com",
+            "http://127.0.0.1.evil.com",
+            "http://[2001:db8::1]",
         ] {
-            assert!(!super::valid_base_url(value));
+            assert!(!super::valid_base_url(value), "{value}");
         }
     }
 }
