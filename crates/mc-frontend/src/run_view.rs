@@ -28,8 +28,8 @@ pub(crate) fn copy_button(
     window: &mut Window,
     cx: &mut gpui_kit::App,
 ) -> Button {
-    let copied = window.use_keyed_state(SharedString::from(format!("{id}-copied")), cx, |_, _| false);
-    let done = *copied.read(cx);
+    let copied = window.use_keyed_state(SharedString::from(format!("{id}-copied")), cx, |_, _| (0u64, false));
+    let (_click, done) = *copied.read(cx);
     Button::new(id)
         .ghost()
         .h(px(control::ROW))
@@ -49,16 +49,20 @@ pub(crate) fn copy_button(
         )
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(value.to_string()));
-            copied.update(cx, |copied, cx| {
-                *copied = true;
+            let click = copied.update(cx, |copied, cx| {
+                copied.0 += 1;
+                copied.1 = true;
                 cx.notify();
+                copied.0
             });
             let copied = copied.clone();
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(Duration::from_millis(COPIED_MS)).await;
                 copied.update(cx, |copied, cx| {
-                    *copied = false;
-                    cx.notify();
+                    if copied.0 == click {
+                        copied.1 = false;
+                        cx.notify();
+                    }
                 });
             })
             .detach();
