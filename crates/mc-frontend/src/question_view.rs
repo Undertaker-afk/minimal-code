@@ -1,4 +1,4 @@
-//! The agent's questions (`ask`). The run waits for the answer, so a pending
+﻿//! The agent's questions (`ask`). The run waits for the answer, so a pending
 //! request always has a card. A request's questions are answered one by one:
 //! with an option button, or by typing in the input field.
 
@@ -24,6 +24,14 @@ pub enum Answer {
 impl Chat {
     pub fn pending_question(&self) -> Option<&QuestionPrompt> {
         self.view.questions.iter().find(|prompt| prompt.outcome.is_none())
+    }
+
+    fn restore_answers(&mut self, id: QuestionId, answers: Vec<String>) {
+        let mut answers = answers;
+        answers.pop();
+        if !answers.is_empty() {
+            self.answers = Some((id, answers));
+        }
     }
 
     /// How many questions of `request` have an answer already.
@@ -66,9 +74,11 @@ impl App {
             None | Some(Answer::NotAnOption) => false,
             Some(Answer::Next) => true,
             Some(Answer::Complete(id, answers)) => {
-                match chat.session.as_ref().map(|s| s.answer_question(id, answers)) {
+                match chat.session.as_ref().map(|s| s.answer_question(id, answers.clone())) {
                     Some(Err(error)) => {
-                        self.session_notice(chat_id, &format!("The answer was not accepted: {error}"), cx);
+                        let message = format!("The answer was not accepted: {error}");
+                        chat.restore_answers(id, answers);
+                        self.session_notice(chat_id, &message, cx);
                         false
                     }
                     _ => true,
@@ -139,5 +149,19 @@ impl App {
         } else {
             "Choose an answer, or press Stop to end the run."
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::chat::Chat;
+    use mc_runtime::QuestionId;
+
+    #[test]
+    fn restore_answers_keeps_earlier_answers() {
+        let mut chat = Chat::titled("t");
+        let id = QuestionId(1);
+        chat.restore_answers(id, vec!["a".to_owned(), "b".to_owned()]);
+        assert_eq!(chat.answers, Some((id, vec!["a".to_owned()])));
     }
 }
