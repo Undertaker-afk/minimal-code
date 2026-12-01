@@ -394,7 +394,13 @@ impl SettingsView {
                     Err(message) => {
                         // The draft, with a typed key, stays for another try.
                         if let Some(connection) = stored {
-                            this.app.update(cx, |app, _| app.settings = connection.into());
+                            let settings = Settings::from(connection);
+                            // A failed save may already have removed the old key.
+                            this.removal_marked &= settings.key == store::KeyState::Saved;
+                            let placeholder = key_placeholder(&settings.key);
+                            this.api_key
+                                .update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+                            this.app.update(cx, |app, _| app.settings = settings);
                         }
                         this.error = Some(message.into());
                         cx.notify();

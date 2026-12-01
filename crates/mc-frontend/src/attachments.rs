@@ -31,6 +31,18 @@ pub fn file_name(path: &Path) -> String {
 }
 
 /// A pasted picture's name; `index` counts the draft's pictures from zero.
+/// Why a session would refuse this prompt, if that is already certain.
+pub fn refusal(root: Option<&Path>, paths: &[PathBuf]) -> Option<String> {
+    let Some(root) = root else {
+        return Some("Choose a project folder first.".to_owned());
+    };
+    let outside = paths.iter().find(|path| !path.starts_with(root))?;
+    Some(format!(
+        "{} is outside the project folder. Remove it or copy it into the project.",
+        file_name(outside)
+    ))
+}
+
 /// The prompt as the session takes it: the text, then files and pasted pictures.
 /// Paths inside the project become relative; the backend refuses all others.
 pub fn inputs(text: &str, root: Option<&Path>, paths: &[PathBuf], images: &[gpui_kit::Image]) -> Vec<UserInput> {
@@ -391,5 +403,29 @@ mod tests {
     #[test]
     fn chips_show_the_name_without_folders() {
         assert_eq!(file_name(&PathBuf::from("src/main.rs")), "main.rs");
+    }
+
+    #[test]
+    fn the_prompt_keeps_order_and_names_project_files_relative_to_the_project() {
+        use mc_runtime::UserInput;
+        let root = std::path::Path::new("project");
+        let paths = [root.join("src").join("main.rs"), root.join("Shot.PNG")];
+        let picture = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, vec![1, 2, 3]);
+        let inputs = super::inputs("look", Some(root), &paths, &[picture]);
+        assert!(matches!(&inputs[0], UserInput::Text(text) if text == "look"));
+        assert!(matches!(&inputs[1], UserInput::File { path } if path == "src/main.rs"));
+        assert!(matches!(&inputs[2], UserInput::Image { path } if path == "Shot.PNG"));
+        assert!(matches!(&inputs[3], UserInput::ImageBytes { bytes, .. } if bytes == &[1, 2, 3]));
+        assert_eq!(inputs.len(), 4);
+        assert!(super::inputs("", Some(root), &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn a_missing_folder_or_a_file_outside_it_is_refused_before_sending() {
+        let root = std::path::Path::new("project");
+        assert!(super::refusal(None, &[]).is_some());
+        assert_eq!(super::refusal(Some(root), &[root.join("a.rs")]), None);
+        let reason = super::refusal(Some(root), &["elsewhere/key.txt".into()]).unwrap();
+        assert!(reason.starts_with("key.txt is outside"), "{reason}");
     }
 }

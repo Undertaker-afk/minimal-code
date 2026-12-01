@@ -32,6 +32,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use chat::{ChatId, ChatStatus, Chats};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
     ActiveTheme, Icon, IconName, Sizable as _, ThemeMode, TitleBar, WindowExt,
     button::{Button, ButtonVariants},
@@ -277,9 +278,19 @@ impl App {
             .chain((0..draft.images.len()).map(attachments::image_name))
             .collect();
         let (paths, images) = (draft.attachments.clone(), draft.images.clone());
+        // Refused here, while the draft still holds everything.
+        let session_to_open =
+            self.settings_store.is_some() && self.chats.active().is_none_or(|chat| chat.session.is_none());
+        let root = match self.chats.active() {
+            Some(chat) => chat.project_folder.clone(),
+            None => self.chats.new_project_folder.clone(),
+        };
+        let live = session_to_open || self.chats.active().is_some_and(|chat| chat.session.is_some());
+        if live && let Some(reason) = attachments::refusal(root.as_deref(), &paths) {
+            return window.push_notification(Notification::new().message(reason), cx);
+        }
         if self.chats.send(&text, files) {
             if let Some(chat) = self.chats.active() {
-                let root = chat.project_folder.clone();
                 let inputs = attachments::inputs(text.trim(), root.as_deref(), &paths, &images);
                 self.deliver(chat.id(), inputs, cx);
             }
@@ -297,6 +308,11 @@ impl App {
         };
         if text.trim().is_empty() {
             return;
+        }
+        let draft = self.chats.draft();
+        if !draft.attachments.is_empty() || !draft.images.is_empty() {
+            let note = "Only the text is added to the running reply. Attachments stay for your next message.";
+            window.push_notification(Notification::new().message(note), cx);
         }
         match session.steer(text.trim()) {
             Ok(_) => {
