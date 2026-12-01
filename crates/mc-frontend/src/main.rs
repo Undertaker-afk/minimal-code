@@ -143,6 +143,10 @@ fn palette_item(
 
 struct App {
     settings: settings::Settings,
+    /// Where settings are saved; `None` in demo runs, which keep them in memory.
+    settings_store: Option<mc_runtime::RuntimeSettings>,
+    /// Why the saved settings could not be loaded.
+    settings_error: Option<SharedString>,
     /// Applies at once, like the theme.
     send_key: shortcuts::SendKey,
     chats: Chats,
@@ -199,6 +203,8 @@ impl App {
         .detach();
         let mut app = Self {
             settings: settings::Settings::default(),
+            settings_store: None,
+            settings_error: None,
             send_key: shortcuts::SendKey::default(),
             chats,
             prompt,
@@ -729,6 +735,9 @@ fn main() {
             }
             let app = cx.new(|cx| {
                 let mut app = App::new(chats, window, cx);
+                if !mock && !scripted {
+                    app.load_settings();
+                }
                 if scripted {
                     // Added last, so it is the open chat.
                     app.open_scripted_chat(cx);

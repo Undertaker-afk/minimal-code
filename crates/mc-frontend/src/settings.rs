@@ -1,3 +1,4 @@
+#![allow(clippy::type_complexity)]
 //! Settings for the current run. Provider values are only applied on Save.
 
 mod catalog;
@@ -16,6 +17,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use mc_runtime::SecretString;
 
 use crate::App;
 use crate::shortcuts::SendKey;
@@ -35,31 +37,56 @@ const PROVIDER_SECTION: &str = "Provider connection";
 const SEND_KEY: &str = "Send message with";
 const CHAT_SECTION: &str = "Message input";
 
+fn pick_key_change(api_key_typed: &str, removal_marked: bool) -> store::KeyChange {
+    let trimmed = api_key_typed.trim();
+    if !trimmed.is_empty() {
+        store::KeyChange::Replace(SecretString::new(trimmed.to_string()))
+    } else if removal_marked {
+        store::KeyChange::Remove
+    } else {
+        store::KeyChange::Keep
+    }
+}
+
 // No Debug: the key must not end up in a log.
-#[derive(Default, PartialEq)]
+#[derive(Default, PartialEq, Clone)]
 pub(crate) struct Settings {
     base_url: String,
-    api_key: String,
     model: String,
+    key: store::KeyState,
+}
+
+impl From<store::Connection> for Settings {
+    fn from(connection: store::Connection) -> Self {
+        Self {
+            base_url: connection.base_url,
+            model: connection.model,
+            key: connection.key,
+        }
+    }
+}
+
+/// The key field never holds a saved key; the placeholder says there is one.
+fn key_placeholder(key: &store::KeyState) -> &'static str {
+    match key {
+        store::KeyState::Saved => "Saved. Type to replace.",
+        _ => "",
+    }
 }
 
 impl Settings {
     /// What Save keeps: trimmed values with a usable base URL.
-    fn cleaned(base_url: &str, api_key: &str, model: &str) -> Result<Self, &'static str> {
+    fn cleaned(base_url: &str, model: &str) -> Result<(String, String), &'static str> {
         let base_url = base_url.trim();
         if !valid_base_url(base_url) {
             return Err("Use an http:// or https:// URL with a host, or leave it empty.");
         }
-        Ok(Self {
-            base_url: base_url.into(),
-            api_key: api_key.trim().into(),
-            model: model.trim().into(),
-        })
+        Ok((base_url.to_string(), model.trim().to_string()))
     }
 
     /// Whether the fields differ from what is saved, so closing would lose it.
-    fn differs_from(&self, base_url: &str, api_key: &str, model: &str) -> bool {
-        self.base_url != base_url || self.api_key != api_key || self.model != model
+    fn differs_from(&self, base_url: &str, api_key_typed: &str, model: &str, removal_marked: bool) -> bool {
+        self.base_url != base_url || self.model != model || !api_key_typed.trim().is_empty() || removal_marked
     }
 }
 
@@ -148,9 +175,13 @@ struct SettingsView {
     api_key: Entity<InputState>,
     model: Entity<InputState>,
     revealed: bool,
-    error: Option<&'static str>,
+    url_error: Option<SharedString>,
+    /// A failed load or save.
+    error: Option<SharedString>,
     /// A close was refused because of an unsaved draft.
     close_blocked: bool,
+    saving: bool,
+    removal_marked: bool,
     /// Created once the catalog is loaded.
     provider_select: Option<Entity<SelectState<SearchableVec<ProviderItem>>>>,
     model_select: Option<Entity<SelectState<SearchableVec<ModelItem>>>>,
@@ -255,12 +286,16 @@ impl SettingsView {
             &self.base_url.read(cx).value(),
             &self.api_key.read(cx).value(),
             &self.model.read(cx).value(),
+            self.removal_marked,
         )
     }
 
     /// An unsaved draft keeps the window open. The bar at the bottom, which is
     /// always in view, then asks to save or discard it.
     fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.saving {
+            return false;
+        }
         if !self.is_dirty(cx) {
             return true;
         }
@@ -269,22 +304,27 @@ impl SettingsView {
         false
     }
 
-    fn set_fields(&mut self, values: [String; 3], window: &mut Window, cx: &mut Context<Self>) {
-        for (input, value) in [&self.base_url, &self.api_key, &self.model].into_iter().zip(values) {
-            input.update(cx, |state, cx| state.set_value(value, window, cx));
-        }
+    fn set_fields(&mut self, base_url: String, model: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.base_url
+            .update(cx, |state, cx| state.set_value(base_url, window, cx));
+        self.model.update(cx, |state, cx| state.set_value(model, window, cx));
+        self.api_key.update(cx, |state, cx| state.set_value("", window, cx));
+        let placeholder = key_placeholder(&self.app.read(cx).settings.key);
+        self.api_key
+            .update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
         self.close_blocked = false;
+        self.url_error = None;
         self.error = None;
         self.revealed = false;
         self.key_cleared = false;
+        self.removal_marked = false;
         self.api_key.update(cx, |state, cx| state.set_masked(true, window, cx));
         cx.notify();
     }
 
     fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let saved = &self.app.read(cx).settings;
-        let values = [saved.base_url.clone(), saved.api_key.clone(), saved.model.clone()];
-        self.set_fields(values, window, cx);
+        let saved = self.app.read(cx).settings.clone();
+        self.set_fields(saved.base_url.clone(), saved.model.clone(), window, cx);
         // The picks belonged to the draft.
         self.pick = None;
         self.model_select = None;
@@ -294,41 +334,86 @@ impl SettingsView {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let cleaned = Settings::cleaned(
-            &self.base_url.read(cx).value(),
-            &self.api_key.read(cx).value(),
-            &self.model.read(cx).value(),
-        );
-        match cleaned {
+        if self.saving {
+            return;
+        }
+        let (base_url, model) = match Settings::cleaned(&self.base_url.read(cx).value(), &self.model.read(cx).value()) {
             Err(message) => {
                 // Show the URL row with its error, wherever Save was pressed.
-                self.error = Some(message);
+                self.url_error = Some(message.into());
                 self.category = Category::Providers;
                 self.search.update(cx, |search, cx| search.set_value("", window, cx));
                 self.scroll.set_offset(point(px(0.), px(0.)));
                 cx.notify();
+                return;
             }
-            Ok(settings) => {
-                let values = [
-                    settings.base_url.clone(),
-                    settings.api_key.clone(),
-                    settings.model.clone(),
-                ];
-                self.app.update(cx, |app, _| app.settings = settings);
-                self.set_fields(values, window, cx);
-            }
-        }
+            Ok(cleaned) => cleaned,
+        };
+        let change = pick_key_change(&self.api_key.read(cx).value(), self.removal_marked);
+        let Some(settings_store) = self.app.read(cx).settings_store.clone() else {
+            // Demo runs keep the draft in memory and drop a typed key.
+            let settings = Settings {
+                base_url,
+                model,
+                key: store::KeyState::None,
+            };
+            self.saved(settings, window, cx);
+            return;
+        };
+        self.saving = true;
+        self.error = None;
+        cx.notify();
+        // The keychain and the settings file block. After a failure the old key
+        // may already be gone, so read back what is really stored.
+        let task = cx.background_spawn(async move {
+            let result = store::save(&settings_store, &base_url, &model, change);
+            let stored = match &result {
+                Ok(_) => None,
+                Err(_) => store::load(&settings_store).ok(),
+            };
+            (result, stored)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (result, stored) = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.saving = false;
+                match result {
+                    Ok(connection) => this.saved(connection.into(), window, cx),
+                    Err(message) => {
+                        // The draft, with a typed key, stays for another try.
+                        if let Some(connection) = stored {
+                            this.app.update(cx, |app, _| app.settings = connection.into());
+                        }
+                        this.error = Some(message.into());
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn saved(&mut self, settings: Settings, window: &mut Window, cx: &mut Context<Self>) {
+        let (base_url, model) = (settings.base_url.clone(), settings.model.clone());
+        self.app.update(cx, |app, _| {
+            app.settings = settings;
+            app.settings_error = None;
+        });
+        self.set_fields(base_url, model, window, cx);
     }
 
     /// Save and Discard stay in view while there is a draft or an error.
     fn draft_bar(&self, dirty: bool, cx: &mut Context<Self>) -> Option<Div> {
         let colors = palette(cx);
-        let message = match (self.error, self.close_blocked) {
-            (Some(_), _) => "Check the provider base URL.",
-            (None, true) => "Save or discard your changes before closing.",
-            (None, false) => "Unsaved provider changes.",
+        let failed = self.url_error.is_some() || self.error.is_some();
+        let message: SharedString = match (&self.url_error, &self.error) {
+            _ if self.saving => "Saving…".into(),
+            (Some(_), _) => "Check the provider base URL.".into(),
+            (None, Some(error)) => error.clone(),
+            _ if self.close_blocked => "Save or discard your changes before closing.".into(),
+            _ => "Unsaved provider changes.".into(),
         };
-        dirty.then(|| {
+        (dirty || failed).then(|| {
             div()
                 .flex()
                 .flex_shrink_0()
@@ -347,7 +432,7 @@ impl SettingsView {
                         .items_center()
                         .gap(px(space::S2))
                         .text_size(px(text::SM))
-                        .when(self.error.is_some() || self.close_blocked, |this| {
+                        .when(failed || self.close_blocked, |this| {
                             this.font_weight(FontWeight::BOLD)
                                 .child(Icon::new(IconName::CircleAlert).size(px(control::ICON)))
                         })
@@ -359,6 +444,7 @@ impl SettingsView {
                         .h(px(control::ROW))
                         .px(px(space::S4))
                         .label("Discard")
+                        .disabled(self.saving)
                         .on_click(cx.listener(|this, _, window, cx| this.discard(window, cx))),
                 )
                 .child(
@@ -366,7 +452,8 @@ impl SettingsView {
                         .primary()
                         .h(px(control::ROW))
                         .px(px(space::S4))
-                        .label("Save")
+                        .label(if self.saving { "Saving…" } else { "Save" })
+                        .disabled(self.saving)
                         .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                 )
         })
@@ -596,25 +683,37 @@ impl SettingsView {
 
     fn providers(&self, query: &str, narrow: bool, cx: &mut Context<Self>) -> Div {
         let colors = palette(cx);
-        let key_note = if self.key_cleared && self.api_key.read(cx).value().is_empty() {
-            "Cleared because the provider changed."
-        } else {
-            "Optional credential for the provider."
+        let saved = &self.app.read(cx).settings;
+        let has_saved_key = saved.key == store::KeyState::Saved;
+        let url_changed =
+            self.base_url.read(cx).value().trim().trim_end_matches('/') != saved.base_url.trim_end_matches('/');
+        let key_typed = !self.api_key.read(cx).value().trim().is_empty();
+        let key_note: SharedString = match &saved.key {
+            _ if key_typed => "Replaces the key when you save.".into(),
+            store::KeyState::Unavailable(reason) => format!("The system keychain is unavailable: {reason}").into(),
+            store::KeyState::Saved if self.removal_marked => "The key will be removed when you save.".into(),
+            store::KeyState::Saved if url_changed => {
+                "Saving a new URL removes the saved key. Type the key again.".into()
+            }
+            store::KeyState::Saved => "A key is saved in the system keychain.".into(),
+            store::KeyState::None if self.key_cleared => "Cleared because the provider changed.".into(),
+            store::KeyState::None => "Optional credential for the provider.".into(),
         };
+        let removal_label = if self.removal_marked { "Keep key" } else { "Remove key" };
         let mut rows = self.catalog_rows(cx);
         rows.extend([
             (
                 BASE_URL,
-                self.error
-                    .unwrap_or("The HTTP or HTTPS endpoint for your provider.")
-                    .into(),
+                self.url_error
+                    .clone()
+                    .unwrap_or_else(|| "The HTTP or HTTPS endpoint for your provider.".into()),
                 input(BASE_URL, &self.base_url, colors)
                     .content_type(InputContentType::Url)
                     .into_any_element(),
             ),
             (
                 API_KEY,
-                key_note.into(),
+                key_note,
                 div()
                     .flex()
                     .items_center()
@@ -639,6 +738,21 @@ impl SettingsView {
                                 cx.notify();
                             })),
                     )
+                    .when(has_saved_key, |this| {
+                        this.child(
+                            Button::new("remove-api-key")
+                                .outline()
+                                .h(px(control::ROW))
+                                .flex_shrink_0()
+                                .label(removal_label)
+                                .disabled(self.saving)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.removal_marked = !this.removal_marked;
+                                    this.api_key.update(cx, |state, cx| state.set_value("", window, cx));
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .into_any_element(),
             ),
             (
@@ -661,8 +775,7 @@ impl SettingsView {
 
         section(PROVIDER_SECTION, colors)
             .child(div().px(px(space::S4)).child(caption(
-                "Nothing is stored on disk. No backend is connected. Opening this page loads the public \
-                         Models.dev catalog once; nothing about you is sent.",
+                "The URL and model are saved to your user settings; the key goes to the system keychain. Opening this page loads the public Models.dev catalog once; nothing about you is sent.",
                 colors,
             )))
             .child(card)
@@ -853,6 +966,18 @@ impl Render for SettingsView {
 }
 
 impl App {
+    /// Reads the saved connection once at startup; demo runs never call this,
+    /// so they cannot touch the real profile. It blocks on purpose: the app must
+    /// not offer to save over values it has not read yet.
+    pub(crate) fn load_settings(&mut self) {
+        let settings_store = mc_runtime::RuntimeSettings::platform();
+        match store::load(&settings_store) {
+            Ok(connection) => self.settings = connection.into(),
+            Err(message) => self.settings_error = Some(format!("Settings could not be loaded: {message}").into()),
+        }
+        self.settings_store = Some(settings_store);
+    }
+
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.has_active_dialog(cx) {
             return;
@@ -861,11 +986,12 @@ impl App {
         let base_url = cx.new(|cx| InputState::new(window, cx).default_value(self.settings.base_url.clone()));
         let api_key = cx.new(|cx| {
             InputState::new(window, cx)
-                .default_value(self.settings.api_key.clone())
+                .placeholder(key_placeholder(&self.settings.key))
                 .masked(true)
         });
         let model = cx.new(|cx| InputState::new(window, cx).default_value(self.settings.model.clone()));
         let app = cx.entity();
+        let load_error = self.settings_error.clone();
         let view = cx.new(|cx: &mut Context<SettingsView>| {
             cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -876,7 +1002,7 @@ impl App {
             .detach();
             cx.subscribe(&base_url, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.error = None;
+                    this.url_error = None;
                     this.close_blocked = false;
                     cx.notify();
                 }
@@ -901,8 +1027,11 @@ impl App {
                 api_key,
                 model,
                 revealed: false,
-                error: None,
+                url_error: None,
+                error: load_error.clone(),
                 close_blocked: false,
+                saving: false,
+                removal_marked: false,
                 provider_select: None,
                 model_select: None,
                 pick: None,
@@ -937,7 +1066,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{API_KEY, Category, MODEL, Settings};
+    use super::{API_KEY, Category, MODEL, Settings, pick_key_change};
 
     #[test]
     fn headings_are_searchable_and_show_their_rows() {
@@ -948,23 +1077,30 @@ mod tests {
 
     #[test]
     fn save_trims_every_field_and_rejects_a_bad_url() {
-        let saved = Settings::cleaned(" https://provider.example/v1 ", " key \n", " model ").ok();
-        let expected = Settings {
-            base_url: "https://provider.example/v1".into(),
-            api_key: "key".into(),
-            model: "model".into(),
-        };
-        assert!(saved == Some(expected));
-        assert!(Settings::cleaned("provider.example", "key", "model").is_err());
+        let saved = Settings::cleaned(" https://provider.example/v1 ", " model ").ok();
+        assert_eq!(saved, Some(("https://provider.example/v1".into(), "model".into())));
+        assert!(Settings::cleaned("provider.example", "model").is_err());
     }
 
     #[test]
     fn only_a_changed_field_counts_as_a_draft() {
         let saved = Settings::default();
-        assert!(!saved.differs_from("", "", ""));
-        assert!(saved.differs_from("h", "", ""));
-        assert!(saved.differs_from("", "k", ""));
-        assert!(saved.differs_from("", "", "m"));
+        assert!(!saved.differs_from("", "", "", false));
+        assert!(saved.differs_from("h", "", "", false));
+        assert!(saved.differs_from("", "k", "", false));
+        assert!(saved.differs_from("", "", "m", false));
+        assert!(saved.differs_from("", "", "", true));
+    }
+
+    #[test]
+    fn a_typed_key_wins_over_removal_and_nothing_typed_keeps_it() {
+        use super::store::KeyChange;
+        let KeyChange::Replace(key) = pick_key_change(" abc ", true) else {
+            panic!("expected a replacement");
+        };
+        assert_eq!(key.expose(), "abc");
+        assert!(matches!(pick_key_change("  ", true), KeyChange::Remove));
+        assert!(matches!(pick_key_change("", false), KeyChange::Keep));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use mc_runtime::{CredentialStatus, RuntimeSettings, RuntimeSettingsError, SecretString, Settings, SettingsError};
+use mc_runtime::{CredentialStatus, RuntimeSettings, SecretString, Settings};
 
 /// UI-free connection state. Never holds the secret.
 #[derive(Clone, Debug, Default, PartialEq)]
