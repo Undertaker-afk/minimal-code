@@ -27,6 +27,9 @@ pub struct Palette {
     pub hover: Hsla,
     pub text: Hsla,
     pub text_muted: Hsla,
+    /// Links are the one blue in the otherwise neutral themes.
+    link: Hsla,
+    link_hover: Hsla,
     pub border: Hsla,
     pub border_strong: Hsla,
     shadow: Hsla,
@@ -46,6 +49,8 @@ const DARK: Palette = Palette {
     // Softer than white, so long reading does not glare.
     text: gray(0.87, 1.),
     text_muted: gray(0.68, 1.),
+    link: tone(0.5920, 0.9390, 0.6784),
+    link_hover: tone(0.5887, 0.9636, 0.7843),
     border: gray(1., 0.08),
     border_strong: gray(1., 0.35),
     shadow: gray(0., 1.),
@@ -64,6 +69,8 @@ const LIGHT: Palette = Palette {
     hover: gray(0.88, 1.),
     text: gray(0.085, 1.),
     text_muted: gray(0.34, 1.),
+    link: tone(0.6230, 0.7633, 0.4804),
+    link_hover: tone(0.6276, 0.7073, 0.4020),
     border: gray(0., 0.12),
     border_strong: gray(0., 0.43),
     shadow: gray(0., 0.12),
@@ -111,6 +118,8 @@ const SLOP: Palette = Palette {
     // #CBD5E1 for body text; headings are white.
     text: tone(0.5909, 0.2683, 0.8392),
     text_muted: tone(0.6094, 0.2162, 0.7098),
+    link: tone(0.5920, 0.9390, 0.6784),
+    link_hover: tone(0.5887, 0.9636, 0.7843),
     border: gray(1., 0.12),
     border_strong: Hsla {
         h: 0.7500,
@@ -351,7 +360,6 @@ fn apply_slop_tokens(theme: &mut Theme) {
     theme.radius_lg = px(ai::CARD_RADIUS);
     theme.caret = ai::LIGHT_VIOLET;
     theme.ring = ai::LIGHT_VIOLET;
-    theme.link = ai::LIGHT_VIOLET;
     theme.primary = ai::VIOLET;
     theme.primary_active = ai::VIOLET;
     theme.button_primary = ai::VIOLET;
@@ -431,9 +439,9 @@ fn apply_tokens(theme: &mut Theme, colors: &Palette) {
     theme.scrollbar_thumb = colors.border_strong;
     theme.scrollbar_thumb_hover = colors.text_muted;
 
-    theme.link = colors.text;
-    theme.link_active = colors.text_muted;
-    theme.link_hover = colors.text_muted;
+    theme.link = colors.link;
+    theme.link_active = colors.link_hover;
+    theme.link_hover = colors.link_hover;
     theme.table = colors.background;
     theme.table_even = colors.raised;
     theme.table_head = colors.raised;
@@ -500,6 +508,9 @@ mod tests {
             let selection = gray(p.selection.l * p.selection.a + p.raised.l * (1. - p.selection.a), 1.);
             for (fg, bg) in [
                 (p.text, p.background),
+                (p.link, p.background),
+                (p.link, p.raised),
+                (p.link_hover, p.background),
                 (p.text, selection),
                 (p.text_muted, p.surface),
                 (p.text_muted, p.raised),
