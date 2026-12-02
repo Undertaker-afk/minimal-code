@@ -711,6 +711,7 @@ fn pending_prompts_roundtrip_and_corrupt_values_are_typed_errors() {
             id: 4,
             call_id: "c2".into(),
             command: "cargo test".into(),
+            reason: None,
             cwd: PathBuf::from("/w"),
         },
     ];

@@ -364,6 +364,7 @@ pub struct ApprovalPrompt {
     pub run: RunId,
     pub call_id: String,
     pub command: String,
+    pub reason: Option<String>,
     pub cwd: PathBuf,
     pub outcome: Option<ApprovalOutcome>,
 }
@@ -1071,6 +1072,7 @@ fn upsert_approval(view: &mut ChatView, request: &ApprovalRequest) {
         run: request.run,
         call_id: request.call_id.clone(),
         command: request.command.clone(),
+        reason: request.reason.clone(),
         cwd: request.cwd.clone(),
         outcome: None,
     };
@@ -1124,6 +1126,7 @@ fn resolve_approval(view: &mut ChatView, run: RunId, id: ApprovalId, outcome: Ap
         run,
         call_id: String::new(),
         command: String::new(),
+        reason: None,
         cwd: PathBuf::new(),
         outcome: Some(outcome),
     });

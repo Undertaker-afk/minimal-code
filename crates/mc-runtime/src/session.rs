@@ -1347,7 +1347,8 @@ impl Session {
                     call_id,
                     command,
                     cwd,
-                } => session.shared.approvals.restore(run, id, call_id, command, cwd),
+                    reason,
+                } => session.shared.approvals.restore(run, id, call_id, command, cwd, reason),
             }
         }
         Ok((session, events))

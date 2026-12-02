@@ -466,6 +466,12 @@ fn run_call(id: &str, cmd: &str) -> Script {
         .stop(StopReason::ToolUse)
 }
 
+fn run_call_why(id: &str, cmd: &str, why: &str) -> Script {
+    Script::new()
+        .call(id, "run", &serde_json::json!({"cmd":cmd,"why":why}).to_string())
+        .stop(StopReason::ToolUse)
+}
+
 fn approving(scripts: Vec<Script>) -> Harness {
     harness_with(scripts, |config| config.approve_commands = true)
 }
@@ -509,7 +515,7 @@ fn no_requests(events: &[SessionEvent]) -> bool {
 #[test]
 fn approved_command_runs_once_with_full_request_identity() {
     let mut h = approving(vec![
-        run_call("r1", &marker_command("approved.txt")),
+        run_call_why("r1", &marker_command("approved.txt"), "  Checks the fix with tests.  "),
         Script::new().text("done").stop(StopReason::EndTurn),
     ]);
     let run = h.session.prompt("run it").unwrap();
@@ -517,6 +523,7 @@ fn approved_command_runs_once_with_full_request_identity() {
     assert_eq!(request.run, run);
     assert_eq!(request.call_id, "r1");
     assert_eq!(request.command, marker_command("approved.txt"));
+    assert_eq!(request.reason.as_deref(), Some("Checks the fix with tests."));
     assert!(
         !h.dir.path().join("approved.txt").exists(),
         "nothing runs before the answer"
@@ -543,6 +550,22 @@ fn approved_command_runs_once_with_full_request_identity() {
         Err(ApprovalError::AlreadyAnswered)
     );
     h.rt.block_on(h.session.shutdown());
+}
+
+#[test]
+fn blank_approval_reason_is_omitted() {
+    let mut h = approving(vec![
+        run_call_why("r1", "echo blank-reason", "  \t "),
+        Script::new().text("done").stop(StopReason::EndTurn),
+    ]);
+    let run = h.session.prompt("run it").unwrap();
+    let request = wait_for_request(&mut h);
+    assert_eq!(request.reason, None);
+    assert_eq!(
+        h.session.respond_approval(run, request.id, ApprovalDecision::Deny),
+        Ok(())
+    );
+    h.finish();
 }
 
 #[test]

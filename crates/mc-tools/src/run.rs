@@ -54,6 +54,17 @@ pub trait RunApproval: Send + Sync {
             RunResolution::Deny
         }
     }
+
+    /// Like [`resolve`](Self::resolve), with optional model supplied approval context.
+    async fn resolve_with_reason(
+        &self,
+        command: &str,
+        cwd: &Path,
+        call: &ToolCtx,
+        _why: Option<&str>,
+    ) -> RunResolution {
+        self.resolve(command, cwd, call).await
+    }
 }
 
 struct DenyCommands;
@@ -104,13 +115,14 @@ impl Tool for RunTool {
         "run"
     }
     fn description(&self) -> &str {
-        "Run an approved local developer command from the workspace root. Input: {cmd, timeout_ms?, bg?}. Commands require approval; output is shaped and capped."
+        "Run a local developer command. Input: {cmd, why?, timeout_ms?, bg?}. Commands need approval; output is capped."
     }
     fn schema(&self) -> Value {
         json!({"type":"object","properties":{
             "cmd":{"type":"string","minLength":1},
             "timeout_ms":{"type":"integer","minimum":0,"maximum":240000},
-            "bg":{"type":"boolean"}
+            "bg":{"type":"boolean"},
+            "why":{"type":"string"}
         },"required":["cmd"],"additionalProperties":false})
     }
 
@@ -129,7 +141,12 @@ impl Tool for RunTool {
             .and_then(|id| id.trim().parse::<u64>().ok())
             .map(JobId);
         let (command, edit_note) = if job.is_none() {
-            match self.approval.resolve(command, &self.root, &ctx).await {
+            let why = args
+                .get("why")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match self.approval.resolve_with_reason(command, &self.root, &ctx, why).await {
                 RunResolution::Deny => {
                     return ToolResult::error("command needs user approval before it can run")
                         .with_command(CommandResult::denied(started.elapsed()).with_executed(command));

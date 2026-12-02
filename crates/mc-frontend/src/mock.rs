@@ -101,6 +101,7 @@ impl Mock {
             run: self.run,
             call_id: id.to_owned(),
             command: command.to_owned(),
+            reason: None,
             cwd: PathBuf::from(folder),
         };
         let arguments = serde_json::json!({ "cmd": command }).to_string();

@@ -133,6 +133,8 @@ pub struct ApprovalRequest {
     pub call_id: String,
     /// The exact command string the `run` tool will execute.
     pub command: String,
+    /// Short explanation supplied by the model.
+    pub reason: Option<String>,
     /// Directory it will run in (the workspace root).
     pub cwd: PathBuf,
 }
@@ -190,6 +192,7 @@ struct Pending {
     call_id: String,
     cwd: PathBuf,
     command: String,
+    reason: Option<String>,
     reply: oneshot::Sender<RunResolution>,
 }
 
@@ -199,6 +202,7 @@ struct Restored {
     call_id: String,
     cwd: PathBuf,
     command: String,
+    reason: Option<String>,
     state: RestoredState,
 }
 
@@ -365,7 +369,15 @@ impl Approvals {
     }
 
     /// Re-shows an approval that was open when the snapshot was taken and announces it again.
-    pub(crate) fn restore(&self, run: RunId, id: ApprovalId, call_id: String, command: String, cwd: PathBuf) {
+    pub(crate) fn restore(
+        &self,
+        run: RunId,
+        id: ApprovalId,
+        call_id: String,
+        command: String,
+        cwd: PathBuf,
+        reason: Option<String>,
+    ) {
         let mut inner = self.lock();
         inner.next = inner.next.max(id);
         self.emit(SessionEvent::ApprovalRequested(ApprovalRequest {
@@ -373,6 +385,7 @@ impl Approvals {
             run,
             call_id: call_id.clone(),
             command: command.clone(),
+            reason: reason.clone(),
             cwd: cwd.clone(),
         }));
         inner.restored.insert(
@@ -382,6 +395,7 @@ impl Approvals {
                 call_id,
                 cwd,
                 command,
+                reason,
                 state: RestoredState::Open,
             },
         );
@@ -401,6 +415,7 @@ impl Approvals {
                         id: *id,
                         call_id: p.call_id.clone(),
                         command: p.command.clone(),
+                        reason: p.reason.clone(),
                         cwd: p.cwd.clone(),
                     },
                 )
@@ -418,6 +433,7 @@ impl Approvals {
                                 id: *id,
                                 call_id: r.call_id.clone(),
                                 command: r.command.clone(),
+                                reason: r.reason.clone(),
                                 cwd: r.cwd.clone(),
                             },
                         )
@@ -603,6 +619,7 @@ impl Approvals {
         call_id: &str,
         command: &str,
         cwd: &Path,
+        reason: Option<&str>,
     ) -> Option<(ApprovalId, oneshot::Receiver<RunResolution>)> {
         let mut inner = self.lock();
         let run = inner.run.filter(|_| !inner.closed)?;
@@ -614,6 +631,7 @@ impl Approvals {
             run,
             call_id: call_id.to_owned(),
             command: command.to_owned(),
+            reason: reason.map(str::to_owned),
             cwd: cwd.to_path_buf(),
         };
         // Nobody can answer if the event stream is gone; deny instead of waiting forever.
@@ -625,6 +643,7 @@ impl Approvals {
                 call_id: call_id.to_owned(),
                 cwd: cwd.to_path_buf(),
                 command: command.to_owned(),
+                reason: reason.map(str::to_owned),
                 reply,
             },
         );
@@ -653,17 +672,24 @@ impl RunApproval for Approvals {
     }
 
     async fn approve_call(&self, command: &str, cwd: &Path, call: &ToolCtx) -> bool {
-        matches!(self.resolve(command, cwd, call).await, RunResolution::Allow { .. })
+        matches!(
+            self.resolve_with_reason(command, cwd, call, None).await,
+            RunResolution::Allow { .. }
+        )
     }
 
     async fn resolve(&self, command: &str, cwd: &Path, call: &ToolCtx) -> RunResolution {
+        self.resolve_with_reason(command, cwd, call, None).await
+    }
+
+    async fn resolve_with_reason(&self, command: &str, cwd: &Path, call: &ToolCtx, why: Option<&str>) -> RunResolution {
         if self.is_allowlisted(command) {
             return RunResolution::Allow {
                 command: command.to_owned(),
                 note: None,
             };
         }
-        let Some((id, answer)) = self.open_request(&call.call_id, command, cwd) else {
+        let Some((id, answer)) = self.open_request(&call.call_id, command, cwd, why) else {
             return RunResolution::Deny;
         };
         let _guard = PendingGuard { approvals: self, id };

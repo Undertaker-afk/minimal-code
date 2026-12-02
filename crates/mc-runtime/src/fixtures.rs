@@ -119,6 +119,7 @@ fn tool_turn(
             run: RUN_ID,
             call_id: id.to_owned(),
             command: RUN_COMMAND.to_owned(),
+            reason: None,
             cwd: PathBuf::from("."),
         }));
         events.push(state(RunState::AwaitingApproval));

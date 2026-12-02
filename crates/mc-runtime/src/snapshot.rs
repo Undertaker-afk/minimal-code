@@ -191,6 +191,8 @@ pub enum PendingPrompt {
         id: u64,
         call_id: String,
         command: String,
+        #[serde(default)]
+        reason: Option<String>,
         cwd: PathBuf,
     },
 }
@@ -740,6 +742,7 @@ mod tests {
                 id: 4,
                 call_id: "b".into(),
                 command: "ls".into(),
+                reason: None,
                 cwd: PathBuf::from("/w"),
             },
         ];
