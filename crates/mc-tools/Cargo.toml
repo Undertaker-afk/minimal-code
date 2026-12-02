@@ -12,6 +12,7 @@ mc-core = { path = "../mc-core" }
 mc-agent = { path = "../mc-agent" }
 mc-exec = { path = "../mc-exec" }
 mc-fs = { path = "../mc-fs" }
+mc-sandbox = { path = "../mc-sandbox", default-features = false }
 mc-shape = { path = "../mc-shape" }
 mc-search = { path = "../mc-search" }
 mc-store = { path = "../mc-store" }

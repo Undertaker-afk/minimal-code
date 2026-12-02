@@ -23,7 +23,7 @@ use mc_text::Eol;
 pub use diagnostics::anchor_diagnostics;
 pub use outline_syntax::SyntaxOutline;
 pub use read::read;
-pub use run::{RunApproval, RunResolution, RunTool, integrate_run_output, integrate_run_output_meta};
+pub use run::{RunApproval, RunResolution, RunSandbox, RunTool, integrate_run_output, integrate_run_output_meta};
 pub use search::search;
 pub use write::{write, write_request_path};
 

@@ -10,7 +10,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -30,6 +30,7 @@ pub struct Readers {
 enum Stdin {
     Pipe(std::process::ChildStdin),
     Pty(Box<dyn Write + Send>),
+    Sandbox(Box<dyn Write + Send>),
 }
 
 enum Kind {
@@ -38,6 +39,8 @@ enum Kind {
     #[cfg(windows)]
     Pipe(std::process::Child),
     Pty(Box<dyn portable_pty::Child + Send + Sync>),
+    /// A command inside the OS sandbox. The sandbox owns its process tree and kills it on `kill`.
+    Sandbox(Box<dyn mc_sandbox::SandboxChild>),
 }
 
 pub struct Process {
@@ -49,6 +52,8 @@ pub struct Process {
     #[cfg(windows)]
     job: Option<win32job::Job>,
     exited: Option<i32>,
+    /// Helper script of a sandboxed command, deleted when the process is dropped.
+    script: Option<PathBuf>,
 }
 
 pub struct SpawnArgs<'a> {
@@ -70,7 +75,7 @@ impl Process {
         };
         let result = match stdin {
             Stdin::Pipe(pipe) => pipe.write_all(bytes).and_then(|()| pipe.flush()),
-            Stdin::Pty(pipe) => pipe.write_all(bytes).and_then(|()| pipe.flush()),
+            Stdin::Pty(pipe) | Stdin::Sandbox(pipe) => pipe.write_all(bytes).and_then(|()| pipe.flush()),
         };
         match result {
             Ok(()) => Ok(()),
@@ -95,6 +100,18 @@ impl Process {
 
     fn kill_tree_inner(&mut self) -> io::Result<()> {
         if self.exited_now() {
+            return Ok(());
+        }
+        if matches!(self.kind, Kind::Sandbox(_)) {
+            // The sandbox has no console to send Ctrl-C to; it kills the whole tree.
+            self.hard_kill();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if self.exited_now() {
+                    return Ok(());
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
             return Ok(());
         }
         self.interrupt();
@@ -130,6 +147,7 @@ impl Process {
             #[cfg(windows)]
             Kind::Pipe(child) => child.try_wait()?.map(exit_code),
             Kind::Pty(child) => child.try_wait()?.map(|status| status.exit_code() as i32),
+            Kind::Sandbox(child) => child.try_wait()?,
         };
         if code.is_some() {
             self.exited = code;
@@ -148,6 +166,7 @@ impl Process {
             Kind::Pipe(_) => {
                 interrupt_console(self.pid);
             }
+            Kind::Sandbox(_) => {}
             Kind::Pty(_) => {
                 if let Some(Stdin::Pty(writer)) = self.stdin.as_mut() {
                     let _ = writer.write_all(&[0x03]);
@@ -181,6 +200,9 @@ impl Process {
                 interrupt_group(self.pid, libc::SIGKILL);
                 let _ = child.kill();
             }
+            Kind::Sandbox(child) => {
+                let _ = child.kill();
+            }
         }
     }
 }
@@ -188,7 +210,46 @@ impl Process {
 impl Drop for Process {
     fn drop(&mut self) {
         let _ = self.kill_tree();
+        if let Some(script) = self.script.take() {
+            let _ = std::fs::remove_file(script);
+        }
     }
+}
+
+/// Start `program` inside the OS sandbox. Pipes only: the sandbox has no portable PTY.
+pub fn spawn_sandboxed(
+    backend: &dyn mc_sandbox::SandboxBackend,
+    request: mc_sandbox::LaunchRequest<'_>,
+    script: Option<PathBuf>,
+) -> Result<(Process, Readers), crate::Error> {
+    let mut child = match backend.spawn(request) {
+        Ok(child) => child,
+        Err(err) => {
+            if let Some(script) = script {
+                let _ = std::fs::remove_file(script);
+            }
+            return Err(err.into());
+        }
+    };
+    let readers = Readers {
+        stdout: child.take_stdout(),
+        stderr: child.take_stderr(),
+    };
+    let stdin = child.take_stdin().map(Stdin::Sandbox);
+    let pid = child.id();
+    Ok((
+        Process {
+            pid,
+            kind: Kind::Sandbox(child),
+            stdin,
+            _master: None,
+            #[cfg(windows)]
+            job: None,
+            exited: None,
+            script,
+        },
+        readers,
+    ))
 }
 
 fn spawn_pipe(args: SpawnArgs<'_>) -> io::Result<(Process, Readers)> {
@@ -251,6 +312,7 @@ fn spawn_pipe_windows(mut command: Command) -> io::Result<(Process, Readers)> {
             _master: None,
             job: Some(job),
             exited: None,
+            script: None,
         },
         readers,
     ))
@@ -276,6 +338,7 @@ fn spawn_pipe_unix(command: Command) -> io::Result<(Process, Readers)> {
             stdin,
             _master: None,
             exited: None,
+            script: None,
         },
         readers,
     ))
@@ -335,6 +398,7 @@ fn spawn_pty(args: SpawnArgs<'_>) -> io::Result<(Process, Readers)> {
             #[cfg(windows)]
             job,
             exited: None,
+            script: None,
         },
         readers,
     ))

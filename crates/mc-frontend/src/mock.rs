@@ -103,6 +103,7 @@ impl Mock {
     pub(crate) fn approval_because(mut self, id: &str, command: &str, folder: &str, why: Option<&str>) -> Self {
         self.approvals += 1;
         let request = ApprovalRequest {
+            kind: mc_runtime::ApprovalKind::Command,
             id: self.approvals,
             run: self.run,
             call_id: id.to_owned(),

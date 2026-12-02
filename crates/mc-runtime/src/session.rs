@@ -1381,6 +1381,13 @@ impl Session {
             Arc::clone(&tracker),
             config.project_grants.clone(),
         ));
+        if let Some(sandbox) = &config.sandbox {
+            // Unknown hosts of sandboxed commands become network approvals of this session.
+            sandbox.set_asker(Arc::new(crate::approval::NetworkApprover::new(
+                Arc::clone(&approvals),
+                config.root.clone(),
+            )));
+        }
         let questions = Arc::new(Questions::new(events.clone(), Arc::clone(&tracker)));
         let policy = config
             .approve_commands
@@ -2003,6 +2010,20 @@ impl Session {
         self.shared.approvals.cancel_run(run);
         self.shared.questions.cancel_run(run);
         Ok(run)
+    }
+
+    /// The sandbox of this session: mode, honest [`Guarantee`](crate::Guarantee) (`jailed` or `rules_only`) and the
+    /// network policy. `None` for hosts built without settings (CLI, TUI), which run every command unsandboxed.
+    pub fn sandbox(&self) -> Option<Arc<crate::sandbox::SandboxControl>> {
+        self.shared.host.sandbox().cloned()
+    }
+
+    /// Overrides the sandbox mode for this session only (`None` restores the saved setting). A no-op without a
+    /// sandbox. Applies from the next command.
+    pub fn set_sandbox_mode(&self, mode: Option<mc_settings::SandboxMode>) {
+        if let Some(sandbox) = self.shared.host.sandbox() {
+            sandbox.set_session_mode(mode);
+        }
     }
 
     /// Answers the pending approval `approval` of `run` (from [`SessionEvent::ApprovalRequested`]). The first

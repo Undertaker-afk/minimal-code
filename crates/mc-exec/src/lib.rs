@@ -14,7 +14,7 @@ mod shell;
 
 pub use error::Error;
 pub use output::{Output, OutputLine, Stream};
-pub use session::{Config, Event, Outcome, Session};
+pub use session::{Config, Event, Outcome, SandboxLaunch, Session};
 pub use shell::{ShellInfo, ShellKind};
 
 use std::fmt;

@@ -1,0 +1,28 @@
+[package]
+name = "mc-sandbox"
+description = "OS sandbox for the run tool: network policy, ask hook, jailed/rules_only status, heel backend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["heel"]
+# The heel backend (AppContainer on Windows, Landlock + seccomp on Linux, sandbox-exec on macOS). Without it only
+# the policy engine and the backend trait are built, and sandboxed mode reports "unavailable".
+heel = ["dep:heel", "dep:dunce"]
+
+[dependencies]
+async-io = "2.6.0"
+async-lock = "3.5.0"
+async-trait = "0.1.89"
+blocking = "1.7.0"
+futures-lite = "2.6.1"
+heel = { version = "=0.10.7", default-features = false, optional = true }
+dunce = { version = "1.0.5", optional = true }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

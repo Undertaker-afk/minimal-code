@@ -18,6 +18,12 @@
 //!   project save leaves the request pending.
 //! * Plan mode still refuses `run` at dispatch, so it never reaches this module, and allowlisted commands keep
 //!   running without a prompt.
+//!
+//! A **network approval** (sandboxed mode, PLAN.md §19.3) shares the same events, ids and states: the sandbox policy
+//! asks, the session emits [`SessionEvent::ApprovalRequested`] with [`ApprovalRequest::kind`] set to
+//! [`ApprovalKind::Network`], and the connection waits for [`Session::respond_approval`] with a [`NetworkAnswer`]
+//! (allow once, always allow, deny, always deny). Unanswered requests are denied when the run is cancelled or ends,
+//! and by the sandbox policy's own timeout (default 120 s), which reports [`ApprovalOutcome::Cancelled`].
 
 use std::{
     collections::HashMap,
@@ -29,6 +35,7 @@ use std::{
 use async_trait::async_trait;
 use mc_agent::ToolCtx;
 use mc_tools::{RunApproval, RunResolution};
+use mc_sandbox::{NetworkAnswer, NetworkAsk, NetworkAsker};
 use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 use crate::host::{ProjectCommandStore, ProjectStoreError};
@@ -61,6 +68,9 @@ pub enum ApprovalReply {
     },
     /// Refuse it. Any draft edit is ignored.
     Deny,
+    /// The answer to a [`ApprovalKind::Network`] request. Answering a command with it is
+    /// [`ApprovalError::WrongKind`].
+    Network(NetworkAnswer),
 }
 
 impl ApprovalReply {
@@ -75,6 +85,12 @@ impl ApprovalReply {
     /// Refuse the request.
     pub fn deny() -> Self {
         Self::Deny
+    }
+}
+
+impl From<NetworkAnswer> for ApprovalReply {
+    fn from(answer: NetworkAnswer) -> Self {
+        Self::Network(answer)
     }
 }
 
@@ -123,9 +139,33 @@ pub enum ApprovalOutcome {
     Cancelled,
 }
 
+/// What an [`ApprovalRequest`] asks about.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ApprovalKind {
+    /// Run the command in `command`.
+    #[default]
+    Command,
+    /// A sandboxed command (`command`) wants to connect to an unlisted host. Answer with a [`NetworkAnswer`].
+    Network(NetworkTarget),
+}
+
+/// The destination of a [`ApprovalKind::Network`] request. HTTPS gives the host and port, never a URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetworkTarget {
+    /// Host name or IP literal, lowercase.
+    pub host: String,
+    /// Destination port.
+    pub port: u16,
+}
+
 /// A command waiting for the user. Display `command` and `cwd` verbatim.
+///
+/// For [`ApprovalKind::Network`], `command` is the sandboxed command that opened the connection, `reason` reads
+/// `network access to host:port`, and `cwd` is the workspace root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApprovalRequest {
+    /// Command approval or network approval.
+    pub kind: ApprovalKind,
     pub id: ApprovalId,
     /// The run that issued the command.
     pub run: RunId,
@@ -150,6 +190,8 @@ pub enum ApprovalError {
     AlreadyAnswered,
     /// The edited command was empty. The request is still pending.
     EmptyCommand,
+    /// A network answer was given to a command request, or an edited command to a network request.
+    WrongKind,
     /// `Remember::Project` was asked, but this session has no user settings to write.
     NotPersisted,
     /// The user settings document changed. Nothing was written and the request is still pending.
@@ -170,6 +212,7 @@ impl fmt::Display for ApprovalError {
             Self::Stale => f.write_str("the approval request is no longer pending"),
             Self::AlreadyAnswered => f.write_str("the approval request was already answered"),
             Self::EmptyCommand => f.write_str("the edited command is empty"),
+            Self::WrongKind => f.write_str("the reply does not fit this kind of approval request"),
             Self::NotPersisted => f.write_str("this session has no project allowlist to update"),
             Self::RevisionConflict { expected, actual } => {
                 write!(f, "stale settings revision: expected {expected}, found {actual}")
@@ -187,13 +230,20 @@ enum Settled {
     Cancelled,
 }
 
+/// How a pending request is answered.
+enum Responder {
+    Command(oneshot::Sender<RunResolution>),
+    Network(oneshot::Sender<NetworkAnswer>),
+}
+
 struct Pending {
     run: RunId,
     call_id: String,
     cwd: PathBuf,
     command: String,
     reason: Option<String>,
-    reply: oneshot::Sender<RunResolution>,
+    target: Option<NetworkTarget>,
+    reply: Responder,
 }
 
 /// An approval restored from a snapshot. No tool waits on it; the session continues in a new run.
@@ -381,6 +431,7 @@ impl Approvals {
         let mut inner = self.lock();
         inner.next = inner.next.max(id);
         self.emit(SessionEvent::ApprovalRequested(ApprovalRequest {
+            kind: ApprovalKind::Command,
             id,
             run,
             call_id: call_id.clone(),
@@ -407,6 +458,8 @@ impl Approvals {
         let mut found: Vec<(ApprovalId, PendingPrompt)> = inner
             .pending
             .iter()
+            // A connection cannot outlive a restart, so a network question is not snapshotted.
+            .filter(|(_, p)| p.target.is_none())
             .map(|(id, p)| {
                 (
                     *id,
@@ -526,12 +579,16 @@ impl Approvals {
         let requested = {
             let inner = self.lock();
             classify(&inner, run, id)?;
-            inner
-                .pending
-                .get(&id)
-                .map(|pending| pending.command.clone())
-                .ok_or(ApprovalError::Stale)?
+            let pending = inner.pending.get(&id).ok_or(ApprovalError::Stale)?;
+            if pending.target.is_some() {
+                drop(inner);
+                return self.respond_network(run, id, reply);
+            }
+            pending.command.clone()
         };
+        if matches!(reply, ApprovalReply::Network(_)) {
+            return Err(ApprovalError::WrongKind);
+        }
         let prepared = match self.prepare(&requested, reply) {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -545,7 +602,10 @@ impl Approvals {
         let Some(pending) = inner.pending.remove(&id) else {
             return Err(ApprovalError::Stale);
         };
-        if pending.reply.send(prepared.resolution.clone()).is_err() {
+        let Responder::Command(responder) = pending.reply else {
+            return Err(ApprovalError::WrongKind);
+        };
+        if responder.send(prepared.resolution.clone()).is_err() {
             // The tool future is already gone (cancelled); nobody will act on the answer.
             inner.settled.insert(id, Settled::Cancelled);
             self.settle(&inner, id, pending.run, ApprovalOutcome::Cancelled);
@@ -566,6 +626,44 @@ impl Approvals {
         Ok(())
     }
 
+    /// Answers a pending network request. A command-style reply maps onto the closest network answer so a front-end
+    /// that only knows allow and deny keeps working: allow is "allow once", `Remember::Project` is "always allow",
+    /// deny is "deny once". An edited command is [`ApprovalError::WrongKind`].
+    fn respond_network(&self, run: RunId, id: ApprovalId, reply: ApprovalReply) -> Result<(), ApprovalError> {
+        let answer = match reply {
+            ApprovalReply::Network(answer) => answer,
+            ApprovalReply::Deny => NetworkAnswer::DenyOnce,
+            ApprovalReply::Allow { command: Some(_), .. } => return Err(ApprovalError::WrongKind),
+            ApprovalReply::Allow {
+                remember: Remember::Project,
+                ..
+            } => NetworkAnswer::AllowAlways,
+            ApprovalReply::Allow { .. } => NetworkAnswer::AllowOnce,
+        };
+        let mut inner = self.lock();
+        classify(&inner, run, id)?;
+        let Some(pending) = inner.pending.remove(&id) else {
+            return Err(ApprovalError::Stale);
+        };
+        let Responder::Network(responder) = pending.reply else {
+            return Err(ApprovalError::WrongKind);
+        };
+        if responder.send(answer).is_err() {
+            // The connection already gave up (timeout or cancel); nobody will act on the answer.
+            inner.settled.insert(id, Settled::Cancelled);
+            self.settle(&inner, id, pending.run, ApprovalOutcome::Cancelled);
+            return Err(ApprovalError::Stale);
+        }
+        inner.settled.insert(id, Settled::Answered);
+        let outcome = if answer.allows() {
+            ApprovalOutcome::Allowed
+        } else {
+            ApprovalOutcome::Denied
+        };
+        self.settle(&inner, id, pending.run, outcome);
+        Ok(())
+    }
+
     /// Validate the reply and, for [`Remember::Project`], persist it. Does not settle the request.
     fn prepare(&self, requested: &str, reply: ApprovalReply) -> Result<Prepared, ApprovalError> {
         match reply {
@@ -573,6 +671,7 @@ impl Approvals {
                 resolution: RunResolution::Deny,
                 remember: false,
             }),
+            ApprovalReply::Network(_) => Err(ApprovalError::WrongKind),
             ApprovalReply::Allow { command, remember } => {
                 let executed = match command {
                     Some(edited) if edited.trim().is_empty() => return Err(ApprovalError::EmptyCommand),
@@ -627,6 +726,7 @@ impl Approvals {
         let id = inner.next;
         let (reply, answer) = oneshot::channel();
         let request = ApprovalRequest {
+            kind: ApprovalKind::Command,
             id,
             run,
             call_id: call_id.to_owned(),
@@ -644,11 +744,81 @@ impl Approvals {
                 cwd: cwd.to_path_buf(),
                 command: command.to_owned(),
                 reason: reason.map(str::to_owned),
-                reply,
+                target: None,
+                reply: Responder::Command(reply),
             },
         );
         self.pending_changed(&inner, run);
         Some((id, answer))
+    }
+
+    /// Registers a network request for the current run and announces it. `None` when the session is closed or
+    /// idle (no run to attach it to), or unobserved.
+    fn open_network_request(
+        &self,
+        ask: &NetworkAsk,
+        cwd: &Path,
+    ) -> Option<(ApprovalId, oneshot::Receiver<NetworkAnswer>)> {
+        let mut inner = self.lock();
+        let run = inner.run.filter(|_| !inner.closed)?;
+        inner.next += 1;
+        let id = inner.next;
+        let (reply, answer) = oneshot::channel();
+        let target = NetworkTarget {
+            host: ask.host.clone(),
+            port: ask.port,
+        };
+        let reason = format!("network access to {}:{}", ask.host, ask.port);
+        let call_id = ask.call_id.clone().unwrap_or_default();
+        let request = ApprovalRequest {
+            kind: ApprovalKind::Network(target.clone()),
+            id,
+            run,
+            call_id: call_id.clone(),
+            command: ask.command.clone(),
+            reason: Some(reason.clone()),
+            cwd: cwd.to_path_buf(),
+        };
+        self.events.send(SessionEvent::ApprovalRequested(request)).ok()?;
+        inner.pending.insert(
+            id,
+            Pending {
+                run,
+                call_id,
+                cwd: cwd.to_path_buf(),
+                command: ask.command.clone(),
+                reason: Some(reason),
+                target: Some(target),
+                reply: Responder::Network(reply),
+            },
+        );
+        self.pending_changed(&inner, run);
+        Some((id, answer))
+    }
+}
+
+/// The sandbox policy's way to ask the user: raises an [`ApprovalKind::Network`] request on the session.
+pub(crate) struct NetworkApprover {
+    approvals: Arc<Approvals>,
+    cwd: PathBuf,
+}
+
+impl NetworkApprover {
+    pub(crate) fn new(approvals: Arc<Approvals>, cwd: PathBuf) -> Self {
+        Self { approvals, cwd }
+    }
+}
+
+#[async_trait]
+impl NetworkAsker for NetworkApprover {
+    async fn ask(&self, ask: NetworkAsk) -> Option<NetworkAnswer> {
+        let (id, answer) = self.approvals.open_network_request(&ask, &self.cwd)?;
+        // Withdraws the request if this future is dropped (the policy's timeout, or the tool call ending).
+        let _guard = PendingGuard {
+            approvals: &self.approvals,
+            id,
+        };
+        answer.await.ok()
     }
 }
 
@@ -680,6 +850,10 @@ impl RunApproval for Approvals {
 
     async fn resolve(&self, command: &str, cwd: &Path, call: &ToolCtx) -> RunResolution {
         self.resolve_with_reason(command, cwd, call, None).await
+    }
+
+    fn run_scope(&self) -> Option<u64> {
+        self.lock().run
     }
 
     async fn resolve_with_reason(&self, command: &str, cwd: &Path, call: &ToolCtx, why: Option<&str>) -> RunResolution {

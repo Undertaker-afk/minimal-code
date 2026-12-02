@@ -32,6 +32,7 @@ mc-exec = { path = "../mc-exec" }
 mc-fs = { path = "../mc-fs" }
 mc-git = { path = "../mc-git" }
 mc-llm = { path = "../mc-llm" }
+mc-sandbox = { path = "../mc-sandbox" }
 mc-patch = { path = "../mc-patch" }
 mc-settings = { path = "../mc-settings" }
 mc-store = { path = "../mc-store" }

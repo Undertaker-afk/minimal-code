@@ -1,12 +1,14 @@
 //! Approved local command execution and bounded output (PLAN.md §7.5).
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use mc_agent::{CommandResult, Tool, ToolCtx, ToolResult};
-use mc_exec::{JobId, Outcome, Session};
+use mc_exec::{JobId, Outcome, SandboxLaunch, Session};
+use mc_sandbox::{LaunchContext, SandboxBackend};
 use serde_json::{Value, json};
 
 use crate::diagnostics::{anchor_diagnostics, normalize_workspace_paths, seen_line_count};
@@ -65,6 +67,20 @@ pub trait RunApproval: Send + Sync {
     ) -> RunResolution {
         self.resolve(command, cwd, call).await
     }
+
+    /// Identifier of the agent run this approval belongs to, when it has one. A sandboxed command's answers about
+    /// network hosts are remembered per run, and the question names it.
+    fn run_scope(&self) -> Option<u64> {
+        None
+    }
+}
+
+/// Decides, for each command, whether `run` executes inside an OS sandbox (PLAN.md §19.3).
+pub trait RunSandbox: Send + Sync {
+    /// `Ok(Some(backend))`: run the command inside it. `Ok(None)`: sandboxed mode is off; run as before.
+    /// `Err(reason)`: sandboxed mode is on but the sandbox cannot start. The command must fail with that reason and
+    /// must **not** run unsandboxed.
+    fn backend(&self) -> Result<Option<Arc<dyn SandboxBackend>>, String>;
 }
 
 struct DenyCommands;
@@ -82,6 +98,10 @@ pub struct RunTool {
     approval: Arc<dyn RunApproval>,
     /// Shared session store. The parent CLI registry decides whether to attach it.
     workspace: Option<Arc<Mutex<ToolContext>>>,
+    /// Where commands run. `None` always runs them unsandboxed, as the CLI and TUI do.
+    sandbox: Option<Arc<dyn RunSandbox>>,
+    /// The one-time note about the sandbox shell has been sent.
+    sandbox_noted: AtomicBool,
 }
 
 impl RunTool {
@@ -91,11 +111,19 @@ impl RunTool {
             session: Session::new()?,
             approval: Arc::new(DenyCommands),
             workspace: None,
+            sandbox: None,
+            sandbox_noted: AtomicBool::new(false),
         })
     }
 
     pub fn with_approval(mut self, approval: Arc<dyn RunApproval>) -> Self {
         self.approval = approval;
+        self
+    }
+
+    /// Run commands where `sandbox` says: inside the OS sandbox while sandboxed mode is on.
+    pub fn with_sandbox(mut self, sandbox: Arc<dyn RunSandbox>) -> Self {
+        self.sandbox = Some(sandbox);
         self
     }
 
@@ -163,6 +191,7 @@ impl Tool for RunTool {
             .min(MAX_TIMEOUT_MS);
         let background = args.get("bg").and_then(Value::as_bool).unwrap_or(false);
         let wait = Duration::from_millis(if background { timeout.min(1_000) } else { timeout });
+        let mut sandbox_note = None;
         let outcome = if let Some(id) = job {
             match self.session.wait(id, Some(wait)) {
                 Ok(outcome) => outcome,
@@ -172,8 +201,38 @@ impl Tool for RunTool {
                 }
             }
         } else {
-            match self.session.start(&command, &self.root, false, Some(wait), None) {
-                Ok(outcome) => outcome,
+            let backend = match self.sandbox.as_ref().map(|sandbox| sandbox.backend()).transpose() {
+                Ok(backend) => backend.flatten(),
+                Err(reason) => {
+                    // Sandboxed mode is on and the sandbox did not start: fail, never fall back.
+                    return ToolResult::error(format!("run failed: {reason}"))
+                        .with_command(CommandResult::launch_failed(started.elapsed()));
+                }
+            };
+            let started_in = match &backend {
+                Some(backend) => self.session.start_sandboxed(
+                    &command,
+                    &self.root,
+                    Some(wait),
+                    None,
+                    SandboxLaunch {
+                        backend: backend.as_ref(),
+                        context: LaunchContext {
+                            command: command.clone(),
+                            call_id: Some(ctx.call_id.clone()),
+                            scope: self.approval.run_scope(),
+                        },
+                    },
+                ),
+                None => self.session.start(&command, &self.root, false, Some(wait), None),
+            };
+            match started_in {
+                Ok(outcome) => {
+                    if backend.is_some() && !self.sandbox_noted.swap(true, Ordering::Relaxed) {
+                        sandbox_note = Some(sandbox_disclosure(&self.session));
+                    }
+                    outcome
+                }
                 Err(error) => {
                     return ToolResult::error(format!("run failed: {error}"))
                         .with_command(CommandResult::launch_failed(started.elapsed()));
@@ -221,11 +280,23 @@ impl Tool for RunTool {
         if let Some(note) = edit_note {
             result = result.with_system_note(note);
         }
+        if let Some(note) = sandbox_note {
+            result = result.with_system_note(note);
+        }
         if self.workspace.is_some() {
             result.ledger.seen_added = Some(seen_added);
         }
         result
     }
+}
+
+/// One line, sent once, telling the model what a sandboxed command can and cannot do.
+fn sandbox_disclosure(session: &Session) -> String {
+    format!(
+        "Commands now run in the OS sandbox ({}): the workspace is writable, the network goes through an allowlist \
+         proxy (HTTP(S)_PROXY is set; unknown hosts ask the user), and nothing else is reachable.",
+        session.sandbox_shell().summary()
+    )
 }
 
 /// Shape command output and anchor printed compiler source lines when `ctx` is set.

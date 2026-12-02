@@ -115,6 +115,7 @@ fn tool_turn(
     // The tool asks before the scheduler's ToolRunning is forwarded onto the session channel.
     if approval {
         events.push(SessionEvent::ApprovalRequested(ApprovalRequest {
+            kind: crate::ApprovalKind::Command,
             id: APPROVAL_ID,
             run: RUN_ID,
             call_id: id.to_owned(),

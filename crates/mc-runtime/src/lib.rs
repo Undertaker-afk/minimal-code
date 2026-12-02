@@ -34,6 +34,7 @@ pub mod patch_target;
 pub mod probe;
 pub mod provider;
 pub mod question;
+pub mod sandbox;
 pub mod session;
 pub mod settings;
 pub mod snapshot;
@@ -46,9 +47,12 @@ pub mod vault;
 mod worktree;
 
 pub use approval::{
-    ApprovalDecision, ApprovalError, ApprovalId, ApprovalOutcome, ApprovalReply, ApprovalRequest, Remember,
-    edited_command_note,
+    ApprovalDecision, ApprovalError, ApprovalId, ApprovalKind, ApprovalOutcome, ApprovalReply, ApprovalRequest,
+    NetworkTarget, Remember, edited_command_note,
 };
+pub use mc_sandbox::{DEFAULT_ALLOW as DEFAULT_NETWORK_ALLOW, Guarantee, NetworkAnswer};
+pub use mc_settings::SandboxMode;
+pub use sandbox::{SandboxControl, SandboxState, SandboxStatus};
 pub use catalog::{
     Catalog, CatalogError, CatalogFetcher, CatalogModel, EndpointForm, FetchPolicy, Known, ModelOrigin, ModelOverride,
     OpenAiApi, ProbeKey, ProtocolAdapter, RegistryError, ReqwestFetcher, adapter_for, build_provider,

@@ -154,6 +154,20 @@ impl Workspace {
         grants: ToolGrants,
         ask: Option<Arc<dyn AskResponder>>,
     ) -> Result<Self, String> {
+        Self::with_grants_sandboxed(root, approval, changes, checklist, grants, ask, None)
+    }
+
+    /// Like [`with_grants`](Self::with_grants), and `run` executes where `sandbox` says (inside the OS sandbox
+    /// while sandboxed mode is on). `None` runs every command unsandboxed.
+    pub(crate) fn with_grants_sandboxed(
+        root: &Path,
+        approval: Option<Arc<dyn RunApproval>>,
+        changes: Arc<Mutex<ChangeLog>>,
+        checklist: Arc<ChecklistBoard>,
+        grants: ToolGrants,
+        ask: Option<Arc<dyn AskResponder>>,
+        sandbox: Option<Arc<dyn mc_tools::RunSandbox>>,
+    ) -> Result<Self, String> {
         let fs = WorkspaceFs::new(root).map_err(|error| error.to_string())?;
         let mut tools_ctx = ToolContext::new(fs, Store::default());
         tools_ctx.outlines = Some(Box::new(SyntaxOutline::new()));
@@ -161,10 +175,13 @@ impl Workspace {
         let next_call = Arc::new(AtomicU64::new(0));
         let mut tools = ToolRegistry::new();
         if let Some(approval) = approval {
-            let run = RunTool::new(root)
+            let mut run = RunTool::new(root)
                 .map_err(|error| error.to_string())?
                 .with_approval(approval)
                 .with_workspace(tools_ctx.clone());
+            if let Some(sandbox) = sandbox {
+                run = run.with_sandbox(sandbox);
+            }
             tools.register(Arc::new(run)).map_err(|error| error.to_string())?;
         }
         for name in ["read", "search", "edit", "write"] {

@@ -22,8 +22,8 @@ use std::{
 
 use mc_settings::{
     CredentialError, CredentialRef, CredentialSource, CredentialStore, EffectiveSettings, Paths, ProjectDefaults,
-    ProviderDefinition, RetryPolicy, RetryPolicyOverrides, SecretString, SessionOverrides, Settings, SettingsError,
-    SettingsStore,
+    ProviderDefinition, RetryPolicy, RetryPolicyOverrides, SandboxMode, SecretString, SessionOverrides, Settings,
+    SettingsError, SettingsStore,
 };
 use mc_tokens::{ModelRegistry, ProviderAuth as RegistryAuth};
 
@@ -31,6 +31,7 @@ use crate::{
     host::{HostConfig, ProjectCommandStore, ProjectStoreError},
     provider::{ProviderFactory, provider_with_retry},
     retry::RetryHandle,
+    sandbox::{SandboxControl, SandboxHandle},
 };
 use mc_tokens::ProviderEntry;
 
@@ -92,6 +93,8 @@ pub struct RuntimeSettings {
     credentials: CredentialStore,
     /// Retry fields of the saved settings, shared with every provider built from them.
     retry: RetryHandle,
+    /// Sandbox fields of the saved settings, shared with every host built from them.
+    sandbox: SandboxHandle,
 }
 
 impl RuntimeSettings {
@@ -99,11 +102,13 @@ impl RuntimeSettings {
     pub fn new(paths: Paths, credentials: CredentialStore) -> Self {
         let store = SettingsStore::new(paths.config_file());
         let retry = RetryHandle::shared_for(&paths.config_file(), store.load().ok().as_ref());
+        let sandbox = SandboxHandle::shared_for(&paths.config_file(), store.load().ok().as_ref());
         Self {
             paths,
             store,
             credentials,
             retry,
+            sandbox,
         }
     }
 
@@ -136,6 +141,7 @@ impl RuntimeSettings {
     pub fn save(&self, settings: &Settings, expected_revision: u64) -> Result<Settings, RuntimeSettingsError> {
         let saved = self.store.save(settings, expected_revision)?;
         self.retry.refresh(&saved);
+        self.sandbox.refresh(&saved);
         Ok(saved)
     }
 
@@ -147,7 +153,54 @@ impl RuntimeSettings {
     ) -> Result<Settings, RuntimeSettingsError> {
         let saved = self.store.update(expected_revision, mutate)?;
         self.retry.refresh(&saved);
+        self.sandbox.refresh(&saved);
         Ok(saved)
+    }
+
+    // ---- sandbox ----------------------------------------------------------------------------------------------
+
+    /// The saved `sandbox_mode` (`Unsandboxed` when the document never set it). A session can override it; see
+    /// [`SessionOverrides::sandbox_mode`] and [`SandboxControl::set_session_mode`].
+    pub fn sandbox_mode(&self) -> Result<SandboxMode, RuntimeSettingsError> {
+        Ok(self.store.load()?.sandbox_mode)
+    }
+
+    /// Saves `sandbox_mode`. Every host built from this `RuntimeSettings` (or any other over the same config file in
+    /// this process) uses it for its next command, unless its session overrides the mode. Returns the saved settings.
+    pub fn set_sandbox_mode(&self, mode: SandboxMode) -> Result<Settings, RuntimeSettingsError> {
+        let current = self.store.load()?;
+        self.update(current.revision, move |settings| {
+            settings.sandbox_mode = mode;
+            Ok(())
+        })
+    }
+
+    /// The user's network allow and deny lists, as saved. The built-in defaults are
+    /// [`DEFAULT_NETWORK_ALLOW`](crate::DEFAULT_NETWORK_ALLOW) and are not part of the allow list.
+    pub fn network_rules(&self) -> Result<(Vec<String>, Vec<String>), RuntimeSettingsError> {
+        let settings = self.store.load()?;
+        Ok((settings.network_allow, settings.network_deny))
+    }
+
+    /// Replaces the allow and deny lists (host names or `*.example.com`; validated, nothing is written when an entry
+    /// is malformed). Deny wins over allow. Applies to the next connection of every running sandbox.
+    pub fn set_network_rules(&self, allow: Vec<String>, deny: Vec<String>) -> Result<Settings, RuntimeSettingsError> {
+        let current = self.store.load()?;
+        self.update(current.revision, move |settings| {
+            settings.network_allow = allow;
+            settings.network_deny = deny;
+            Ok(())
+        })
+    }
+
+    /// Saves how many seconds a sandboxed connection waits for the user's answer about an unknown host
+    /// (1 to 3600; the default is 120). `None` restores the default.
+    pub fn set_network_ask_timeout_secs(&self, secs: Option<u64>) -> Result<Settings, RuntimeSettingsError> {
+        let current = self.store.load()?;
+        self.update(current.revision, move |settings| {
+            settings.network_ask_timeout_secs = secs;
+            Ok(())
+        })
     }
 
     // ---- request retries --------------------------------------------------------------------------------------
@@ -249,10 +302,17 @@ impl RuntimeSettings {
         let user = self.store.load()?;
         // Pick up edits made to the file by hand since this process last saved.
         self.retry.refresh(&user);
+        self.sandbox.refresh(&user);
         let project = ProjectDefaults::load(&ProjectDefaults::path_for(&root))?;
         let effective = EffectiveSettings::resolve(&user, Some(&project), session)?;
         let mut config =
             HostConfig::from_settings_with_retry(root.clone(), registry, &effective, &self.credentials, &self.retry)?;
+        config.sandbox = Some(SandboxControl::heel(
+            self.sandbox.clone(),
+            config.root.clone(),
+            &self.paths,
+            session.sandbox_mode,
+        ));
         if config.approve_commands {
             config.run_commands = user.commands_for(&root);
             config.project_grants = Some(Arc::new(ProjectGrants::new(self.clone(), root, user.revision)));
@@ -499,6 +559,14 @@ impl HostConfig {
         let selected_provider = registry.models[&resolved_model].provider.clone();
         let registry_providers = registry.providers.clone();
         let mut config = Self::new(root, registry, resolved_model);
+        // The effective mode is pinned for this host: a settings-built host without a `RuntimeSettings` has no live
+        // settings to follow. `RuntimeSettings::host_config` replaces this with a control that does.
+        config.sandbox = Some(SandboxControl::heel(
+            SandboxHandle::detached(effective),
+            config.root.clone(),
+            &Paths::platform(),
+            Some(effective.sandbox_mode),
+        ));
         config.approve_commands = effective.permissions.allow_shell;
         config.allow_write = effective.permissions.allow_write;
         config.allow_network = effective.permissions.allow_network;

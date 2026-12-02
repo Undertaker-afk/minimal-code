@@ -20,6 +20,9 @@ pub enum ShellKind {
     Bash,
     /// Git for Windows `bash.exe`, only when [`crate::Config::git_bash`] is set.
     GitBash,
+    /// `cmd.exe`: the shell of sandboxed commands on Windows. PowerShell and Git Bash cannot start inside an
+    /// AppContainer (PowerShell loses its drive provider; msys fails with 0xc0000142).
+    Cmd,
 }
 
 impl ShellKind {
@@ -30,6 +33,7 @@ impl ShellKind {
             ShellKind::Sh => "sh",
             ShellKind::Bash => "bash",
             ShellKind::GitBash => "git-bash",
+            ShellKind::Cmd => "cmd",
         }
     }
 }
@@ -91,7 +95,76 @@ pub fn invocation(shell: &ShellInfo, cmd: &str) -> (PathBuf, Vec<OsString>) {
         ShellKind::Sh | ShellKind::Bash | ShellKind::GitBash => {
             (shell.path.clone(), vec![OsString::from("-c"), OsString::from(cmd)])
         }
+        ShellKind::Cmd => (
+            shell.path.clone(),
+            vec![OsString::from("/d"), OsString::from("/c"), OsString::from(cmd)],
+        ),
     }
+}
+
+/// How one sandboxed command is started.
+pub struct SandboxShell {
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+    /// A helper script the caller must delete when the command is over.
+    pub script: Option<PathBuf>,
+}
+
+/// The shell sandboxed commands use, for the one-line disclosure to the model.
+///
+/// Windows: `cmd.exe`. Elsewhere: the same `sh`/`bash` as unsandboxed commands.
+pub fn sandbox_shell(host: &ShellInfo) -> ShellInfo {
+    #[cfg(windows)]
+    {
+        let _ = host;
+        let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        ShellInfo {
+            kind: ShellKind::Cmd,
+            path: root.join("System32").join("cmd.exe"),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        host.clone()
+    }
+}
+
+/// Program, arguments and helper script that run `cmd` in the sandbox shell.
+///
+/// The sandbox starts programs by building one command line with C-runtime quoting, which `cmd.exe` does not
+/// parse, so on Windows the command goes into a batch file in `scratch` (readable from the sandbox) and `cmd /c`
+/// runs that file. `unique` keeps concurrent commands apart.
+pub fn sandbox_invocation(
+    host: &ShellInfo,
+    cmd: &str,
+    scratch: &std::path::Path,
+    unique: u64,
+) -> std::io::Result<SandboxShell> {
+    let shell = sandbox_shell(host);
+    if shell.kind == ShellKind::Cmd {
+        std::fs::create_dir_all(scratch)?;
+        let script = scratch.join(format!("run-{}-{unique}.cmd", std::process::id()));
+        // chcp 65001 makes the console output UTF-8; the body is the model's command, with Windows line ends.
+        let body = format!("@echo off\r\nchcp 65001 >nul\r\n{}\r\n", normalize_newlines(cmd));
+        std::fs::write(&script, body)?;
+        let args = vec![OsString::from("/d"), OsString::from("/c"), script.clone().into_os_string()];
+        return Ok(SandboxShell {
+            program: shell.path,
+            args,
+            script: Some(script),
+        });
+    }
+    let (program, args) = invocation(&shell, cmd);
+    Ok(SandboxShell {
+        program,
+        args,
+        script: None,
+    })
+}
+
+/// Every line ending of `text` as CRLF, which is what `cmd.exe` expects in a batch file.
+fn normalize_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
 /// UTF-16LE base64 of the PowerShell script, including the UTF-8 prelude and
@@ -248,6 +321,29 @@ mod tests {
         let (program, args) = invocation(&shell, "echo hi");
         assert_eq!(program, PathBuf::from("/bin/sh"));
         assert_eq!(args, vec![OsString::from("-c"), OsString::from("echo hi")]);
+    }
+
+    #[test]
+    fn sandbox_shell_is_cmd_with_a_script_on_windows_and_the_host_shell_elsewhere() {
+        let host = ShellInfo {
+            kind: ShellKind::Sh,
+            path: PathBuf::from("/bin/sh"),
+        };
+        let scratch = std::env::temp_dir().join(format!("mc-exec-shell-test-{}", std::process::id()));
+        let shell = sandbox_invocation(&host, "echo hi\necho there", &scratch, 7).unwrap();
+        if cfg!(windows) {
+            let script = shell.script.clone().expect("a batch file on Windows");
+            assert_eq!(shell.args.len(), 3);
+            assert_eq!(shell.args[2], script.clone().into_os_string());
+            let text = std::fs::read_to_string(&script).unwrap();
+            assert!(text.starts_with("@echo off\r\n"));
+            assert!(text.contains("echo hi\r\necho there\r\n"));
+            std::fs::remove_dir_all(&scratch).unwrap();
+        } else {
+            assert_eq!(shell.program, PathBuf::from("/bin/sh"));
+            assert_eq!(shell.args, vec![OsString::from("-c"), OsString::from("echo hi\necho there")]);
+            assert!(shell.script.is_none());
+        }
     }
 
     #[test]

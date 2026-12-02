@@ -9,7 +9,7 @@ use mc_agent::{Agent, AgentConfig, Budget, NullLedger};
 use mc_changes::{ChangeLog, UncommittedChange};
 use mc_llm::Provider;
 use mc_tokens::{ModelRegistry, ModelSpec};
-use mc_tools::RunApproval;
+use mc_tools::{RunApproval, RunSandbox};
 
 use crate::{
     capture,
@@ -109,6 +109,10 @@ pub struct HostConfig {
     /// this grant does not change the tool list. A future network tool is omitted when this is
     /// false. `run` is not a network tool.
     pub allow_network: bool,
+    /// Sandboxed `run`: where commands execute and what the network policy allows. `None` (the default of
+    /// [`HostConfig::new`], so the CLI, the TUI and tests) runs every command unsandboxed, as before.
+    /// [`HostConfig::from_settings`] and [`RuntimeSettings::host_config`](crate::RuntimeSettings::host_config) set it.
+    pub sandbox: Option<Arc<crate::sandbox::SandboxControl>>,
 }
 
 impl HostConfig {
@@ -129,6 +133,7 @@ impl HostConfig {
             // Local hosts (CLI, TUI, desktop callers of `new`, tests) keep edits on.
             allow_write: true,
             allow_network: false,
+            sandbox: None,
         }
     }
 
@@ -165,6 +170,7 @@ pub struct AgentHost {
     run_commands: Vec<String>,
     allow_write: bool,
     allow_network: bool,
+    sandbox: Option<Arc<crate::sandbox::SandboxControl>>,
     providers: ProviderFactory,
     /// Built once here (off the UI thread in the session constructors). `None` means local fallback titles.
     title_generator: Option<Arc<dyn TitleGenerator>>,
@@ -209,6 +215,7 @@ impl AgentHost {
             run_commands: config.run_commands,
             allow_write: config.allow_write,
             allow_network: config.allow_network,
+            sandbox: config.sandbox,
             providers: config.providers,
             title_generator,
             changes: Arc::new(Mutex::new(ChangeLog::new())),
@@ -216,6 +223,15 @@ impl AgentHost {
             tasks: Arc::new(TaskBoard::new(TaskLimits::default())),
             preview_ctx: Mutex::new(None),
         })
+    }
+
+    /// The sandbox of this host, when it has one (settings-built hosts do).
+    pub fn sandbox(&self) -> Option<&Arc<crate::sandbox::SandboxControl>> {
+        self.sandbox.as_ref()
+    }
+
+    fn run_sandbox(&self) -> Option<Arc<dyn RunSandbox>> {
+        self.sandbox.clone().map(|control| control as Arc<dyn RunSandbox>)
     }
 
     pub(crate) fn tasks(&self) -> &Arc<TaskBoard> {
@@ -333,25 +349,27 @@ impl AgentHost {
             allow_network: self.allow_network,
         };
         let workspace = match approval {
-            Some(approval) => Workspace::with_grants(
+            Some(approval) => Workspace::with_grants_sandboxed(
                 &self.root,
                 Some(approval),
                 Arc::clone(&self.changes),
                 Arc::clone(&self.checklist),
                 grants,
                 ask,
+                self.run_sandbox(),
             )?,
             None => {
                 let approval = (!self.run_commands.is_empty()).then(|| {
                     Arc::new(crate::tools::ApprovedCommands(self.run_commands.clone())) as Arc<dyn RunApproval>
                 });
-                Workspace::with_grants(
+                Workspace::with_grants_sandboxed(
                     &self.root,
                     approval,
                     Arc::clone(&self.changes),
                     Arc::clone(&self.checklist),
                     grants,
                     ask,
+                    self.run_sandbox(),
                 )?
             }
         };

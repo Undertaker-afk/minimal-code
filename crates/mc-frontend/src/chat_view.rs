@@ -612,6 +612,7 @@ mod tests {
             .tool("a", "run", r#"{"cmd":"echo a"}"#, "ok", Some(0))
             .event(mc_runtime::SessionEvent::ApprovalRequested(
                 mc_runtime::ApprovalRequest {
+                    kind: mc_runtime::ApprovalKind::Command,
                     id: 1,
                     run: 1,
                     call_id: "a".to_owned(),

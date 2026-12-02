@@ -109,6 +109,12 @@ enum WaitMode {
     UntilExit,
 }
 
+/// A sandbox to start one command in, and what to tell the user if it reaches for an unlisted host.
+pub struct SandboxLaunch<'a> {
+    pub backend: &'a dyn mc_sandbox::SandboxBackend,
+    pub context: mc_sandbox::LaunchContext,
+}
+
 /// One exec-session table. Dropping it kills every live job.
 pub struct Session {
     shell: ShellInfo,
@@ -144,6 +150,12 @@ impl Session {
         &self.shell
     }
 
+    /// Shell used for sandboxed commands: `cmd.exe` on Windows (PowerShell and Git Bash cannot start inside an
+    /// AppContainer), the same shell as [`shell`](Self::shell) elsewhere.
+    pub fn sandbox_shell(&self) -> ShellInfo {
+        shell::sandbox_shell(&self.shell)
+    }
+
     /// Start `cmd` in `cwd`. `wait` is the yield window (`None` = 15s), capped at 240s.
     /// `notify_pattern` is a regex matched against each completed line.
     pub fn start(
@@ -153,6 +165,32 @@ impl Session {
         tty: bool,
         wait: Option<Duration>,
         notify_pattern: Option<&str>,
+    ) -> Result<Outcome, Error> {
+        self.start_in(cmd, cwd, tty, wait, notify_pattern, None)
+    }
+
+    /// Like [`start`](Self::start), but the command runs inside `sandbox`: filesystem writes and the network are
+    /// confined by the OS, not by this crate. Pipes only (`tty` is refused). A sandbox that cannot start the
+    /// command is an error; nothing falls back to an unsandboxed run.
+    pub fn start_sandboxed(
+        &self,
+        cmd: &str,
+        cwd: impl AsRef<Path>,
+        wait: Option<Duration>,
+        notify_pattern: Option<&str>,
+        sandbox: SandboxLaunch<'_>,
+    ) -> Result<Outcome, Error> {
+        self.start_in(cmd, cwd, false, wait, notify_pattern, Some(sandbox))
+    }
+
+    fn start_in(
+        &self,
+        cmd: &str,
+        cwd: impl AsRef<Path>,
+        tty: bool,
+        wait: Option<Duration>,
+        notify_pattern: Option<&str>,
+        sandbox: Option<SandboxLaunch<'_>>,
     ) -> Result<Outcome, Error> {
         if cmd.is_empty() {
             return Err(Error::EmptyCommand);
@@ -176,15 +214,39 @@ impl Session {
             return Err(Error::TooManyJobs { live, max });
         }
 
-        let (program, args) = shell::invocation(&self.shell, cmd);
-        let env = child_env(std::env::vars_os(), &self.config.extra_env, tty);
-        let (process, readers) = Process::spawn(proc::SpawnArgs {
-            program: &program,
-            args: &args,
-            cwd,
-            env: &env,
-            tty,
-        })?;
+        let (process, readers) = match sandbox {
+            None => {
+                let (program, args) = shell::invocation(&self.shell, cmd);
+                let env = child_env(std::env::vars_os(), &self.config.extra_env, tty);
+                Process::spawn(proc::SpawnArgs {
+                    program: &program,
+                    args: &args,
+                    cwd,
+                    env: &env,
+                    tty,
+                })?
+            }
+            Some(sandbox) => {
+                if tty {
+                    return Err(Error::SandboxUnsupported("a terminal (tty)"));
+                }
+                let unique = self.alloc_id();
+                let launch = shell::sandbox_invocation(&self.shell, cmd, sandbox.backend.scratch_dir(), unique)?;
+                let mut env = child_env(std::env::vars_os(), &self.config.extra_env, false);
+                env.extend(mc_sandbox::passthrough_env());
+                proc::spawn_sandboxed(
+                    sandbox.backend,
+                    mc_sandbox::LaunchRequest {
+                        program: &launch.program,
+                        args: &launch.args,
+                        cwd,
+                        env: &env,
+                        context: sandbox.context,
+                    },
+                    launch.script,
+                )?
+            }
+        };
 
         let id = JobId(self.alloc_id());
         let shared = Arc::new((
