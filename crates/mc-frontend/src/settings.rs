@@ -415,7 +415,7 @@ impl SettingsView {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving {
+        if self.saving || self.app.read(cx).settings_unreadable {
             return;
         }
         let (base_url, model) = match Settings::cleaned(&self.base_url.read(cx).value(), &self.model.read(cx).value()) {
@@ -536,11 +536,47 @@ impl SettingsView {
         (STATUS, note.into(), control.into_any_element())
     }
 
+    /// Reads the saved settings again after a failed load. Only a successful read
+    /// switches saving back on.
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings_store) = self.app.read(cx).settings_store.clone() else {
+            return;
+        };
+        self.error = None;
+        cx.notify();
+        let task = cx.background_spawn(async move { store::load(&settings_store) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(connection) => {
+                    let settings = Settings::from(connection);
+                    let (base_url, model) = (settings.base_url.clone(), settings.model.clone());
+                    this.app.update(cx, |app, _| {
+                        app.settings = settings;
+                        app.settings_error = None;
+                        app.settings_unreadable = false;
+                    });
+                    this.set_fields(base_url, model, window, cx);
+                    status::reset(cx);
+                }
+                Err(message) => {
+                    this.error = Some(format!("Settings could not be loaded: {message}").into());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Save and Discard stay in view while there is a draft or an error.
     fn draft_bar(&self, dirty: bool, cx: &mut Context<Self>) -> Option<Div> {
         let colors = palette(cx);
-        let failed = self.url_error.is_some() || self.error.is_some();
+        let unreadable = self.app.read(cx).settings_unreadable;
+        let failed = unreadable || self.url_error.is_some() || self.error.is_some();
         let message: SharedString = match (&self.url_error, &self.error) {
+            _ if unreadable => {
+                "Your saved settings could not be read, so saving is off. Repair the file, then retry.".into()
+            }
             _ if self.saving => "Saving…".into(),
             (Some(_), _) => "Check the provider base URL.".into(),
             (None, Some(error)) => error.clone(),
@@ -572,23 +608,36 @@ impl SettingsView {
                         })
                         .child(div().min_w_0().child(message)),
                 )
-                .child(
-                    Button::new("discard-provider-settings")
-                        .outline()
-                        .h(px(control::ROW))
-                        .px(px(space::S4))
-                        .label("Discard")
-                        .disabled(self.saving)
-                        .on_click(cx.listener(|this, _, window, cx| this.discard(window, cx))),
-                )
-                .child(
-                    slop::accent(Button::new("save-provider-settings").primary(), cx)
-                        .h(px(control::ROW))
-                        .px(px(space::S4))
-                        .label(if self.saving { "Saving…" } else { "Save" })
-                        .disabled(self.saving)
-                        .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                )
+                .when(unreadable, |bar| {
+                    bar.child(
+                        Button::new("retry-load-settings")
+                            .outline()
+                            .h(px(control::ROW))
+                            .px(px(space::S4))
+                            .icon(IconName::RefreshCw)
+                            .label("Retry")
+                            .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
+                    )
+                })
+                .when(!unreadable, |bar| {
+                    bar.child(
+                        Button::new("discard-provider-settings")
+                            .outline()
+                            .h(px(control::ROW))
+                            .px(px(space::S4))
+                            .label("Discard")
+                            .disabled(self.saving)
+                            .on_click(cx.listener(|this, _, window, cx| this.discard(window, cx))),
+                    )
+                    .child(
+                        slop::accent(Button::new("save-provider-settings").primary(), cx)
+                            .h(px(control::ROW))
+                            .px(px(space::S4))
+                            .label(if self.saving { "Saving…" } else { "Save" })
+                            .disabled(self.saving)
+                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                    )
+                })
         })
     }
 
@@ -1135,7 +1184,10 @@ impl App {
         let settings_store = mc_runtime::RuntimeSettings::platform();
         match store::load(&settings_store) {
             Ok(connection) => self.settings = connection.into(),
-            Err(message) => self.settings_error = Some(format!("Settings could not be loaded: {message}").into()),
+            Err(message) => {
+                self.settings_error = Some(format!("Settings could not be loaded: {message}").into());
+                self.settings_unreadable = true;
+            }
         }
         self.settings_store = Some(settings_store);
     }

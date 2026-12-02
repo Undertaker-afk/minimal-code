@@ -161,6 +161,9 @@ struct App {
     settings_store: Option<mc_runtime::RuntimeSettings>,
     /// Why the saved settings could not be loaded.
     settings_error: Option<SharedString>,
+    /// The saved settings could not be read. Saving stays off, so a read problem
+    /// can never turn into an empty file that replaces what is stored.
+    settings_unreadable: bool,
     /// Where chats are kept; `None` in demo runs and when it cannot be opened.
     chat_store: Option<std::sync::Arc<mc_runtime::SqliteChatStore>>,
     /// Applies at once, like the theme.
@@ -221,6 +224,7 @@ impl App {
             settings: settings::Settings::default(),
             settings_store: None,
             settings_error: None,
+            settings_unreadable: false,
             chat_store: None,
             send_key: shortcuts::SendKey::default(),
             chats,
