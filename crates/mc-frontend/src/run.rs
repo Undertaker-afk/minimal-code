@@ -187,8 +187,75 @@ pub fn end_time(at: SystemTime, now: SystemTime) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{bounded, end_time, split_path, summary};
+    use super::{bounded, can_resume, end_time, finish_label, split_path, summary, work_summary};
+    use mc_runtime::{BudgetKind, FinishReason, ToolRow, ToolRowState};
     use std::time::{Duration, SystemTime};
+
+    fn call(name: &str, state: ToolRowState) -> ToolRow {
+        ToolRow {
+            call_id: format!("call-{name}"),
+            name: name.to_owned(),
+            state,
+            arguments: String::new(),
+            output: String::new(),
+            is_error: false,
+            exit_code: None,
+            elapsed: None,
+            command_state: None,
+            executed: None,
+            truncated: false,
+            tokens: None,
+            preview: None,
+        }
+    }
+
+    #[test]
+    fn the_work_summary_counts_only_finished_calls_by_kind_with_the_right_plural() {
+        let done = ToolRowState::Succeeded;
+        assert_eq!(work_summary([].iter()), None);
+        assert_eq!(
+            work_summary([call("read", done)].iter()).as_deref(),
+            Some("Worked: read 1 path")
+        );
+        assert_eq!(
+            work_summary([call("read", done), call("read", done), call("run", done)].iter()).as_deref(),
+            Some("Worked: read 2 paths, ran 1 command")
+        );
+        // "search" is the one noun that takes "es".
+        assert_eq!(
+            work_summary([call("search", done), call("search", done)].iter()).as_deref(),
+            Some("Worked: ran 2 searches")
+        );
+        // A call that is still running or failed is not work done.
+        assert_eq!(work_summary([call("read", ToolRowState::Running)].iter()), None);
+        assert_eq!(
+            work_summary([call("read", done), call("run", ToolRowState::Running)].iter()).as_deref(),
+            Some("Worked: read 1 path")
+        );
+    }
+
+    #[test]
+    fn every_ending_has_a_label_and_only_the_right_ones_can_resume() {
+        let endings = [
+            (FinishReason::Done, "Finished", false),
+            (FinishReason::Interrupted, "Stopped by user", true),
+            (FinishReason::Budget(BudgetKind::Usd), "Cost budget reached", true),
+            (FinishReason::Budget(BudgetKind::Tokens), "Token budget reached", true),
+            (FinishReason::Budget(BudgetKind::Turns), "Turn limit reached", true),
+            (FinishReason::Refused, "Refused", false),
+            (FinishReason::Truncated, "Output limit reached", true),
+            (
+                FinishReason::NeedsUser("why".into()),
+                "Blocked — needs your input",
+                true,
+            ),
+            (FinishReason::Error("boom".into()), "Provider or agent error", true),
+        ];
+        for (reason, label, resumable) in endings {
+            assert_eq!(finish_label(&reason), label, "{reason:?}");
+            assert_eq!(can_resume(&reason), resumable, "{reason:?}");
+        }
+    }
 
     #[test]
     fn the_summary_is_the_path_command_or_pattern_from_the_arguments() {

@@ -34,6 +34,13 @@ fn detail(id: SharedString, label: &'static str, value: &str, colors: &Palette) 
         )
 }
 
+/// Whether a person clicked or tapped. The component can also report a keyboard
+/// press on a focused button as a click; allowing a command is never done by
+/// accident that way.
+pub(crate) fn is_pointer_click(event: &ClickEvent) -> bool {
+    matches!(event, ClickEvent::Mouse(_) | ClickEvent::Touch(_))
+}
+
 impl App {
     /// `mock`: the chat has no session, so nothing runs.
     pub(crate) fn approval_card(
@@ -133,7 +140,7 @@ impl App {
                             .on_click(cx.listener(move |this, event, _, cx| {
                                 // Kit buttons can synthesize keyboard clicks.
                                 // Approval requires an explicit pointer click/tap.
-                                if matches!(event, ClickEvent::Mouse(_) | ClickEvent::Touch(_)) {
+                                if is_pointer_click(event) {
                                     this.answer_approval(chat_id, approval, ApprovalDecision::Allow, cx);
                                 }
                             })),
@@ -161,5 +168,19 @@ impl App {
         if self.chats.answer_approval(chat_id, approval, decision) {
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_pointer_click;
+    use gpui_kit::{ClickEvent, KeyboardClickEvent, MouseClickEvent, TouchClickEvent};
+
+    #[test]
+    fn only_a_pointer_can_allow_a_command_not_a_key() {
+        assert!(is_pointer_click(&ClickEvent::Mouse(MouseClickEvent::default())));
+        assert!(is_pointer_click(&ClickEvent::Touch(TouchClickEvent::default())));
+        assert!(!is_pointer_click(&ClickEvent::Keyboard(KeyboardClickEvent::default())));
+        assert!(!is_pointer_click(&ClickEvent::default()));
     }
 }

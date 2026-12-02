@@ -140,10 +140,8 @@ impl App {
                                     .on_click(move |event, window, cx| {
                                         // The key can reach this only by Tab to the button: Cancel has the
                                         // focus first, so Enter or Space there never deletes.
-                                        let deliberate = match event {
-                                            ClickEvent::Mouse(_) | ClickEvent::Touch(_) => true,
-                                            _ => delete_focus.is_focused(window),
-                                        };
+                                        let deliberate = crate::approval_view::is_pointer_click(event)
+                                            || delete_focus.is_focused(window);
                                         if deliberate {
                                             window.close_dialog(cx);
                                             app.update(cx, |this, cx| {
