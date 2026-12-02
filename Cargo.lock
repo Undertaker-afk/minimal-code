@@ -5037,12 +5037,14 @@ dependencies = [
 name = "mc-exec"
 version = "0.0.1"
 dependencies = [
+ "async-trait",
  "base64 0.22.1",
  "libc",
  "mc-sandbox",
  "portable-pty",
  "process-wrap",
  "regex",
+ "tempfile",
  "win32job",
  "windows 0.62.2",
 ]

@@ -17,12 +17,13 @@ mod backend;
 pub mod grants;
 #[cfg(feature = "heel")]
 mod heel_backend;
+mod msvc;
 mod policy;
 mod rules;
 mod status;
 
 pub use backend::{LaunchRequest, SandboxBackend, SandboxChild, SandboxError, Unavailable};
-pub use grants::{GrantAccess, GrantInputs, PathGrant, passthrough_env};
+pub use grants::{GrantAccess, GrantInputs, PathGrant, apply_sandbox_env, passthrough_env};
 #[cfg(feature = "heel")]
 pub use heel_backend::{HeelBackend, HeelConfig};
 pub use policy::{

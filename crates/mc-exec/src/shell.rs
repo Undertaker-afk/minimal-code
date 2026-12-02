@@ -5,7 +5,7 @@
 //! command is not re-quoted. Git Bash is opt-in. Elsewhere: `sh -c`, then `bash -c`.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -137,17 +137,25 @@ pub fn sandbox_shell(host: &ShellInfo) -> ShellInfo {
 pub fn sandbox_invocation(
     host: &ShellInfo,
     cmd: &str,
-    scratch: &std::path::Path,
+    scratch: &Path,
     unique: u64,
 ) -> std::io::Result<SandboxShell> {
     let shell = sandbox_shell(host);
     if shell.kind == ShellKind::Cmd {
         std::fs::create_dir_all(scratch)?;
         let script = scratch.join(format!("run-{}-{unique}.cmd", std::process::id()));
-        // chcp 65001 makes the console output UTF-8; the body is the model's command, with Windows line ends.
-        let body = format!("@echo off\r\nchcp 65001 >nul\r\n{}\r\n", normalize_newlines(cmd));
+        // The body is the model's command, with Windows line ends. No `cd`: the process already starts in the
+        // working directory, and the container may not change directory into it.
+        let body = format!("@echo off\r\n{}\r\n", normalize_newlines(&interactive_percent(cmd)));
         std::fs::write(&script, body)?;
-        let args = vec![OsString::from("/d"), OsString::from("/c"), script.clone().into_os_string()];
+        // `call`: starting the batch file as the /c command itself makes cmd create a process for it, which the
+        // AppContainer refuses ("Access is denied"); `call` runs it inside the same cmd.exe.
+        let args = vec![
+            OsString::from("/d"),
+            OsString::from("/c"),
+            OsString::from("call"),
+            script.clone().into_os_string(),
+        ];
         return Ok(SandboxShell {
             program: shell.path,
             args,
@@ -160,6 +168,39 @@ pub fn sandbox_invocation(
         args,
         script: None,
     })
+}
+
+/// The command as `cmd /c "<command>"` would read it, written so that a batch file reads it the same way.
+///
+/// In a batch file `%` is special where it is not at the prompt: `%{http_code}` or `%1` would be mangled, and a
+/// literal percent needs `%%`. `%NAME%` stays (variable expansion works in both), every other `%` is doubled.
+fn interactive_percent(cmd: &str) -> String {
+    let bytes = cmd.as_bytes();
+    let mut out = String::with_capacity(cmd.len() + 8);
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'%' {
+            // Copy up to the next percent sign (always on a char boundary: '%' is ASCII).
+            let end = cmd[i..].find('%').map_or(cmd.len(), |at| i + at);
+            out.push_str(&cmd[i..end]);
+            i = end;
+            continue;
+        }
+        let name_end = cmd[i + 1..]
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '(' | ')')))
+            .map(|at| i + 1 + at);
+        match name_end {
+            Some(end) if end > i + 1 && bytes[end] == b'%' && !bytes[i + 1].is_ascii_digit() => {
+                out.push_str(&cmd[i..=end]);
+                i = end + 1;
+            }
+            _ => {
+                out.push_str("%%");
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 /// Every line ending of `text` as CRLF, which is what `cmd.exe` expects in a batch file.
@@ -333,8 +374,9 @@ mod tests {
         let shell = sandbox_invocation(&host, "echo hi\necho there", &scratch, 7).unwrap();
         if cfg!(windows) {
             let script = shell.script.clone().expect("a batch file on Windows");
-            assert_eq!(shell.args.len(), 3);
-            assert_eq!(shell.args[2], script.clone().into_os_string());
+            assert_eq!(shell.args.len(), 4);
+            assert_eq!(shell.args[2], "call");
+            assert_eq!(shell.args[3], script.clone().into_os_string());
             let text = std::fs::read_to_string(&script).unwrap();
             assert!(text.starts_with("@echo off\r\n"));
             assert!(text.contains("echo hi\r\necho there\r\n"));
@@ -344,6 +386,22 @@ mod tests {
             assert_eq!(shell.args, vec![OsString::from("-c"), OsString::from("echo hi\necho there")]);
             assert!(shell.script.is_none());
         }
+    }
+
+    #[test]
+    fn percent_signs_read_the_same_in_a_batch_file_as_at_the_prompt() {
+        // Variables expand in both; a format specifier or a positional parameter must stay literal.
+        assert_eq!(interactive_percent("echo %PATH% %USERPROFILE%"), "echo %PATH% %USERPROFILE%");
+        assert_eq!(
+            interactive_percent("curl -w \"%{http_code}\" http://x"),
+            "curl -w \"%%{http_code}\" http://x"
+        );
+        assert_eq!(interactive_percent("echo 100%"), "echo 100%%");
+        assert_eq!(interactive_percent("echo %1 %*"), "echo %%1 %%*");
+        assert_eq!(interactive_percent("echo %%"), "echo %%%%");
+        assert_eq!(interactive_percent("echo %ProgramFiles(x86)%"), "echo %ProgramFiles(x86)%");
+        assert_eq!(interactive_percent("echo héllo %X% ünï"), "echo héllo %X% ünï");
+        assert_eq!(interactive_percent("no percent"), "no percent");
     }
 
     #[test]

@@ -333,6 +333,7 @@ fn start_heel(request: StartRequest) -> Result<Arc<dyn SandboxBackend>, SandboxE
         engine: request.engine,
         extra_sensitive: request.sensitive,
         extra_grants: Vec::new(),
+        grant_inputs: None,
     })?;
     Ok(Arc::new(backend))
 }

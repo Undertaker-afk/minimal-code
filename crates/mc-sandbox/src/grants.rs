@@ -4,9 +4,12 @@
 //!
 //! * **Toolchains, read + execute**: every existing directory on `PATH`, `CARGO_HOME/bin`, `RUSTUP_HOME` (default
 //!   `~/.rustup`), and on Windows the Git install the `git` on `PATH` belongs to.
-//! * **Build caches, write + execute**: `CARGO_TARGET_DIR` when set, else `<workspace>/target` for a Cargo project;
-//!   `<workspace>/node_modules` for a Node project. Cargo test binaries and build scripts are written and run from
-//!   there, so the usual "nothing writable is executable" rule is lifted for these paths only.
+//! * **Build caches, write + execute**: `CARGO_TARGET_DIR` when the host sets it (it is passed into the sandbox), and
+//!   `<workspace>/node_modules` for a Node project. Test binaries and build scripts are written and run from build
+//!   caches, so the usual "nothing writable is executable" rule is lifted for these paths only. The heel backend
+//!   adds a private cargo target directory outside the workspace (`CARGO_TARGET_DIR` for sandboxed builds): on
+//!   Windows a directory *inside* the workspace cannot be made executable, because the workspace's own "no execute"
+//!   rule wins, and a build output the sandbox wrote must not land in the tree the user runs unsandboxed.
 //! * **Private cargo home, write**: `CARGO_HOME` inside the sandbox points at a directory under the scratch dir, so
 //!   the user's real registry cache is neither readable nor writable from the sandbox.
 //!
@@ -114,8 +117,6 @@ pub fn default_grants(inputs: &GrantInputs) -> Vec<PathGrant> {
     let workspace = &inputs.workspace;
     if let Some(target) = &inputs.cargo_target_dir {
         out.add_creating(target, GrantAccess::WriteExec);
-    } else if workspace.join("Cargo.toml").is_file() {
-        out.add_creating(&workspace.join("target"), GrantAccess::WriteExec);
     }
     if workspace.join("package.json").is_file() || workspace.join("node_modules").is_dir() {
         out.add_creating(&workspace.join("node_modules"), GrantAccess::WriteExec);
@@ -274,10 +275,39 @@ fn union(a: GrantAccess, b: GrantAccess) -> GrantAccess {
 /// Environment entries a sandboxed command needs that the scrubbed environment drops: where the Rust toolchain
 /// lives, and a configured shared target directory (which [`default_grants`] makes writable).
 pub fn passthrough_env() -> Vec<(OsString, OsString)> {
-    ["RUSTUP_HOME", "CARGO_TARGET_DIR"]
-        .into_iter()
+    [
+        "RUSTUP_HOME",
+        "CARGO_TARGET_DIR",
+        // Not secrets, and rustc finds the Visual Studio linker through them (it runs vswhere from
+        // `%ProgramFiles(x86)%`). Without them it falls back to the first `link.exe` on PATH, which on a machine
+        // with Git for Windows is the msys coreutils `link`, and that cannot start inside the sandbox.
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "CommonProgramFiles",
+        "CommonProgramFiles(x86)",
+        "ProgramData",
+        "ALLUSERSPROFILE",
+        "SystemDrive",
+        "windir",
+        "PROCESSOR_ARCHITECTURE",
+        "NUMBER_OF_PROCESSORS",
+        "OS",
+    ]
+    .into_iter()
         .filter_map(|name| std::env::var_os(name).map(|value| (OsString::from(name), value)))
         .collect()
+}
+
+/// Adjust the environment of a command that is about to start in the sandbox: add [`passthrough_env`] (replacing any
+/// entry of the same name) and, on Windows, the host's Visual Studio toolchain (see the `msvc` module).
+pub fn apply_sandbox_env(env: &mut Vec<(OsString, OsString)>) {
+    for (name, value) in passthrough_env() {
+        env.retain(|(key, _)| !key.to_string_lossy().eq_ignore_ascii_case(&name.to_string_lossy()));
+        env.push((name, value));
+    }
+    #[cfg(windows)]
+    crate::msvc::apply(env);
 }
 
 /// `\\?\C:\x` to `C:\x`; other paths unchanged.
@@ -360,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cargo_project_gets_a_writable_executable_target_and_a_node_project_node_modules() {
+    fn a_node_project_gets_a_writable_executable_node_modules_and_a_cargo_project_no_in_tree_target() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         let ws = tmp.path().join("ws");
@@ -371,9 +401,10 @@ mod tests {
         assert!(!ws.join("target").exists());
 
         std::fs::write(ws.join("Cargo.toml"), "[package]").unwrap();
+        assert!(default_grants(&inputs(&ws, &home)).is_empty(), "a Cargo project builds into a private target outside the tree");
+        assert!(!ws.join("target").exists());
         std::fs::write(ws.join("package.json"), "{}").unwrap();
         let grants = default_grants(&inputs(&ws, &home));
-        assert!(has(&grants, &ws.join("target"), GrantAccess::WriteExec));
         assert!(has(&grants, &ws.join("node_modules"), GrantAccess::WriteExec));
     }
 

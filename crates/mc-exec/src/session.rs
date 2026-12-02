@@ -233,7 +233,7 @@ impl Session {
                 let unique = self.alloc_id();
                 let launch = shell::sandbox_invocation(&self.shell, cmd, sandbox.backend.scratch_dir(), unique)?;
                 let mut env = child_env(std::env::vars_os(), &self.config.extra_env, false);
-                env.extend(mc_sandbox::passthrough_env());
+                mc_sandbox::apply_sandbox_env(&mut env);
                 proc::spawn_sandboxed(
                     sandbox.backend,
                     mc_sandbox::LaunchRequest {
