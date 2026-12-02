@@ -607,6 +607,7 @@ mod tests {
                     run: 1,
                     call_id: "a".to_owned(),
                     command: "echo a".to_owned(),
+                    reason: None,
                     cwd: ".".into(),
                 },
             ))
