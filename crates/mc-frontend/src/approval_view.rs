@@ -60,102 +60,98 @@ impl App {
             Some(ApprovalOutcome::Denied) => "Denied",
             Some(ApprovalOutcome::Cancelled) => "Not approved — run stopped",
         };
-        let card = crate::slop::glass(
-            div()
-                .w_full()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(space::S3))
-                .p(px(space::S4))
-                .when(pending, |d| d.border_2().border_color(colors.text).bg(colors.raised))
-                .when(!pending, |d| d.border_1().border_color(colors.border))
-                .rounded(px(radius::MD))
-                .text_size(px(text::SM)),
-            cx,
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(space::S2))
-                .when(pending, |d| d.font_weight(FontWeight::SEMIBOLD))
-                .when(!pending, |d| {
-                    d.font_weight(FontWeight::NORMAL).text_color(colors.text_muted)
-                })
-                .child(Icon::new(IconName::CircleAlert).size(px(control::ICON)))
-                .child(label)
-                .when(pending, |d| {
-                    d.child(div().flex_1()).child(
-                        div()
-                            .text_size(px(text::XS))
-                            .bg(colors.text)
-                            .text_color(colors.background)
-                            .rounded_full()
-                            .px(px(space::S2))
-                            .py(px(space::S1))
-                            .child("Waiting for you"),
-                    )
-                }),
-        )
-        .child(detail(
-            format!("{id}-command").into(),
-            "Full command",
-            &request.command,
-            colors,
-        ))
-        .when(pending, |this| {
-            this.child(detail(
-                format!("{id}-folder").into(),
-                "Working folder",
-                &request.cwd.display().to_string(),
-                colors,
-            ))
-        })
-        .when(pending, |this| {
-            this.child(
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(space::S3))
+            .p(px(space::S4))
+            .when(pending, |d| d.border_2().border_color(colors.text).bg(colors.raised))
+            .when(!pending, |d| d.border_1().border_color(colors.border))
+            .rounded(px(radius::MD))
+            .text_size(px(text::SM))
+            .child(
                 div()
                     .flex()
-                    .gap(px(space::S3))
-                    .child(
-                        Button::new(SharedString::from(format!("{id}-deny")))
-                            .outline()
-                            .flex_1()
-                            .h(px(control::ROW))
-                            .icon(IconName::Ban)
-                            .label("Deny")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.answer_approval(chat_id, approval, ApprovalDecision::Deny, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("{id}-allow")))
-                            .outline()
-                            .flex_1()
-                            .h(px(control::ROW))
-                            .icon(IconName::Check)
-                            .label("Allow once")
-                            .tab_stop(false)
-                            .tooltip("Click to allow this command once")
-                            .on_click(cx.listener(move |this, event, _, cx| {
-                                // Kit buttons can synthesize keyboard clicks.
-                                // Approval requires an explicit pointer click/tap.
-                                if is_pointer_click(event) {
-                                    this.answer_approval(chat_id, approval, ApprovalDecision::Allow, cx);
-                                }
-                            })),
-                    ),
+                    .items_center()
+                    .gap(px(space::S2))
+                    .when(pending, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .when(!pending, |d| {
+                        d.font_weight(FontWeight::NORMAL).text_color(colors.text_muted)
+                    })
+                    .child(Icon::new(IconName::CircleAlert).size(px(control::ICON)))
+                    .child(label)
+                    .when(pending, |d| {
+                        d.child(div().flex_1()).child(
+                            div()
+                                .text_size(px(text::XS))
+                                .bg(colors.text)
+                                .text_color(colors.background)
+                                .rounded_full()
+                                .px(px(space::S2))
+                                .py(px(space::S1))
+                                .child("Waiting for you"),
+                        )
+                    }),
             )
-        })
-        .when(mock, |this| {
-            this.child(
-                div()
-                    .text_size(px(text::XS))
-                    .text_color(colors.text_muted)
-                    .child("Mock data: nothing is executed."),
-            )
-        });
-        card.when(pending, |d| d.border_2().border_color(colors.text))
+            .child(detail(
+                format!("{id}-command").into(),
+                "Full command",
+                &request.command,
+                colors,
+            ))
+            .when(pending, |this| {
+                this.child(detail(
+                    format!("{id}-folder").into(),
+                    "Working folder",
+                    &request.cwd.display().to_string(),
+                    colors,
+                ))
+            })
+            .when(pending, |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .gap(px(space::S3))
+                        .child(
+                            Button::new(SharedString::from(format!("{id}-deny")))
+                                .outline()
+                                .flex_1()
+                                .h(px(control::ROW))
+                                .icon(IconName::Ban)
+                                .label("Deny")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.answer_approval(chat_id, approval, ApprovalDecision::Deny, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("{id}-allow")))
+                                .outline()
+                                .flex_1()
+                                .h(px(control::ROW))
+                                .icon(IconName::Check)
+                                .label("Allow once")
+                                .tab_stop(false)
+                                .tooltip("Click to allow this command once")
+                                .on_click(cx.listener(move |this, event, _, cx| {
+                                    // Kit buttons can synthesize keyboard clicks.
+                                    // Approval requires an explicit pointer click/tap.
+                                    if is_pointer_click(event) {
+                                        this.answer_approval(chat_id, approval, ApprovalDecision::Allow, cx);
+                                    }
+                                })),
+                        ),
+                )
+            })
+            .when(mock, |this| {
+                this.child(
+                    div()
+                        .text_size(px(text::XS))
+                        .text_color(colors.text_muted)
+                        .child("Mock data: nothing is executed."),
+                )
+            })
     }
 
     fn answer_approval(

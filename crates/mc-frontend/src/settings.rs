@@ -23,7 +23,6 @@ use mc_runtime::SecretString;
 
 use crate::App;
 use crate::shortcuts::SendKey;
-use crate::slop;
 use crate::theme::{
     self, Palette, SETTINGS_CONTENT_WIDTH, SETTINGS_FIELD_WIDTH, SETTINGS_MAX_HEIGHT, SETTINGS_MAX_WIDTH,
     SETTINGS_NAV_WIDTH, SETTINGS_STACK_BELOW, control, palette, radius, space, text,
@@ -630,7 +629,8 @@ impl SettingsView {
                             .on_click(cx.listener(|this, _, window, cx| this.discard(window, cx))),
                     )
                     .child(
-                        slop::accent(Button::new("save-provider-settings").primary(), cx)
+                        Button::new("save-provider-settings")
+                            .primary()
                             .h(px(control::ROW))
                             .px(px(space::S4))
                             .label(if self.saving { "Saving…" } else { "Save" })
@@ -718,12 +718,11 @@ impl SettingsView {
             let icon = match choice {
                 theme::Look::Dark => IconName::Moon,
                 theme::Look::Light => IconName::Sun,
-                theme::Look::AiSlop => IconName::Star,
             };
             // The chosen theme is the filled button.
             let button = Button::new(label);
             let button = if choice == chosen {
-                slop::accent(button.primary(), cx)
+                button.primary()
             } else {
                 button.outline()
             };
@@ -746,7 +745,7 @@ impl SettingsView {
                     }
                 }))
         }));
-        section(THEME_SECTION, colors).child(slop::glass(card(colors), cx).child(setting_row(
+        section(THEME_SECTION, colors).child(card(colors).child(setting_row(
             THEME,
             "Choose how the app looks for this run.",
             buttons,
@@ -966,15 +965,14 @@ impl SettingsView {
         let rows = rows
             .into_iter()
             .filter(|(title, ..)| Category::Providers.shows(query, title));
-        let card =
-            slop::glass(card(colors), cx).children(rows.enumerate().map(|(index, (title, description, field))| {
-                let field = div()
-                    .when(narrow, |this| this.w_full())
-                    .when(!narrow, |this| this.w(px(SETTINGS_FIELD_WIDTH)))
-                    .child(field);
-                setting_row(title, description, field, narrow, colors)
-                    .when(index > 0, |this| this.border_t_1().border_color(colors.border))
-            }));
+        let card = card(colors).children(rows.enumerate().map(|(index, (title, description, field))| {
+            let field = div()
+                .when(narrow, |this| this.w_full())
+                .when(!narrow, |this| this.w(px(SETTINGS_FIELD_WIDTH)))
+                .child(field);
+            setting_row(title, description, field, narrow, colors)
+                .when(index > 0, |this| this.border_t_1().border_color(colors.border))
+        }));
 
         section(PROVIDER_SECTION, colors)
             .child(div().px(px(space::S4)).child(caption(

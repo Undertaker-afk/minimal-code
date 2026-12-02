@@ -45,16 +45,7 @@ impl App {
             .text_size(px(font_size))
             .line_height(relative(1.1))
             .font_weight(FontWeight::BOLD)
-            .map(|headline| {
-                if crate::theme::is_slop(cx) {
-                    headline
-                        .font_weight(FontWeight::EXTRA_BOLD)
-                        .text_color(crate::theme::ai::WHITE)
-                        .child(crate::slop::headline(HEADLINE, 2))
-                } else {
-                    headline.child(HEADLINE)
-                }
-            });
+            .child(HEADLINE);
 
         div()
             .relative()
@@ -467,11 +458,6 @@ fn user_row(
                 .py(px(space::S2))
                 .bg(colors.raised)
                 .rounded(px(radius::MD))
-                .when(crate::theme::is_slop(cx), |this| {
-                    this.bg(crate::slop::gradient())
-                        .rounded(px(crate::theme::ai::CARD_RADIUS))
-                        .text_color(crate::theme::ai::WHITE)
-                })
                 .flex()
                 .flex_col()
                 .items_end()

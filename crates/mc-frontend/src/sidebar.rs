@@ -82,15 +82,6 @@ fn icon(name: IconName) -> Icon {
     Icon::new(name).size(px(control::ICON))
 }
 
-/// A main sidebar entry with its icon; AI Slop uses an emoji for it.
-fn entry(label: &'static str, emoji: &'static str, name: IconName, cx: &gpui_kit::App) -> SidebarMenuItem {
-    if crate::theme::is_slop(cx) {
-        SidebarMenuItem::new(format!("{emoji}  {label}"))
-    } else {
-        SidebarMenuItem::new(label).icon(icon(name))
-    }
-}
-
 /// A sidebar row, larger than the component's default so it is easy to hit.
 fn row(item: SidebarMenuItem) -> SidebarMenuItem {
     // A minimum height, because the component sets its own fixed height.
@@ -107,7 +98,8 @@ impl App {
             .child(dot_matrix::logo(LOGO_TEXT, LOGO_WIDTH, palette(cx).text));
 
         let new_chat = SidebarMenu::new()
-            .child(row(entry("New chat", "✨", IconName::Plus, cx)
+            .child(row(SidebarMenuItem::new("New chat")
+                .icon(icon(IconName::Plus))
                 .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx)))))
             .render("sidebar-new-chat", window, cx)
             .into_any_element();
@@ -119,9 +111,11 @@ impl App {
             .tooltip("New project")
             .on_click(cx.listener(|this, _, window, cx| this.new_project(window, cx)));
         let search = SidebarMenu::new()
-            .child(row(entry("Search", "🔍", IconName::Search, cx).on_click(
-                cx.listener(|this, _, window, cx| this.open_palette(window, cx)),
-            )))
+            .child(row(SidebarMenuItem::new("Search")
+                .icon(icon(IconName::Search))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.open_palette(window, cx)),
+                )))
             .render("sidebar-search", window, cx)
             .into_any_element();
         let actions = div()
@@ -146,9 +140,11 @@ impl App {
             .child(hinted("hint-search", "Search", shortcuts::SEARCH, search));
         // Pinned to the bottom, outside the scrolling chat list.
         let settings = SidebarMenu::new()
-            .child(row(entry("Settings", "⚙️", IconName::Settings, cx).on_click(
-                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-            )))
+            .child(row(SidebarMenuItem::new("Settings")
+                .icon(icon(IconName::Settings))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                )))
             .flex_shrink_0()
             .render("sidebar-footer", window, cx)
             .into_any_element();

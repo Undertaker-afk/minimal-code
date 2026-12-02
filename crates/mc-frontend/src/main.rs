@@ -23,7 +23,6 @@ mod settings;
 mod shortcuts;
 mod sidebar;
 mod sidebar_size;
-mod slop;
 mod status_delay;
 mod theme;
 
@@ -433,7 +432,6 @@ impl App {
         };
         let (theme, theme_icon) = match theme::look(cx).next() {
             theme::Look::Light => ("Switch to light theme", IconName::Sun),
-            theme::Look::AiSlop => ("Switch to AI Slop theme", IconName::Star),
             theme::Look::Dark => ("Switch to dark theme", IconName::Moon),
         };
         let mut actions = vec![
@@ -707,8 +705,6 @@ impl Render for App {
                             .border_1()
                             .border_color(colors.border)
                             .rounded(px(radius::MD))
-                            // Behind the page.
-                            .children(slop::glow(cx))
                             .child(page),
                     ),
             );
@@ -763,8 +759,6 @@ fn main() {
         };
         let look = if has_option("--theme", "light") {
             theme::Look::Light
-        } else if has_option("--theme", "slop") {
-            theme::Look::AiSlop
         } else {
             theme::Look::Dark
         };
