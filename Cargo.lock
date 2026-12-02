@@ -4760,6 +4760,7 @@ dependencies = [
  "futures-core",
  "futures-util",
  "httpdate",
+ "mc-settings",
  "rand 0.9.5",
  "reqwest",
  "serde",
@@ -4904,6 +4905,7 @@ dependencies = [
 name = "mc-tokens"
 version = "0.0.1"
 dependencies = [
+ "mc-settings",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

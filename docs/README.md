@@ -21,7 +21,7 @@ this repository today. The full design — including everything still to build �
    budgets, guards, events and the ledger.
 4. [CLI, TUI and GPUI](cli-tui-gpui.md) — the three front-ends and the `mc-runtime::Session` boundary.
    [Desktop frontend integration](frontend-integration.md) — what the GPUI app has, what the backend offers, and the gaps on each side.
-5. [Models and configuration](models-config.md) — `models.toml`, provider resolution, tokenizers, prompt
+5. [Models and configuration](models-config.md) (retries: [Retry settings](retry-settings.md)) — `models.toml`, provider resolution, tokenizers, prompt
    variants and costs (variable names only; no credentials).
 6. [Build, test and CI](build-test-ci.md) — toolchain, commands, CI jobs, fuzzing and benchmarks.
 7. [Contributor guide and extension points](contributing.md) — where to add a tool, provider, edit op, language,

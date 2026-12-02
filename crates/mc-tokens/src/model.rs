@@ -9,8 +9,8 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
 use mc_settings::{RetryPolicy, RetryPolicyOverrides};
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, TokenError};
 use crate::tokenizer::{ClaudeEstimator, TiktokenEncoding, TiktokenTokenizer, Tokenizer};
@@ -212,7 +212,9 @@ impl ModelRegistry {
                 slot.auth = entry.auth;
             }
             if let Some(retry) = entry.retry {
-                slot.retry.get_or_insert_with(RetryPolicyOverrides::default).merge(retry);
+                slot.retry
+                    .get_or_insert_with(RetryPolicyOverrides::default)
+                    .merge(retry);
             }
         }
     }
@@ -250,9 +252,10 @@ impl ModelRegistry {
     pub fn validate(&self) -> Result<()> {
         for (id, provider) in &self.providers {
             if let Some(retry) = &provider.retry {
-                retry.apply_to(&RetryPolicy::default()).validate().map_err(|error| {
-                    TokenError::InvalidRegistry(format!("provider `{id}` retry policy: {error}"))
-                })?;
+                retry
+                    .apply_to(&RetryPolicy::default())
+                    .validate()
+                    .map_err(|error| TokenError::InvalidRegistry(format!("provider `{id}` retry policy: {error}")))?;
             }
         }
         for (id, spec) in &self.models {
@@ -454,5 +457,55 @@ tokenizer = "mystery"
 "#;
         let err = ModelRegistry::from_toml_str(toml).unwrap_err();
         assert!(matches!(err, TokenError::UnsupportedTokenizer(_)));
+    }
+
+    #[test]
+    fn provider_retry_override_parses_validates_and_merges_per_field() {
+        let mut base = ModelRegistry::from_toml_str(
+            "[models.m]
+provider = \"p\"
+[providers.p]
+base_url = \"http://h/v1\"
+retry = { max_retries = 5, jitter = false }
+",
+        )
+        .unwrap();
+        let retry = base.providers["p"].retry.clone().unwrap();
+        assert_eq!(
+            (retry.max_retries, retry.jitter, retry.multiplier),
+            (Some(5), Some(false), None)
+        );
+        let local = ModelRegistry::from_toml_str(
+            "[providers.p]
+retry = { max_retries = 1, multiplier = 3.0 }
+",
+        )
+        .unwrap();
+        base.merge(local);
+        let retry = base.providers["p"].retry.clone().unwrap();
+        assert_eq!(
+            (retry.max_retries, retry.jitter, retry.multiplier),
+            (Some(1), Some(false), Some(3.0))
+        );
+        assert_eq!(base.providers["p"].base_url.as_deref(), Some("http://h/v1"));
+
+        let error = ModelRegistry::from_toml_str(
+            "[providers.p]
+retry = { multiplier = 0.5 }
+",
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("provider `p`") && error.to_string().contains("multiplier"),
+            "{error}"
+        );
+        assert!(
+            ModelRegistry::from_toml_str(
+                "[providers.p]
+retry = { nope = 1 }
+"
+            )
+            .is_err()
+        );
     }
 }

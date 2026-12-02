@@ -52,7 +52,9 @@ impl Settings {
         }
         self.models.validate()?;
         self.roles.validate()?;
-        self.retry.validate()?;
+        self.retry
+            .validate()
+            .map_err(|error| SettingsError::Validation(format!("retry policy: {error}")))?;
         for (id, provider) in &self.providers {
             if id.trim().is_empty() || id == "." || id == ".." || id.contains('/') || id.contains('\\') {
                 return Err(SettingsError::Validation(format!("invalid provider id `{id}`")));
@@ -68,9 +70,10 @@ impl Settings {
                 key.validate()?;
             }
             if let Some(retry) = &provider.retry {
-                retry.apply_to(&self.retry).validate().map_err(|error| {
-                    SettingsError::Validation(format!("provider `{id}` retry policy: {error}"))
-                })?;
+                retry
+                    .apply_to(&self.retry)
+                    .validate()
+                    .map_err(|error| SettingsError::Validation(format!("provider `{id}` retry policy: {error}")))?;
             }
         }
         self.theme.validate()?;
@@ -139,30 +142,44 @@ impl Settings {
     }
 }
 
-/// Retry timing and retryable-failure policy shared by all HTTP model providers.
+/// Longest accepted delay setting: 24 hours in milliseconds.
+pub const MAX_DELAY_MS: u64 = 86_400_000;
+
+/// Retry timing and retryable-failure policy shared by all HTTP model providers (OpenAI-compatible, OpenAI
+/// Responses, Anthropic). Local Ollama requests are not retried.
+///
+/// A request is retried on HTTP 408, 429 and 5xx, and (when `retry_on_network_errors`) on timeouts and other
+/// transport errors. Other statuses, 400 and 401 included, fail at once. The wait before retry `n` (1-based) is
+/// `min(initial_backoff_ms * multiplier^(n-1), max_backoff_ms)` plus up to 50% jitter, or the server's
+/// `Retry-After` if that is longer. See `docs/retry-settings.md`.
 ///
 /// Durations are milliseconds. Defaults preserve the clients' existing behavior: three retries,
 /// 200 ms initial backoff, doubling up to 6.4 s before jitter, up to 50% positive jitter, and
-/// `Retry-After` honored as a minimum. The default Retry-After ceiling is `u64::MAX` (effectively
-/// unbounded); configure a lower value to stop when a server asks for a longer wait.
+/// `Retry-After` honored as a minimum. The default `Retry-After` ceiling is 24 hours (the largest accepted
+/// value, so effectively unbounded like before); set it lower, for example 60000, to give up instead of
+/// waiting when a server asks for a long pause.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RetryPolicy {
-    /// Number of retries after the initial request. Zero disables retries.
+    /// Number of retries after the initial request, 0 to 100. Zero disables retries: exactly one request is sent.
+    /// Default 3.
     pub max_retries: u32,
-    /// Delay before the first retry, in milliseconds.
+    /// Delay before the first retry, in milliseconds (0 to 86 400 000). Default 200.
     pub initial_backoff_ms: u64,
-    /// Backoff growth factor; must be finite and at least 1.
+    /// Backoff growth factor per retry; finite and at least 1 (1 = constant delay). Default 2.
     pub multiplier: f64,
-    /// Maximum computed backoff before jitter, in milliseconds.
+    /// Ceiling of the computed backoff before jitter, in milliseconds; at least `initial_backoff_ms`, at most
+    /// 86 400 000. Default 6 400.
     pub max_backoff_ms: u64,
-    /// Add random positive jitter of up to 50% of the computed backoff.
+    /// Add random positive jitter of up to 50% of the computed backoff. Default true.
     pub jitter: bool,
-    /// Use a server's `Retry-After` value as a minimum delay.
+    /// Use a server's `Retry-After` header (seconds or HTTP date) as a minimum delay. Default true.
     pub respect_retry_after: bool,
-    /// Give up instead of waiting when `Retry-After` exceeds this many milliseconds.
+    /// Give up at once, returning the error response, when `Retry-After` exceeds this many milliseconds, instead of
+    /// waiting. At most 86 400 000 (24 h, also the default, i.e. never give up). Ignored when
+    /// `respect_retry_after` is false.
     pub max_retry_after_ms: u64,
-    /// Retry request timeouts and other transport/network errors.
+    /// Retry request timeouts, connection failures and other transport errors. Default true.
     pub retry_on_network_errors: bool,
 }
 
@@ -175,7 +192,7 @@ impl Default for RetryPolicy {
             max_backoff_ms: 6_400,
             jitter: true,
             respect_retry_after: true,
-            max_retry_after_ms: u64::MAX,
+            max_retry_after_ms: MAX_DELAY_MS,
             retry_on_network_errors: true,
         }
     }
@@ -183,11 +200,11 @@ impl Default for RetryPolicy {
 
 impl RetryPolicy {
     /// Rejects values that could overflow timers or create an invalid backoff sequence.
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> std::result::Result<(), String> {
         if self.max_retries > 100 {
             return Err("max_retries must be between 0 and 100".into());
         }
-        if self.initial_backoff_ms > 86_400_000 {
+        if self.initial_backoff_ms > MAX_DELAY_MS {
             return Err("initial_backoff_ms must not exceed 86400000".into());
         }
         if !self.multiplier.is_finite() || self.multiplier < 1.0 {
@@ -196,24 +213,37 @@ impl RetryPolicy {
         if self.max_backoff_ms < self.initial_backoff_ms {
             return Err("max_backoff_ms must be at least initial_backoff_ms".into());
         }
-        if self.max_backoff_ms > 86_400_000 {
+        if self.max_backoff_ms > MAX_DELAY_MS {
             return Err("max_backoff_ms must not exceed 86400000".into());
+        }
+        if self.max_retry_after_ms > MAX_DELAY_MS {
+            return Err("max_retry_after_ms must not exceed 86400000".into());
         }
         Ok(())
     }
 }
 
-/// Per-provider retry fields. Unspecified values inherit from the global policy.
+/// Per-provider retry fields: `retry = { max_retries = 5 }` under a provider in `config.toml` or `models.toml`.
+/// Every field is optional and means the same as the field of [`RetryPolicy`] of the same name; an unset field
+/// inherits the layer below (global settings, then `models.toml`, then the settings provider, last wins).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RetryPolicyOverrides {
+    /// See [`RetryPolicy::max_retries`].
     pub max_retries: Option<u32>,
+    /// See [`RetryPolicy::initial_backoff_ms`].
     pub initial_backoff_ms: Option<u64>,
+    /// See [`RetryPolicy::multiplier`].
     pub multiplier: Option<f64>,
+    /// See [`RetryPolicy::max_backoff_ms`].
     pub max_backoff_ms: Option<u64>,
+    /// See [`RetryPolicy::jitter`].
     pub jitter: Option<bool>,
+    /// See [`RetryPolicy::respect_retry_after`].
     pub respect_retry_after: Option<bool>,
+    /// See [`RetryPolicy::max_retry_after_ms`].
     pub max_retry_after_ms: Option<u64>,
+    /// See [`RetryPolicy::retry_on_network_errors`].
     pub retry_on_network_errors: Option<bool>,
 }
 
@@ -234,7 +264,13 @@ impl RetryPolicyOverrides {
 
     /// Merge `later` over these overrides, field by field.
     pub fn merge(&mut self, later: Self) {
-        macro_rules! merge_field { ($field:ident) => { if later.$field.is_some() { self.$field = later.$field; } }; }
+        macro_rules! merge_field {
+            ($field:ident) => {
+                if later.$field.is_some() {
+                    self.$field = later.$field;
+                }
+            };
+        }
         merge_field!(max_retries);
         merge_field!(initial_backoff_ms);
         merge_field!(multiplier);
@@ -574,5 +610,140 @@ allow_shell = true
         assert_eq!(base.temperature, Some(0.9));
         assert_eq!(base.max_tokens, Some(100));
         assert_eq!(base.timeout_ms, Some(1000));
+    }
+
+    #[test]
+    fn default_retry_policy_is_valid_and_matches_the_old_hard_coded_behaviour() {
+        let policy = RetryPolicy::default();
+        policy.validate().unwrap();
+        assert_eq!(
+            (
+                policy.max_retries,
+                policy.initial_backoff_ms,
+                policy.multiplier,
+                policy.max_backoff_ms
+            ),
+            (3, 200, 2.0, 6_400)
+        );
+        assert!(policy.jitter && policy.respect_retry_after && policy.retry_on_network_errors);
+        // Must survive TOML (integers are i64 there).
+        let text = toml::to_string(&Settings::default()).unwrap();
+        assert_eq!(toml::from_str::<Settings>(&text).unwrap().retry, policy);
+    }
+
+    #[test]
+    fn retry_policy_validation_names_the_field() {
+        let bad = |policy: RetryPolicy, field: &str| {
+            let error = policy.validate().unwrap_err();
+            assert!(error.contains(field), "{error}");
+        };
+        bad(
+            RetryPolicy {
+                multiplier: 0.99,
+                ..Default::default()
+            },
+            "multiplier",
+        );
+        bad(
+            RetryPolicy {
+                multiplier: f64::INFINITY,
+                ..Default::default()
+            },
+            "multiplier",
+        );
+        bad(
+            RetryPolicy {
+                initial_backoff_ms: 500,
+                max_backoff_ms: 100,
+                ..Default::default()
+            },
+            "max_backoff_ms",
+        );
+        bad(
+            RetryPolicy {
+                max_retries: 101,
+                ..Default::default()
+            },
+            "max_retries",
+        );
+        bad(
+            RetryPolicy {
+                max_retry_after_ms: MAX_DELAY_MS + 1,
+                ..Default::default()
+            },
+            "max_retry_after_ms",
+        );
+        RetryPolicy {
+            max_retries: 0,
+            ..Default::default()
+        }
+        .validate()
+        .unwrap();
+    }
+
+    #[test]
+    fn provider_retry_override_merges_field_by_field_and_is_validated_against_the_global_policy() {
+        let overrides = RetryPolicyOverrides {
+            max_retries: Some(7),
+            jitter: Some(false),
+            ..Default::default()
+        };
+        let merged = overrides.apply_to(&RetryPolicy {
+            multiplier: 3.0,
+            ..Default::default()
+        });
+        assert_eq!((merged.max_retries, merged.jitter, merged.multiplier), (7, false, 3.0));
+        assert_eq!(merged.initial_backoff_ms, 200);
+
+        let mut settings = Settings::default();
+        settings.providers.insert(
+            "p".into(),
+            ProviderDefinition {
+                retry: Some(RetryPolicyOverrides {
+                    max_backoff_ms: Some(10),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        let error = settings.validate().unwrap_err().to_string();
+        assert!(
+            error.contains("provider `p`") && error.contains("max_backoff_ms"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn retry_tables_parse_and_unknown_fields_are_rejected() {
+        let settings: Settings = toml::from_str(
+            "[retry]
+max_retries = 0
+[providers.p]
+retry = { max_retries = 5, respect_retry_after = false }
+",
+        )
+        .unwrap();
+        assert_eq!(settings.retry.max_retries, 0);
+        let provider = settings.providers["p"].retry.clone().unwrap();
+        assert_eq!(
+            (provider.max_retries, provider.respect_retry_after, provider.jitter),
+            (Some(5), Some(false), None)
+        );
+        assert!(
+            toml::from_str::<Settings>(
+                "[retry]
+retries = 1
+"
+            )
+            .is_err()
+        );
+        assert!(
+            toml::from_str::<Settings>(
+                "[providers.p]
+retry = { retries = 1 }
+"
+            )
+            .is_err()
+        );
     }
 }

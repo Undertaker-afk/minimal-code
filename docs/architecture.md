@@ -26,8 +26,8 @@ not listed here.
 | `mc-search` | `mc-core` | ripgrep-based search with anchored, edit-ready output |
 | `mc-shape` | — | Pure output transforms: ANSI strip, dedupe, compressors, head/tail, redaction |
 | `mc-exec` | — (platform libs only) | Fresh process per command, PTY, job supervision, environment hygiene, bounded capture |
-| `mc-tokens` | — | Tokenizers, pricing registry, ledger types and indexes |
-| `mc-llm` | — | Anthropic Messages, OpenAI Responses, OpenAI-compatible SSE providers |
+| `mc-tokens` | `mc-settings` | Tokenizers, pricing registry, ledger types and indexes |
+| `mc-llm` | `mc-settings` | Anthropic Messages, OpenAI Responses, OpenAI-compatible SSE providers |
 | `mc-checklist` | — | Pure revision-checked task list model and replayable events |
 | `mc-task-mailbox` | — | In-process bounded, correlated agent-to-agent message broker |
 | `mc-edit` | `mc-core`, `mc-fs`, `mc-patch`, `mc-store`, `mc-syntax`, `mc-text` | Edit engine: resolve → remap → validate → stage → apply; results/messages |

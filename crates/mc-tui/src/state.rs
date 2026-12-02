@@ -118,6 +118,12 @@ impl TuiState {
                 self.push_output(&text);
             }
             AgentEvent::Thinking => self.status = "Thinking".into(),
+            AgentEvent::Retrying {
+                attempt,
+                max_retries,
+                delay_ms,
+                reason,
+            } => self.status = format!("Retrying {attempt}/{max_retries} in {delay_ms} ms ({reason})"),
             AgentEvent::ReasoningSummaryDelta(text) => {
                 self.status = "Thinking (/thinking shows the summary)".into();
                 self.summary.push_str(&text);

@@ -795,6 +795,15 @@ impl Agent {
                     }
                 }
                 Event::ThinkingDelta(_) => emit(tx, AgentEvent::Thinking),
+                Event::Retrying(notice) => emit(
+                    tx,
+                    AgentEvent::Retrying {
+                        attempt: notice.attempt,
+                        max_retries: notice.max_retries,
+                        delay_ms: notice.delay_ms,
+                        reason: notice.reason,
+                    },
+                ),
                 Event::ReasoningSummaryDelta(t) => emit(tx, AgentEvent::ReasoningSummaryDelta(t)),
                 Event::ThinkingBlock(b) => out.blocks.push(Block::Thinking(b)),
                 Event::ToolCallStart { id, name } => {

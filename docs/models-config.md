@@ -88,8 +88,10 @@ a UI can build providers off-thread.
 - **OpenAI Responses** — grammar-bearing tools become `custom` tools, others become `function` tools; tool calls
   replay as `custom_tool_call`/`function_call` and results as matching `*_output` items; opaque reasoning content is
   included for replay and `previous_response_id` / `prompt_cache_key` are forwarded when present.
-- **OpenAI-compatible** — standard chat `messages`/`tools` with `stream_options.include_usage`; retries with
-  bounded exponential backoff and `Retry-After` support on timeouts, 429s and 5xx.
+- **OpenAI-compatible** — standard chat `messages`/`tools` with `stream_options.include_usage`.
+
+All three HTTP providers retry timeouts, 408, 429 and 5xx with configurable backoff and `Retry-After`
+handling: [Retry settings](retry-settings.md).
 
 `Caps` advertises `freeform_tools`, `eager_streaming`, `prompt_cache` and `threads`. Streaming decoders emit the same
 `Event` enum on every backend and preserve tool-call position in assistant content.

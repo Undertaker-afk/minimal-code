@@ -31,7 +31,7 @@ use mc_agent::{
     ToolTokens,
 };
 use mc_checklist::ChecklistItem;
-use mc_llm::ContentBlock;
+use mc_llm::{ContentBlock, RetryNotice};
 use mc_tokens::Usage;
 use tokio::runtime::{Builder, Handle};
 
@@ -425,6 +425,9 @@ pub struct ChatView {
     pub questions: Vec<QuestionPrompt>,
     pub undelivered: Vec<String>,
     pub thinking: bool,
+    /// The model request is waiting to be retried (from [`AgentEvent::Retrying`]). Cleared as soon as the
+    /// request goes through (any other agent event) and when the run ends.
+    pub retrying: Option<RetryNotice>,
     pub reasoning: String,
     pub last_usage: Option<Usage>,
     pub turns: u32,
@@ -529,6 +532,7 @@ impl ChatView {
             questions: Vec::new(),
             undelivered: Vec::new(),
             thinking: false,
+            retrying: None,
             reasoning: String::new(),
             last_usage: None,
             turns: 0,
@@ -766,6 +770,7 @@ pub fn apply(view: &mut ChatView, event: &SessionEvent) {
             if state.is_terminal() {
                 view.active_run = None;
                 view.thinking = false;
+                view.retrying = None;
             } else {
                 view.active_run = Some(*run);
             }
@@ -827,6 +832,7 @@ pub fn apply(view: &mut ChatView, event: &SessionEvent) {
             view.closed = true;
             view.active_run = None;
             view.thinking = false;
+            view.retrying = None;
         }
     }
 }
@@ -839,7 +845,23 @@ pub fn apply_all(view: &mut ChatView, events: &[SessionEvent]) {
 }
 
 fn apply_agent(view: &mut ChatView, run: RunId, event: &AgentEvent) {
+    if !matches!(event, AgentEvent::Retrying { .. }) {
+        view.retrying = None;
+    }
     match event {
+        AgentEvent::Retrying {
+            attempt,
+            max_retries,
+            delay_ms,
+            reason,
+        } => {
+            view.retrying = Some(RetryNotice {
+                attempt: *attempt,
+                max_retries: *max_retries,
+                delay_ms: *delay_ms,
+                reason: reason.clone(),
+            })
+        }
         AgentEvent::TextDelta(text) => {
             view.thinking = false;
             push_assistant(view, run, text);

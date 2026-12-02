@@ -68,6 +68,7 @@ pub use mc_attach::{
 pub use question::{Question, QuestionError, QuestionId, QuestionOutcome};
 mod capture;
 mod change_record;
+mod retry;
 
 pub use change_record::{ChangeKindRecord, ChangeRecord, ChangeRecordError, FileSnapshotRecord, TruncationRecord};
 pub use chat_store::{
@@ -95,7 +96,7 @@ pub use mc_agent::{
     ToolTokens, WRITE_DENIED,
 };
 pub use mc_core::{PathKey, Tag, VersionId};
-pub use mc_llm::{ContentBlock, OpaqueBlock, StopReason};
+pub use mc_llm::{ContentBlock, OpaqueBlock, RetryNotice, StopReason};
 pub use mc_patch::{Loc, Op, OpHeader, ParseError, ParseErrorKind, Span, Spanned, Warning, WarningKind};
 pub use mc_settings::ProviderAuth as SettingsProviderAuth;
 pub use mc_settings::{RetryPolicy, RetryPolicyOverrides};
@@ -120,7 +121,10 @@ pub use mc_settings::{
 pub use mc_task_history::{HistoryRecord, Phase as TaskPhase, Role as TaskRole};
 pub use patch_target::{BlockUnresolvedReason, LineTarget, PatchResolution, SectionTarget, TargetState};
 pub use probe::{ProbeFailure, ProbeOutcome, ProbeReport, ProbeTarget, probe_connection, probe_saved_provider};
-pub use provider::{ProviderFactory, default_provider_factory, provider, provider_with, registry_provider_factory};
+pub use provider::{
+    ProviderFactory, default_provider_factory, provider, provider_with, provider_with_retry, registry_provider_factory,
+};
+pub use retry::RetryResolver;
 pub use session::{
     CacheMissCause, CacheStats, ConflictReason, DEFAULT_CACHE_TTL, INTERRUPTED_BY_RESTART, Mode, RunId, Session,
     SessionError, SessionEvent, SessionEvents, SessionInfo, SessionOptions, UndoConflict, UndoFailure, UndoReport,

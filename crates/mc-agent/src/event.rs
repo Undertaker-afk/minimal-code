@@ -134,6 +134,15 @@ pub enum AgentEvent {
     TextDelta(String),
     Thinking,
     ReasoningSummaryDelta(String),
+    /// The model request failed transiently and is sent again after `delay_ms` (the retry policy of the provider).
+    /// `attempt` counts retries from 1 up to `max_retries`; `reason` is `HTTP 429`, `timeout`, ... without body text.
+    /// Purely informational: nothing was added to the transcript.
+    Retrying {
+        attempt: u32,
+        max_retries: u32,
+        delay_ms: u64,
+        reason: String,
+    },
     /// A tool call began streaming from the model.
     ToolStarted {
         id: String,

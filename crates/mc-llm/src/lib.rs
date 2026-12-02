@@ -178,6 +178,22 @@ pub enum Event {
     },
     Usage(Usage),
     Stop(StopReason),
+    /// The request failed transiently and will be sent again after `delay_ms`. Emitted before the wait, so a
+    /// front-end can show it live. Carries no model output.
+    Retrying(RetryNotice),
+}
+
+/// One scheduled retry of a model request, see [`Event::Retrying`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetryNotice {
+    /// Which retry this is, starting at 1.
+    pub attempt: u32,
+    /// The policy's `max_retries`: the last retry has `attempt == max_retries`.
+    pub max_retries: u32,
+    /// How long the client waits before sending, in milliseconds.
+    pub delay_ms: u64,
+    /// Why the previous attempt failed: `HTTP 429`, `HTTP 503`, `timeout`, `connection error`, ... No body text.
+    pub reason: String,
 }
 
 #[derive(Debug, Error)]
@@ -319,27 +335,26 @@ impl AnthropicProvider {
     pub fn request_json(req: &Request) -> Value {
         anthropic_request(req)
     }
-    async fn send(&self, req: &Request) -> Result<Response, LlmError> {
+    fn connect(&self, req: &Request) -> BoxStream<'static, Result<Connect, LlmError>> {
         let payload = anthropic_request(req);
-        let policy = (self.retry_policy)();
-        send_with_retry(&policy, || {
-            self.client
-                .post(&self.endpoint)
-                .header("x-api-key", &self.api_key)
+        let (client, endpoint, key) = (self.client.clone(), self.endpoint.clone(), self.api_key.clone());
+        connect((self.retry_policy)(), move || {
+            client
+                .post(&endpoint)
+                .header("x-api-key", &key)
                 .header("anthropic-version", "2023-06-01")
                 .header(header::CONTENT_TYPE, "application/json")
                 .json(&payload)
         })
-        .await
     }
     async fn count_tokens_request(&self, req: &Request) -> Result<u32, LlmError> {
         let endpoint = anthropic_count_tokens_endpoint(&self.endpoint);
         let payload = anthropic_count_tokens_request(req);
-        let policy = (self.retry_policy)();
-        let response = send_with_retry(&policy, || {
-            self.client
+        let (client, key) = (self.client.clone(), self.api_key.clone());
+        let response = send_with_retry((self.retry_policy)(), move || {
+            client
                 .post(&endpoint)
-                .header("x-api-key", &self.api_key)
+                .header("x-api-key", &key)
                 .header("anthropic-version", "2023-06-01")
                 .header(header::CONTENT_TYPE, "application/json")
                 .json(&payload)
@@ -356,7 +371,7 @@ impl Provider for AnthropicProvider {
     fn stream(&self, req: Request) -> BoxStream<'static, Result<Event, LlmError>> {
         let this = self.clone();
         Box::pin(
-            try_stream! { let response = this.send(&req).await?; let mut bytes = response.bytes_stream(); let mut parser = SseParser::default(); let mut state = AnthropicDecodeState::default(); while let Some(chunk) = bytes.next().await { for ev in parser.push(&chunk?)? { for out in decode_anthropic(&ev, &mut state)? { yield out; } } } for ev in parser.finish()? { for out in decode_anthropic(&ev, &mut state)? { yield out; } } },
+            try_stream! { let mut connecting = this.connect(&req); let mut ready = None; while let Some(step) = connecting.next().await { match step? { Connect::Retrying(notice) => yield Event::Retrying(notice), Connect::Ready(response) => { ready = Some(response); break; } } } let response = ready.ok_or_else(|| LlmError::Decode("no response".into()))?; let mut bytes = response.bytes_stream(); let mut parser = SseParser::default(); let mut state = AnthropicDecodeState::default(); while let Some(chunk) = bytes.next().await { for ev in parser.push(&chunk?)? { for out in decode_anthropic(&ev, &mut state)? { yield out; } } } for ev in parser.finish()? { for out in decode_anthropic(&ev, &mut state)? { yield out; } } },
         )
     }
     fn count_tokens(&self, req: &Request) -> Option<CountTokensFuture> {
@@ -409,17 +424,16 @@ impl OpenAiResponsesProvider {
     pub fn request_json(req: &Request) -> Value {
         responses_request(req)
     }
-    async fn send(&self, req: &Request) -> Result<Response, LlmError> {
+    fn connect(&self, req: &Request) -> BoxStream<'static, Result<Connect, LlmError>> {
         let payload = responses_request(req);
-        let policy = (self.retry_policy)();
-        send_with_retry(&policy, || {
-            self.client
-                .post(&self.endpoint)
-                .bearer_auth(&self.api_key)
+        let (client, endpoint, key) = (self.client.clone(), self.endpoint.clone(), self.api_key.clone());
+        connect((self.retry_policy)(), move || {
+            client
+                .post(&endpoint)
+                .bearer_auth(&key)
                 .header(header::CONTENT_TYPE, "application/json")
                 .json(&payload)
         })
-        .await
     }
 }
 impl Provider for OpenAiResponsesProvider {
@@ -429,7 +443,7 @@ impl Provider for OpenAiResponsesProvider {
     fn stream(&self, req: Request) -> BoxStream<'static, Result<Event, LlmError>> {
         let this = self.clone();
         Box::pin(
-            try_stream! { let response = this.send(&req).await?; let mut bytes = response.bytes_stream(); let mut parser = SseParser::default(); let mut state = ToolDecodeState::default(); while let Some(chunk) = bytes.next().await { for ev in parser.push(&chunk?)? { for out in decode_responses(&ev, &mut state)? { yield out; } } } for ev in parser.finish()? { for out in decode_responses(&ev, &mut state)? { yield out; } } },
+            try_stream! { let mut connecting = this.connect(&req); let mut ready = None; while let Some(step) = connecting.next().await { match step? { Connect::Retrying(notice) => yield Event::Retrying(notice), Connect::Ready(response) => { ready = Some(response); break; } } } let response = ready.ok_or_else(|| LlmError::Decode("no response".into()))?; let mut bytes = response.bytes_stream(); let mut parser = SseParser::default(); let mut state = ToolDecodeState::default(); while let Some(chunk) = bytes.next().await { for ev in parser.push(&chunk?)? { for out in decode_responses(&ev, &mut state)? { yield out; } } } for ev in parser.finish()? { for out in decode_responses(&ev, &mut state)? { yield out; } } },
         )
     }
 }
@@ -452,7 +466,7 @@ impl OpenAiCompatibleProvider {
             retry_policy: fixed_retry_policy(RetryPolicy::default()),
         }
     }
-    pub fn with_retries(mut self, retries: usize) -> Self {
+    pub fn with_retries(self, retries: usize) -> Self {
         let mut policy = (self.retry_policy)();
         policy.max_retries = retries.min(u32::MAX as usize) as u32;
         self.with_retry_policy(policy)
@@ -473,21 +487,19 @@ impl OpenAiCompatibleProvider {
     pub fn request_json(req: &Request) -> Value {
         compatible_request(req)
     }
-    async fn send(&self, req: &Request) -> Result<Response, LlmError> {
+    fn connect(&self, req: &Request) -> BoxStream<'static, Result<Connect, LlmError>> {
         let payload = compatible_request(req);
-        let policy = (self.retry_policy)();
-        send_with_retry(&policy, || {
-            let mut builder = self
-                .client
-                .post(&self.endpoint)
+        let (client, endpoint, key) = (self.client.clone(), self.endpoint.clone(), self.api_key.clone());
+        connect((self.retry_policy)(), move || {
+            let mut builder = client
+                .post(&endpoint)
                 .header(header::CONTENT_TYPE, "application/json")
                 .json(&payload);
-            if let Some(key) = &self.api_key {
+            if let Some(key) = &key {
                 builder = builder.bearer_auth(key);
             }
             builder
         })
-        .await
     }
 }
 impl Provider for OpenAiCompatibleProvider {
@@ -497,43 +509,92 @@ impl Provider for OpenAiCompatibleProvider {
     fn stream(&self, req: Request) -> BoxStream<'static, Result<Event, LlmError>> {
         let this = self.clone();
         Box::pin(
-            try_stream! { let response = this.send(&req).await?; let mut bytes = response.bytes_stream(); let mut parser = SseParser::default(); let mut state = ToolDecodeState::default(); while let Some(chunk) = bytes.next().await { for ev in parser.push(&chunk?)? { for out in decode_compatible(&ev, &mut state)? { yield out; } } } for ev in parser.finish()? { for out in decode_compatible(&ev, &mut state)? { yield out; } } },
+            try_stream! { let mut connecting = this.connect(&req); let mut ready = None; while let Some(step) = connecting.next().await { match step? { Connect::Retrying(notice) => yield Event::Retrying(notice), Connect::Ready(response) => { ready = Some(response); break; } } } let response = ready.ok_or_else(|| LlmError::Decode("no response".into()))?; let mut bytes = response.bytes_stream(); let mut parser = SseParser::default(); let mut state = ToolDecodeState::default(); while let Some(chunk) = bytes.next().await { for ev in parser.push(&chunk?)? { for out in decode_compatible(&ev, &mut state)? { yield out; } } } for ev in parser.finish()? { for out in decode_compatible(&ev, &mut state)? { yield out; } } },
         )
     }
 }
 
-async fn send_with_retry<F>(policy: &RetryPolicy, mut request: F) -> Result<Response, LlmError>
+/// Step of [`connect`]: a retry is about to wait, or the final response is here.
+enum Connect {
+    Retrying(RetryNotice),
+    Ready(Response),
+}
+
+/// Sends the request `build` makes under `policy`. Transient failures (408, 429, 5xx, and with
+/// `retry_on_network_errors` transport errors) are retried with backoff; each wait is announced first as
+/// [`Connect::Retrying`]. The last step is `Ready` with a success response, or an error: a non-retryable status,
+/// or the final failure once retries run out (or `Retry-After` exceeds `max_retry_after_ms`).
+fn connect<F>(policy: RetryPolicy, mut build: F) -> BoxStream<'static, Result<Connect, LlmError>>
 where
-    F: FnMut() -> RequestBuilder,
+    F: FnMut() -> RequestBuilder + Send + 'static,
 {
-    let mut retries = 0;
-    loop {
-        match request().send().await {
-            Ok(response) => {
-                if !retryable(response.status()) || retries >= policy.max_retries {
-                    return checked(response).await;
+    Box::pin(try_stream! {
+        let mut retries = 0;
+        loop {
+            let reason = match build().send().await {
+                Ok(response) => {
+                    let status = response.status();
+                    if !retryable(status) || retries >= policy.max_retries {
+                        yield Connect::Ready(checked(response).await?);
+                        return;
+                    }
+                    let retry_after = if policy.respect_retry_after {
+                        response.headers().get(header::RETRY_AFTER).and_then(retry_after_ms)
+                    } else {
+                        None
+                    };
+                    if retry_after.is_some_and(|ms| ms > policy.max_retry_after_ms) {
+                        yield Connect::Ready(checked(response).await?);
+                        return;
+                    }
+                    let delay = backoff(&policy, retries + 1).max(Duration::from_millis(retry_after.unwrap_or(0)));
+                    retries += 1;
+                    (format!("HTTP {}", status.as_u16()), delay)
                 }
-                let retry_after = if policy.respect_retry_after {
-                    response.headers().get(header::RETRY_AFTER).and_then(retry_after_ms)
-                } else {
-                    None
-                };
-                if retry_after.is_some_and(|delay| delay > policy.max_retry_after_ms) {
-                    return checked(response).await;
+                Err(error) if policy.retry_on_network_errors && retries < policy.max_retries && !error.is_builder() => {
+                    retries += 1;
+                    (network_reason(&error).to_owned(), backoff(&policy, retries))
                 }
-                retries += 1;
-                let delay = backoff(policy, retries).max(Duration::from_millis(retry_after.unwrap_or(0)));
-                tokio::time::sleep(delay).await;
-            }
-            Err(error) if policy.retry_on_network_errors && retries < policy.max_retries => {
-                retries += 1;
-                tokio::time::sleep(backoff(policy, retries)).await;
-            }
-            Err(error) => return Err(error.into()),
+                Err(error) => Err(error)?,
+            };
+            let (reason, delay) = reason;
+            yield Connect::Retrying(RetryNotice {
+                attempt: retries,
+                max_retries: policy.max_retries,
+                delay_ms: u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                reason,
+            });
+            tokio::time::sleep(delay).await;
         }
+    })
+}
+
+/// [`connect`] without notices, for requests that are not streamed to the user.
+async fn send_with_retry<F>(policy: RetryPolicy, build: F) -> Result<Response, LlmError>
+where
+    F: FnMut() -> RequestBuilder + Send + 'static,
+{
+    let mut steps = connect(policy, build);
+    while let Some(step) = steps.next().await {
+        if let Connect::Ready(response) = step? {
+            return Ok(response);
+        }
+    }
+    Err(LlmError::Decode("no response".into()))
+}
+
+fn network_reason(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        "timeout"
+    } else if error.is_connect() {
+        "connection error"
+    } else {
+        "network error"
     }
 }
 
+/// Wait before retry number `retry_number` (1 for the first retry): `initial_backoff_ms * multiplier^(n-1)`,
+/// capped at `max_backoff_ms`, plus up to 50% jitter when enabled.
 fn backoff(policy: &RetryPolicy, retry_number: u32) -> Duration {
     use rand::Rng;
     let exponent = retry_number.saturating_sub(1) as f64;
@@ -543,7 +604,11 @@ fn backoff(policy: &RetryPolicy, retry_number: u32) -> Duration {
     } else {
         scaled.round() as u64
     };
-    let jitter_ms = if policy.jitter { rand::rng().random_range(0..=base_ms / 2) } else { 0 };
+    let jitter_ms = if policy.jitter {
+        rand::rng().random_range(0..=base_ms / 2)
+    } else {
+        0
+    };
     Duration::from_millis(base_ms.saturating_add(jitter_ms))
 }
 
@@ -1638,8 +1703,35 @@ mod tests {
         ] {
             assert!(retryable(status));
         }
-        assert!(!retryable(StatusCode::BAD_REQUEST));
-        let retry_after = header::HeaderValue::from_static("3");
-        assert!(retry_delay(1, Some(&retry_after)) >= std::time::Duration::from_secs(3));
+        for status in [StatusCode::BAD_REQUEST, StatusCode::UNAUTHORIZED, StatusCode::NOT_FOUND] {
+            assert!(!retryable(status));
+        }
+        assert_eq!(retry_after_ms(&header::HeaderValue::from_static("3")), Some(3_000));
+        assert_eq!(retry_after_ms(&header::HeaderValue::from_static("soon")), None);
+    }
+
+    #[test]
+    fn backoff_grows_by_the_multiplier_and_is_capped() {
+        let policy = RetryPolicy {
+            initial_backoff_ms: 100,
+            multiplier: 3.0,
+            max_backoff_ms: 1_000,
+            jitter: false,
+            ..RetryPolicy::default()
+        };
+        let delays: Vec<u64> = (1..=5).map(|n| backoff(&policy, n).as_millis() as u64).collect();
+        assert_eq!(delays, [100, 300, 900, 1_000, 1_000]);
+    }
+
+    #[test]
+    fn jitter_adds_at_most_half_the_backoff() {
+        let policy = RetryPolicy {
+            initial_backoff_ms: 200,
+            ..RetryPolicy::default()
+        };
+        for _ in 0..200 {
+            let ms = backoff(&policy, 1).as_millis() as u64;
+            assert!((200..=300).contains(&ms), "{ms}");
+        }
     }
 }

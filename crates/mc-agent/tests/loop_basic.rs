@@ -478,3 +478,27 @@ fn json_args_survive_unicode_in_transcript() {
     assert_eq!(mc_agent::canonical_string(&v), r#"{"a":[1,2],"b":"é"}"#);
     let _ = ContentBlock::Text(String::new());
 }
+
+#[tokio::test]
+async fn provider_retry_notices_become_retrying_events_without_touching_the_transcript() {
+    let mut r = rig(
+        vec![
+            Script::new()
+                .event(mc_llm::Event::Retrying(mc_llm::RetryNotice {
+                    attempt: 1,
+                    max_retries: 3,
+                    delay_ms: 200,
+                    reason: "HTTP 503".into(),
+                }))
+                .text("ok")
+                .stop(StopReason::EndTurn),
+        ],
+        vec![],
+        |_| {},
+    );
+    let (_, events) = run(&mut r.agent, "hi").await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::Retrying { attempt: 1, max_retries: 3, delay_ms: 200, reason } if reason == "HTTP 503"
+    )));
+}

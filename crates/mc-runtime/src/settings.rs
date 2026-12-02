@@ -22,13 +22,15 @@ use std::{
 
 use mc_settings::{
     CredentialError, CredentialRef, CredentialSource, CredentialStore, EffectiveSettings, Paths, ProjectDefaults,
-    ProviderDefinition, SecretString, SessionOverrides, Settings, SettingsError, SettingsStore,
+    ProviderDefinition, RetryPolicy, RetryPolicyOverrides, SecretString, SessionOverrides, Settings, SettingsError,
+    SettingsStore,
 };
 use mc_tokens::{ModelRegistry, ProviderAuth as RegistryAuth};
 
 use crate::{
     host::{HostConfig, ProjectCommandStore, ProjectStoreError},
-    provider::{ProviderFactory, provider_with_auth},
+    provider::{ProviderFactory, provider_with_retry},
+    retry::RetryHandle,
 };
 use mc_tokens::ProviderEntry;
 
@@ -88,16 +90,20 @@ pub struct RuntimeSettings {
     paths: Paths,
     store: SettingsStore,
     credentials: CredentialStore,
+    /// Retry fields of the saved settings, shared with every provider built from them.
+    retry: RetryHandle,
 }
 
 impl RuntimeSettings {
     /// Settings under `paths` with a given credential store (tests inject an in-memory one).
     pub fn new(paths: Paths, credentials: CredentialStore) -> Self {
         let store = SettingsStore::new(paths.config_file());
+        let retry = RetryHandle::shared_for(&paths.config_file(), store.load().ok().as_ref());
         Self {
             paths,
             store,
             credentials,
+            retry,
         }
     }
 
@@ -124,8 +130,13 @@ impl RuntimeSettings {
     }
 
     /// Validate and atomically save `settings`; fails with a revision conflict when `expected_revision` is stale.
+    ///
+    /// A changed retry policy applies to the next request of every provider built from these settings; see
+    /// [`set_retry_policy`](Self::set_retry_policy).
     pub fn save(&self, settings: &Settings, expected_revision: u64) -> Result<Settings, RuntimeSettingsError> {
-        Ok(self.store.save(settings, expected_revision)?)
+        let saved = self.store.save(settings, expected_revision)?;
+        self.retry.refresh(&saved);
+        Ok(saved)
     }
 
     /// Read-modify-write under one lock.
@@ -134,7 +145,78 @@ impl RuntimeSettings {
         expected_revision: u64,
         mutate: impl FnOnce(&mut Settings) -> Result<(), SettingsError>,
     ) -> Result<Settings, RuntimeSettingsError> {
-        Ok(self.store.update(expected_revision, mutate)?)
+        let saved = self.store.update(expected_revision, mutate)?;
+        self.retry.refresh(&saved);
+        Ok(saved)
+    }
+
+    // ---- request retries --------------------------------------------------------------------------------------
+
+    /// The global request retry policy from the saved user settings (defaults when never set).
+    pub fn retry_policy(&self) -> Result<RetryPolicy, RuntimeSettingsError> {
+        Ok(self.store.load()?.retry)
+    }
+
+    /// Saves the global retry policy after validating it ([`RetryPolicy::validate`]; a bad value is
+    /// [`SettingsError::Validation`] naming the field and nothing is written). Every provider built from this
+    /// `RuntimeSettings` (or any other over the same config file in this process) uses the new policy for its next
+    /// request; a request already retrying keeps the policy it started with. Returns the saved settings.
+    pub fn set_retry_policy(&self, policy: RetryPolicy) -> Result<Settings, RuntimeSettingsError> {
+        let current = self.store.load()?;
+        self.update(current.revision, move |settings| {
+            settings.retry = policy;
+            Ok(())
+        })
+    }
+
+    /// The provider's own retry overrides in user settings, `None` when it has none. Fails for an undefined
+    /// provider. These are only the fields the provider replaces; see
+    /// [`effective_provider_retry_policy`](Self::effective_provider_retry_policy) for the merged result.
+    pub fn provider_retry_overrides(
+        &self,
+        provider_id: &str,
+    ) -> Result<Option<RetryPolicyOverrides>, RuntimeSettingsError> {
+        let settings = self.store.load()?;
+        settings
+            .providers
+            .get(provider_id)
+            .map(|provider| provider.retry.clone())
+            .ok_or_else(|| RuntimeSettingsError::UnknownProvider(provider_id.to_owned()))
+    }
+
+    /// Sets (`Some`) or clears (`None`) a provider's retry overrides. Unspecified fields inherit the global policy;
+    /// the merged policy is validated, so `Some(max_backoff_ms = 1)` over a larger global initial backoff is
+    /// rejected. Applies to the provider's next request like [`set_retry_policy`](Self::set_retry_policy).
+    pub fn set_provider_retry_overrides(
+        &self,
+        provider_id: &str,
+        overrides: Option<RetryPolicyOverrides>,
+    ) -> Result<Settings, RuntimeSettingsError> {
+        let current = self.store.load()?;
+        if !current.providers.contains_key(provider_id) {
+            return Err(RuntimeSettingsError::UnknownProvider(provider_id.to_owned()));
+        }
+        let id = provider_id.to_owned();
+        self.update(current.revision, move |settings| {
+            if let Some(provider) = settings.providers.get_mut(&id) {
+                provider.retry = overrides;
+            }
+            Ok(())
+        })
+    }
+
+    /// The policy a provider's requests use according to user settings: global fields with the provider's overrides
+    /// applied. (`models.toml` `[providers."<id>"]` overrides, which sit between the two, are not part of settings.)
+    pub fn effective_provider_retry_policy(&self, provider_id: &str) -> Result<RetryPolicy, RuntimeSettingsError> {
+        let settings = self.store.load()?;
+        let provider = settings
+            .providers
+            .get(provider_id)
+            .ok_or_else(|| RuntimeSettingsError::UnknownProvider(provider_id.to_owned()))?;
+        Ok(provider.retry.as_ref().map_or_else(
+            || settings.retry.clone(),
+            |overrides| overrides.apply_to(&settings.retry),
+        ))
     }
 
     /// Merge the user document, the project layer (`<project>/.mc/config.toml`, if a root is given) and session
@@ -165,9 +247,12 @@ impl RuntimeSettings {
     ) -> Result<HostConfig, RuntimeSettingsError> {
         let root = root.into();
         let user = self.store.load()?;
+        // Pick up edits made to the file by hand since this process last saved.
+        self.retry.refresh(&user);
         let project = ProjectDefaults::load(&ProjectDefaults::path_for(&root))?;
         let effective = EffectiveSettings::resolve(&user, Some(&project), session)?;
-        let mut config = HostConfig::from_settings(root.clone(), registry, &effective, &self.credentials)?;
+        let mut config =
+            HostConfig::from_settings_with_retry(root.clone(), registry, &effective, &self.credentials, &self.retry)?;
         if config.approve_commands {
             config.run_commands = user.commands_for(&root);
             config.project_grants = Some(Arc::new(ProjectGrants::new(self.clone(), root, user.revision)));
@@ -396,6 +481,17 @@ impl HostConfig {
         effective: &EffectiveSettings,
         credentials: &CredentialStore,
     ) -> Result<Self, RuntimeSettingsError> {
+        let retry = RetryHandle::detached(&effective.retry, &effective.providers);
+        Self::from_settings_with_retry(root, registry, effective, credentials, &retry)
+    }
+
+    fn from_settings_with_retry(
+        root: impl Into<PathBuf>,
+        registry: ModelRegistry,
+        effective: &EffectiveSettings,
+        credentials: &CredentialStore,
+        retry: &RetryHandle,
+    ) -> Result<Self, RuntimeSettingsError> {
         let resolved_model = registry
             .resolve_id(&effective.model)
             .ok_or_else(|| RuntimeSettingsError::UnknownModel(effective.model.clone()))?;
@@ -412,6 +508,7 @@ impl HostConfig {
             effective.provider.clone().map(|id| (selected_provider, id)),
             registry_providers,
             credentials.clone(),
+            retry.clone(),
         );
         Ok(config)
     }
@@ -494,14 +591,18 @@ impl ProjectCommandStore for ProjectGrants {
 /// the registry provider is the one the selected model uses.
 fn settings_provider<'a>(
     providers: &'a BTreeMap<String, ProviderDefinition>,
-    selected: Option<&(String, String)>,
+    selected: Option<&'a (String, String)>,
     registry_provider: &str,
-) -> Option<&'a ProviderDefinition> {
-    providers.get(registry_provider).or_else(|| {
-        selected
-            .filter(|(registry_name, _)| registry_name == registry_provider)
-            .and_then(|(_, id)| providers.get(id))
-    })
+) -> Option<(&'a str, &'a ProviderDefinition)> {
+    providers
+        .get_key_value(registry_provider)
+        .map(|(id, definition)| (id.as_str(), definition))
+        .or_else(|| {
+            selected
+                .filter(|(registry_name, _)| registry_name == registry_provider)
+                .and_then(|(_, id)| providers.get_key_value(id))
+                .map(|(id, definition)| (id.as_str(), definition))
+        })
 }
 
 /// A [`ProviderFactory`] that takes endpoint and key per field from, in order: the settings provider
@@ -512,9 +613,13 @@ pub(crate) fn settings_provider_factory(
     selected: Option<(String, String)>,
     registry_providers: BTreeMap<String, ProviderEntry>,
     credentials: CredentialStore,
+    retry: RetryHandle,
 ) -> ProviderFactory {
     Arc::new(move |spec| {
-        let definition = settings_provider(&providers, selected.as_ref(), &spec.provider);
+        let (definition_id, definition) = match settings_provider(&providers, selected.as_ref(), &spec.provider) {
+            Some((id, definition)) => (Some(id.to_owned()), Some(definition)),
+            None => (None, None),
+        };
         let entry = registry_providers.get(&spec.provider);
         let no_auth = definition.is_some_and(|d| d.auth == mc_settings::ProviderAuth::None)
             || (definition.is_none() && entry.and_then(|e| e.auth) == Some(RegistryAuth::None));
@@ -529,11 +634,12 @@ pub(crate) fn settings_provider_factory(
             layered_endpoint_key(definition, entry, &credentials)
                 .map_err(|e| format!("provider `{}`: {e}", spec.provider))?
         };
-        provider_with_auth(
+        provider_with_retry(
             spec,
             endpoint,
             key,
             if no_auth { RegistryAuth::None } else { RegistryAuth::Key },
+            Some(retry.resolver(definition_id, entry.and_then(|e| e.retry.clone()))),
         )
     })
 }
@@ -771,6 +877,7 @@ mod tests {
             Some(("prov-a".into(), "prov-a".into())),
             BTreeMap::new(),
             store_with_env(&[("PROV_A_KEY", "sk-from-env")]),
+            RetryHandle::default(),
         );
         let spec = registry().models["m1"].clone();
         assert!(factory(&spec).is_ok());
@@ -788,7 +895,7 @@ mod tests {
             },
         );
         let credentials = CredentialStore::unavailable("no secret service").with_env_lookup(|_| None);
-        let factory = settings_provider_factory(providers, None, BTreeMap::new(), credentials);
+        let factory = settings_provider_factory(providers, None, BTreeMap::new(), credentials, RetryHandle::default());
         let spec = registry().models["m1"].clone();
         let Err(message) = factory(&spec) else {
             panic!("expected a missing-store error");
@@ -982,6 +1089,7 @@ mod tests {
             base_url: url.map(Into::into),
             api_key: key.map(Into::into),
             auth: None,
+            retry: None,
         }
     }
 
@@ -1023,7 +1131,13 @@ mod tests {
             "prov-a".to_owned(),
             entry(Some("http://127.0.0.1:9/v1"), Some("sk-reg")),
         )]);
-        let factory = settings_provider_factory(BTreeMap::new(), None, providers, store_with_env(&[]));
+        let factory = settings_provider_factory(
+            BTreeMap::new(),
+            None,
+            providers,
+            store_with_env(&[]),
+            RetryHandle::default(),
+        );
         assert!(factory(&registry().models["m1"]).is_ok());
     }
 

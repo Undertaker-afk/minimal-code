@@ -3,10 +3,12 @@
 
 use std::{collections::BTreeMap, env, path::PathBuf, sync::Arc};
 
-use mc_llm::{AnthropicProvider, OpenAiCompatibleProvider, OpenAiResponsesProvider, Provider};
+use mc_llm::{AnthropicProvider, OpenAiCompatibleProvider, OpenAiResponsesProvider, Provider, RetryPolicy};
 use mc_settings::SecretString;
 use mc_tokens::{ModelSpec, ProviderAuth, ProviderEntry};
 use serde_json::Value;
+
+use crate::retry::RetryResolver;
 
 /// Builds the provider for a model. Hosts can replace it (tests use a scripted provider).
 /// It may read files and the environment, so call it off any UI thread.
@@ -27,7 +29,18 @@ pub fn registry_provider_factory(providers: BTreeMap<String, ProviderEntry>) -> 
         let entry = providers.get(&spec.provider);
         let endpoint = entry.and_then(|e| e.base_url.clone());
         let key = entry.and_then(|e| e.api_key.clone()).map(SecretString::new);
-        provider_with_auth(spec, endpoint, key, entry.and_then(|e| e.auth).unwrap_or_default())
+        let policy = entry
+            .and_then(|e| e.retry.as_ref())
+            .map_or_else(RetryPolicy::default, |overrides| {
+                overrides.apply_to(&RetryPolicy::default())
+            });
+        provider_with_retry(
+            spec,
+            endpoint,
+            key,
+            entry.and_then(|e| e.auth).unwrap_or_default(),
+            Some(Arc::new(move || policy.clone())),
+        )
     })
 }
 
@@ -53,6 +66,20 @@ pub fn provider_with_auth(
     key_override: Option<SecretString>,
     auth: ProviderAuth,
 ) -> Result<Arc<dyn Provider>, String> {
+    provider_with_retry(spec, endpoint_override, key_override, auth, None)
+}
+
+/// Like [`provider_with_auth`], with the retry policy source: called once per new request, so a policy that
+/// changes between requests (see `RuntimeSettings::set_retry_policy`) applies to the next one. `None` uses
+/// [`RetryPolicy::default`].
+pub fn provider_with_retry(
+    spec: &ModelSpec,
+    endpoint_override: Option<String>,
+    key_override: Option<SecretString>,
+    auth: ProviderAuth,
+    retry: Option<RetryResolver>,
+) -> Result<Arc<dyn Provider>, String> {
+    let retry = retry.unwrap_or_else(|| Arc::new(RetryPolicy::default));
     if auth == ProviderAuth::None {
         if matches!(spec.provider.as_str(), "anthropic" | "openai") {
             return Err(format!("provider `{}` requires keyed authentication", spec.provider));
@@ -62,7 +89,8 @@ pub fn provider_with_auth(
             .or_else(|| env::var("OPENAI_BASE_URL").ok())
             .or_else(|| opencode_endpoint(&spec.provider));
         let url = endpoint.ok_or_else(|| format!("provider `{}` needs MC_BASE_URL", spec.provider))?;
-        return Ok(Arc::new(OpenAiCompatibleProvider::new(chat_endpoint(&url), None)));
+        let p = OpenAiCompatibleProvider::new(chat_endpoint(&url), None).with_retry_policy_resolver(move || retry());
+        return Ok(Arc::new(p));
     }
     let opencode = opencode_provider(&spec.provider);
     let endpoint_env = match spec.provider.as_str() {
@@ -104,7 +132,8 @@ pub fn provider_with_auth(
             let p = match endpoint {
                 Some(u) => AnthropicProvider::with_endpoint(key, u),
                 None => AnthropicProvider::new(key),
-            };
+            }
+            .with_retry_policy_resolver(move || retry());
             Ok(Arc::new(p) as Arc<dyn Provider>)
         }
         "openai" => {
@@ -112,7 +141,8 @@ pub fn provider_with_auth(
             let p = match endpoint {
                 Some(u) => OpenAiResponsesProvider::with_endpoint(key, u),
                 None => OpenAiResponsesProvider::new(key),
-            };
+            }
+            .with_retry_policy_resolver(move || retry());
             Ok(Arc::new(p) as Arc<dyn Provider>)
         }
         _ => {
@@ -123,7 +153,9 @@ pub fn provider_with_auth(
                         .flatten()
                 })
                 .ok_or_else(|| format!("provider `{}` needs MC_BASE_URL", spec.provider))?;
-            Ok(Arc::new(OpenAiCompatibleProvider::new(chat_endpoint(&url), key)))
+            Ok(Arc::new(
+                OpenAiCompatibleProvider::new(chat_endpoint(&url), key).with_retry_policy_resolver(move || retry()),
+            ))
         }
     }
 }
