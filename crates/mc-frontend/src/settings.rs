@@ -2,6 +2,8 @@
 //! Settings for the current run. Provider values are only applied on Save.
 
 mod catalog;
+mod logos;
+mod status;
 mod store;
 
 use std::cell::Cell;
@@ -21,7 +23,6 @@ use mc_runtime::SecretString;
 
 use crate::App;
 use crate::shortcuts::SendKey;
-use crate::slop;
 use crate::theme::{
     self, Palette, SETTINGS_CONTENT_WIDTH, SETTINGS_FIELD_WIDTH, SETTINGS_MAX_HEIGHT, SETTINGS_MAX_WIDTH,
     SETTINGS_NAV_WIDTH, SETTINGS_STACK_BELOW, control, palette, radius, space, text,
@@ -35,6 +36,7 @@ const API_KEY: &str = "API key";
 const MODEL: &str = "Model name";
 const THEME_SECTION: &str = "Color theme";
 const PROVIDER_SECTION: &str = "Provider connection";
+const STATUS: &str = "Connection status";
 const SEND_KEY: &str = "Send message with";
 const CHAT_SECTION: &str = "Message input";
 
@@ -92,14 +94,19 @@ impl Settings {
     fn cleaned(base_url: &str, model: &str) -> Result<(String, String), &'static str> {
         let base_url = base_url.trim();
         if !valid_base_url(base_url) {
-            return Err("Use an http:// or https:// URL with a host, or leave it empty.");
+            return Err(
+                "Use an https:// URL (http:// only for this computer or your own network) with a host and without a user name or password, or leave it empty.",
+            );
         }
         Ok((base_url.to_string(), model.trim().to_string()))
     }
 
     /// Whether the fields differ from what is saved, so closing would lose it.
     fn differs_from(&self, base_url: &str, api_key_typed: &str, model: &str, removal_marked: bool) -> bool {
-        self.base_url != base_url || self.model != model || !api_key_typed.trim().is_empty() || removal_marked
+        self.base_url.trim_end_matches('/') != base_url.trim().trim_end_matches('/')
+            || self.model.trim() != model.trim()
+            || !api_key_typed.trim().is_empty()
+            || removal_marked
     }
 }
 
@@ -135,7 +142,15 @@ impl Category {
             Self::Appearance => &[THEME_SECTION, THEME, "Dark", "Light"],
             // "Enter" is found on every system, also where the key is shown as a symbol.
             Self::Chat => &[CHAT_SECTION, SEND_KEY, "Enter"],
-            Self::Providers => &[PROVIDER_SECTION, PROVIDER, CATALOG_MODEL, BASE_URL, API_KEY, MODEL],
+            Self::Providers => &[
+                PROVIDER_SECTION,
+                PROVIDER,
+                CATALOG_MODEL,
+                BASE_URL,
+                API_KEY,
+                MODEL,
+                STATUS,
+            ],
         };
         titles.iter().any(|title| self.shows(query, title))
             || self == Self::Chat && SendKey::ALL.iter().any(|key| self.shows(query, &key.label()))
@@ -163,20 +178,43 @@ fn valid_base_url(value: &str) -> bool {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    // Neither user info nor a port is a host.
-    let host_and_port = authority.rsplit('@').next().unwrap_or_default();
-    let (host, after_host) = match host_and_port.strip_prefix('[') {
+    // User info could hold a password, and the URL is saved as plain text.
+    if authority.contains('@') {
+        return false;
+    }
+    // A port is not part of the host.
+    let (host, after_host) = match authority.strip_prefix('[') {
         Some(ipv6) => ipv6.split_once(']').unwrap_or_default(),
-        None => host_and_port.split_at(host_and_port.find(':').unwrap_or(host_and_port.len())),
+        None => authority.split_at(authority.find(':').unwrap_or(authority.len())),
     };
     let port_ok = after_host.is_empty()
         || after_host
             .strip_prefix(':')
             .is_some_and(|port| port.parse::<u16>().is_ok());
-    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-        && !host.is_empty()
-        && port_ok
-        && !value.chars().any(char::is_whitespace)
+    let scheme_ok = if scheme.eq_ignore_ascii_case("https") {
+        true
+    } else if scheme.eq_ignore_ascii_case("http") {
+        http_host_allowed(host)
+    } else {
+        false
+    };
+    scheme_ok && !host.is_empty() && port_ok && !value.chars().any(char::is_whitespace)
+}
+
+/// Plain HTTP is only safe on this computer or the user's own network.
+fn http_host_allowed(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
+        return true;
+    }
+    if let Ok(ipv4) = host.parse::<std::net::Ipv4Addr>() {
+        return ipv4.is_loopback() || ipv4.is_private() || ipv4.is_link_local();
+    }
+    if let Ok(ipv6) = host.parse::<std::net::Ipv6Addr>() {
+        let first = ipv6.segments()[0];
+        return ipv6.is_loopback() || (first & 0xfe00) == 0xfc00;
+    }
+    false
 }
 
 struct SettingsView {
@@ -212,11 +250,26 @@ impl SettingsView {
         cx.set_global(Catalog::Loading);
         let download = cx.background_spawn(async { catalog::fetch() });
         cx.spawn(async move |_, cx| {
-            let catalog = match download.await {
-                Ok(providers) => Catalog::Loaded(providers.into()),
-                Err(message) => Catalog::Failed(message),
+            let providers = match download.await {
+                Ok(providers) => providers,
+                Err(message) => return cx.update(|cx| cx.set_global(Catalog::Failed(message))),
             };
-            cx.update(|cx| cx.set_global(catalog));
+            let ids: Vec<String> = providers.iter().map(|provider| provider.id.clone()).collect();
+            cx.update(|cx| cx.set_global(Catalog::Loaded(providers.into())));
+            // The list is usable at once; the logos follow in batches, so the first
+            // ones show up while the rest still load and one slow logo holds nobody.
+            for batch in ids.chunks(logos::BATCH) {
+                let batch = batch.to_vec();
+                let found = cx.background_spawn(async move { logos::fetch_all(&batch) }).await;
+                cx.update(|cx| {
+                    let mut all = cx
+                        .try_global::<logos::LogoStore>()
+                        .map(|store| store.0.clone())
+                        .unwrap_or_default();
+                    all.extend(found);
+                    cx.set_global(logos::LogoStore(all));
+                });
+            }
         })
         .detach();
     }
@@ -291,6 +344,20 @@ impl SettingsView {
             }
         })
         .detach();
+        // A saved connection to a catalog provider is shown as chosen, with its logo.
+        let saved = self.app.read(cx).settings.base_url.clone();
+        let found = self
+            .providers_loaded(cx)
+            .and_then(|providers| catalog::provider_for_url(providers, &saved));
+        if self.pick.is_none()
+            && let Some(index) = found
+        {
+            // Set first: choosing a provider would otherwise refill the fields.
+            self.pick = Some(Pick::Provider(index));
+            select.update(cx, |state, cx| {
+                state.set_selected_value(&Pick::Provider(index), window, cx)
+            });
+        }
         self.provider_select = Some(select);
     }
 
@@ -347,7 +414,7 @@ impl SettingsView {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving {
+        if self.saving || self.app.read(cx).settings_unreadable {
             return;
         }
         let (base_url, model) = match Settings::cleaned(&self.base_url.read(cx).value(), &self.model.read(cx).value()) {
@@ -404,6 +471,8 @@ impl SettingsView {
                             this.app.update(cx, |app, _| app.settings = settings);
                         }
                         this.error = Some(message.into());
+                        // What is stored may have changed; the old result is void.
+                        status::reset(cx);
                         cx.notify();
                     }
                 }
@@ -419,13 +488,94 @@ impl SettingsView {
             app.settings_error = None;
         });
         self.set_fields(base_url, model, window, cx);
+        self.test_connection(cx);
+    }
+
+    /// Tests what is saved; demo runs have nothing saved to test.
+    fn test_connection(&mut self, cx: &mut Context<Self>) {
+        if let Some(settings_store) = self.app.read(cx).settings_store.clone() {
+            status::start(settings_store, cx);
+        }
+    }
+
+    fn status_row(&self, cx: &mut Context<Self>) -> (&'static str, SharedString, AnyElement) {
+        let demo = self.app.read(cx).settings_store.is_none();
+        let current = status::current(cx);
+        let testing = current == status::Status::Testing;
+        let mut note = if demo {
+            "Not available in demo runs.".to_owned()
+        } else {
+            current.label()
+        };
+        if !demo && self.is_dirty(cx) {
+            note.push_str(" Save to test your changes.");
+        }
+        // The state also has a symbol, so it can be told apart at a glance.
+        let symbol = match current {
+            status::Status::Connected { .. } => Some(IconName::CircleCheck),
+            status::Status::Failed(_) => Some(IconName::CircleAlert),
+            _ => None,
+        };
+        let control = div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(space::S2))
+            .children(symbol.map(|symbol| Icon::new(symbol).size(px(control::ICON))))
+            .child(
+                Button::new("test-connection")
+                    .outline()
+                    .h(px(control::ROW))
+                    .px(px(space::S3))
+                    .icon(IconName::RefreshCw)
+                    .label(if testing { "Testing…" } else { "Test connection" })
+                    .disabled(demo || testing || self.saving)
+                    .on_click(cx.listener(|this, _, _, cx| this.test_connection(cx))),
+            );
+        (STATUS, note.into(), control.into_any_element())
+    }
+
+    /// Reads the saved settings again after a failed load. Only a successful read
+    /// switches saving back on.
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings_store) = self.app.read(cx).settings_store.clone() else {
+            return;
+        };
+        self.error = None;
+        cx.notify();
+        let task = cx.background_spawn(async move { store::load(&settings_store) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(connection) => {
+                    let settings = Settings::from(connection);
+                    let (base_url, model) = (settings.base_url.clone(), settings.model.clone());
+                    this.app.update(cx, |app, _| {
+                        app.settings = settings;
+                        app.settings_error = None;
+                        app.settings_unreadable = false;
+                    });
+                    this.set_fields(base_url, model, window, cx);
+                    status::reset(cx);
+                }
+                Err(message) => {
+                    this.error = Some(format!("Settings could not be loaded: {message}").into());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Save and Discard stay in view while there is a draft or an error.
     fn draft_bar(&self, dirty: bool, cx: &mut Context<Self>) -> Option<Div> {
         let colors = palette(cx);
-        let failed = self.url_error.is_some() || self.error.is_some();
+        let unreadable = self.app.read(cx).settings_unreadable;
+        let failed = unreadable || self.url_error.is_some() || self.error.is_some();
         let message: SharedString = match (&self.url_error, &self.error) {
+            _ if unreadable => {
+                "Your saved settings could not be read, so saving is off. Repair the file, then retry.".into()
+            }
             _ if self.saving => "Saving…".into(),
             (Some(_), _) => "Check the provider base URL.".into(),
             (None, Some(error)) => error.clone(),
@@ -457,23 +607,37 @@ impl SettingsView {
                         })
                         .child(div().min_w_0().child(message)),
                 )
-                .child(
-                    Button::new("discard-provider-settings")
-                        .outline()
-                        .h(px(control::ROW))
-                        .px(px(space::S4))
-                        .label("Discard")
-                        .disabled(self.saving)
-                        .on_click(cx.listener(|this, _, window, cx| this.discard(window, cx))),
-                )
-                .child(
-                    slop::accent(Button::new("save-provider-settings").primary(), cx)
-                        .h(px(control::ROW))
-                        .px(px(space::S4))
-                        .label(if self.saving { "Saving…" } else { "Save" })
-                        .disabled(self.saving)
-                        .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                )
+                .when(unreadable, |bar| {
+                    bar.child(
+                        Button::new("retry-load-settings")
+                            .outline()
+                            .h(px(control::ROW))
+                            .px(px(space::S4))
+                            .icon(IconName::RefreshCw)
+                            .label("Retry")
+                            .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
+                    )
+                })
+                .when(!unreadable, |bar| {
+                    bar.child(
+                        Button::new("discard-provider-settings")
+                            .outline()
+                            .h(px(control::ROW))
+                            .px(px(space::S4))
+                            .label("Discard")
+                            .disabled(self.saving)
+                            .on_click(cx.listener(|this, _, window, cx| this.discard(window, cx))),
+                    )
+                    .child(
+                        Button::new("save-provider-settings")
+                            .primary()
+                            .h(px(control::ROW))
+                            .px(px(space::S4))
+                            .label(if self.saving { "Saving…" } else { "Save" })
+                            .disabled(self.saving)
+                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                    )
+                })
         })
     }
 
@@ -554,12 +718,11 @@ impl SettingsView {
             let icon = match choice {
                 theme::Look::Dark => IconName::Moon,
                 theme::Look::Light => IconName::Sun,
-                theme::Look::AiSlop => IconName::Star,
             };
             // The chosen theme is the filled button.
             let button = Button::new(label);
             let button = if choice == chosen {
-                slop::accent(button.primary(), cx)
+                button.primary()
             } else {
                 button.outline()
             };
@@ -582,7 +745,7 @@ impl SettingsView {
                     }
                 }))
         }));
-        section(THEME_SECTION, colors).child(slop::glass(card(colors), cx).child(setting_row(
+        section(THEME_SECTION, colors).child(card(colors).child(setting_row(
             THEME,
             "Choose how the app looks for this run.",
             buttons,
@@ -631,12 +794,25 @@ impl SettingsView {
                     Some(Pick::Provider(index)) => providers.get(index).map(|provider| provider.details().into()),
                     _ => None,
                 };
+                // The closed picker shows text only, so the chosen logo stands beside it.
+                let chosen = match self.pick {
+                    Some(Pick::Provider(index)) => providers.get(index).map(|provider| provider.id.as_str()),
+                    _ => None,
+                };
+                let logo = chosen.map(|id| logos::mark(Some(id), cx));
                 let control = self.provider_select.as_ref().map(|select| {
-                    Select::new(select)
+                    let picker = Select::new(select)
                         .min_h(px(control::ROW))
                         .placeholder("Choose a provider")
                         .search_placeholder("Search providers")
-                        .accessibility_label(PROVIDER)
+                        .accessibility_label(PROVIDER);
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::S2))
+                        .children(logo)
+                        .child(div().flex_1().min_w_0().child(picker))
                         .into_any_element()
                 });
                 (
@@ -731,45 +907,52 @@ impl SettingsView {
             (
                 API_KEY,
                 key_note,
+                // The buttons stand under the field: beside it, "Saved. Type to replace." was cut off.
                 div()
                     .flex()
-                    .items_center()
+                    .flex_col()
                     .gap(px(space::S2))
                     .child(
                         div()
-                            .flex_1()
+                            .w_full()
                             .min_w_0()
                             .child(input(API_KEY, &self.api_key, colors).content_type(InputContentType::Password)),
                     )
                     .child(
-                        Button::new("reveal-api-key")
-                            .outline()
-                            .h(px(control::ROW))
-                            .flex_shrink_0()
-                            .label(if self.revealed { "Hide" } else { "Show" })
-                            .icon(if self.revealed { IconName::EyeOff } else { IconName::Eye })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.revealed = !this.revealed;
-                                this.api_key
-                                    .update(cx, |state, cx| state.set_masked(!this.revealed, window, cx));
-                                cx.notify();
-                            })),
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(space::S2))
+                            .child(
+                                Button::new("reveal-api-key")
+                                    .outline()
+                                    .h(px(control::ROW))
+                                    .flex_shrink_0()
+                                    .label(if self.revealed { "Hide" } else { "Show" })
+                                    .icon(if self.revealed { IconName::EyeOff } else { IconName::Eye })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.revealed = !this.revealed;
+                                        this.api_key
+                                            .update(cx, |state, cx| state.set_masked(!this.revealed, window, cx));
+                                        cx.notify();
+                                    })),
+                            )
+                            .when(has_saved_key, |this| {
+                                this.child(
+                                    Button::new("remove-api-key")
+                                        .outline()
+                                        .h(px(control::ROW))
+                                        .flex_shrink_0()
+                                        .label(removal_label)
+                                        .disabled(self.saving)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.removal_marked = !this.removal_marked;
+                                            this.api_key.update(cx, |state, cx| state.set_value("", window, cx));
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
                     )
-                    .when(has_saved_key, |this| {
-                        this.child(
-                            Button::new("remove-api-key")
-                                .outline()
-                                .h(px(control::ROW))
-                                .flex_shrink_0()
-                                .label(removal_label)
-                                .disabled(self.saving)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.removal_marked = !this.removal_marked;
-                                    this.api_key.update(cx, |state, cx| state.set_value("", window, cx));
-                                    cx.notify();
-                                })),
-                        )
-                    })
                     .into_any_element(),
             ),
             (
@@ -778,18 +961,18 @@ impl SettingsView {
                 input(MODEL, &self.model, colors).into_any_element(),
             ),
         ]);
+        rows.push(self.status_row(cx));
         let rows = rows
             .into_iter()
             .filter(|(title, ..)| Category::Providers.shows(query, title));
-        let card =
-            slop::glass(card(colors), cx).children(rows.enumerate().map(|(index, (title, description, field))| {
-                let field = div()
-                    .when(narrow, |this| this.w_full())
-                    .when(!narrow, |this| this.w(px(SETTINGS_FIELD_WIDTH)))
-                    .child(field);
-                setting_row(title, description, field, narrow, colors)
-                    .when(index > 0, |this| this.border_t_1().border_color(colors.border))
-            }));
+        let card = card(colors).children(rows.enumerate().map(|(index, (title, description, field))| {
+            let field = div()
+                .when(narrow, |this| this.w_full())
+                .when(!narrow, |this| this.w(px(SETTINGS_FIELD_WIDTH)))
+                .child(field);
+            setting_row(title, description, field, narrow, colors)
+                .when(index > 0, |this| this.border_t_1().border_color(colors.border))
+        }));
 
         section(PROVIDER_SECTION, colors)
             .child(div().px(px(space::S4)).child(caption(
@@ -895,6 +1078,14 @@ impl Render for SettingsView {
                 cx.defer_in(window, |this, _, cx| this.load_catalog(cx));
             }
             self.provider_select(window, cx);
+            // A saved connection shows its state without a click.
+            if status::current(cx) == status::Status::Unknown && self.app.read(cx).settings_store.is_some() {
+                cx.defer_in(window, |this, _, cx| {
+                    if status::current(cx) == status::Status::Unknown {
+                        this.test_connection(cx);
+                    }
+                });
+            }
         }
         let dirty = self.is_dirty(cx);
         let narrow = dialog_size(window).width - px(SETTINGS_NAV_WIDTH) < px(SETTINGS_STACK_BELOW);
@@ -991,7 +1182,10 @@ impl App {
         let settings_store = mc_runtime::RuntimeSettings::platform();
         match store::load(&settings_store) {
             Ok(connection) => self.settings = connection.into(),
-            Err(message) => self.settings_error = Some(format!("Settings could not be loaded: {message}").into()),
+            Err(message) => {
+                self.settings_error = Some(format!("Settings could not be loaded: {message}").into());
+                self.settings_unreadable = true;
+            }
         }
         self.settings_store = Some(settings_store);
     }
@@ -1036,6 +1230,8 @@ impl App {
                 .detach();
             }
             cx.observe_global::<Catalog>(|_, cx| cx.notify()).detach();
+            cx.observe_global::<logos::LogoStore>(|_, cx| cx.notify()).detach();
+            status::observe(cx, |cx| cx.notify());
             SettingsView {
                 app,
                 search: search.clone(),
@@ -1111,6 +1307,17 @@ mod tests {
     }
 
     #[test]
+    fn trimmed_and_trailing_slash_url_do_not_count_as_draft() {
+        let saved = Settings {
+            base_url: "https://a".to_string(),
+            model: "m".to_string(),
+            key: super::store::KeyState::None,
+        };
+        assert!(!saved.differs_from("https://a/ ", "", " m ", false));
+        assert!(saved.differs_from("https://b", "", "m", false));
+    }
+
+    #[test]
     fn a_typed_key_wins_over_removal_and_nothing_typed_keeps_it() {
         use super::store::KeyChange;
         let KeyChange::Replace(key) = pick_key_change(" abc ", true) else {
@@ -1154,11 +1361,19 @@ mod tests {
             "",
             "http://localhost:8080/v1",
             "http://[::1]:8080",
-            "http://user@host.example",
             "https://provider.example/v1",
             "HTTPS://provider.example",
+            "https://host.example/v1/@team",
+            "http://127.0.0.1:11434",
+            "http://192.168.1.5:11434/v1",
+            "http://10.0.0.2",
+            "http://172.20.0.1",
+            "http://myhost.local",
+            "http://[fd12::1]:8080",
+            "https://example.com",
+            "HTTP://LOCALHOST:8080",
         ] {
-            assert!(super::valid_base_url(value));
+            assert!(super::valid_base_url(value), "{value}");
         }
         for value in [
             "provider.example",
@@ -1169,12 +1384,22 @@ mod tests {
             "https://bad host/v1",
             "http://:80",
             "https://@",
+            "http://user@host.example",
+            "https://user:secret@host.example/v1",
+            "https://@host.example",
             "http://[]:80",
             "http://host:abc",
             "http://host:70000",
             "http://[::1]junk",
+            "http://example.com",
+            "http://8.8.8.8",
+            "http://172.32.0.1",
+            "http://192.169.0.1",
+            "http://localhost.evil.com",
+            "http://127.0.0.1.evil.com",
+            "http://[2001:db8::1]",
         ] {
-            assert!(!super::valid_base_url(value));
+            assert!(!super::valid_base_url(value), "{value}");
         }
     }
 }

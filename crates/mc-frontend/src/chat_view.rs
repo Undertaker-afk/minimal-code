@@ -44,17 +44,10 @@ impl App {
             .text_center()
             .text_size(px(font_size))
             .line_height(relative(1.1))
-            .font_weight(FontWeight::BOLD)
-            .map(|headline| {
-                if crate::theme::is_slop(cx) {
-                    headline
-                        .font_weight(FontWeight::EXTRA_BOLD)
-                        .text_color(crate::theme::ai::WHITE)
-                        .child(crate::slop::headline(HEADLINE, 2))
-                } else {
-                    headline.child(HEADLINE)
-                }
-            });
+            // Geist is a geometric face: at display size a medium weight reads
+            // calmer than bold and still leads the page.
+            .font_weight(FontWeight::MEDIUM)
+            .child(HEADLINE);
 
         div()
             .relative()
@@ -307,7 +300,14 @@ fn rows(chat: &Chat, show_activity: bool) -> Vec<Row> {
     let mut changes = (!chat.changes.is_empty()).then_some(false);
     let mut rows = Vec::new();
     let mut start = 0;
-    for group in chat.view.rows.chunk_by(|a, b| is_tool(a) && is_tool(b)) {
+    for group in chat.view.rows.chunk_by(|a, b| {
+        is_tool(a)
+            && is_tool(b)
+            && !match a {
+                DisplayRow::Tool(tool) => approvals.iter().any(|ap| ap.call_id == tool.call_id),
+                _ => false,
+            }
+    }) {
         let len = group.len();
         let tools = || {
             group.iter().filter_map(|row| match row {
@@ -449,7 +449,9 @@ fn user_row(
                 }
             }))
     });
+    let group = SharedString::from(format!("{id}-row"));
     div()
+        .group(group.clone())
         .flex()
         .flex_col()
         .items_end()
@@ -460,11 +462,6 @@ fn user_row(
                 .py(px(space::S2))
                 .bg(colors.raised)
                 .rounded(px(radius::MD))
-                .when(crate::theme::is_slop(cx), |this| {
-                    this.bg(crate::slop::gradient())
-                        .rounded(px(crate::theme::ai::CARD_RADIUS))
-                        .text_color(crate::theme::ai::WHITE)
-                })
                 .flex()
                 .flex_col()
                 .items_end()
@@ -490,7 +487,7 @@ fn user_row(
                     .gap(px(space::S1))
                     .mb(px(-space::S6))
                     .children(toggle)
-                    .child(copy),
+                    .child(on_hover(group, copy)),
             )
         })
 }
@@ -507,7 +504,9 @@ fn assistant_row(id: SharedString, text: SharedString, window: &mut Window, cx: 
         cx,
     );
     let copy_id = SharedString::from(format!("{id}-code"));
+    let group = SharedString::from(format!("{id}-row"));
     div()
+        .group(group.clone())
         .w_full()
         .flex()
         .flex_col()
@@ -536,7 +535,17 @@ fn assistant_row(id: SharedString, text: SharedString, window: &mut Window, cx: 
                 }),
         )
         // The button uses the gap to the next row instead of adding a line.
-        .child(div().flex().mb(px(-space::S6)).child(copy))
+        .child(div().flex().mb(px(-space::S6)).child(on_hover(group, copy)))
+}
+
+/// Shows a message's copy button only while the pointer is over the message,
+/// like most chat apps: under every message it is noise. It keeps its place,
+/// so nothing moves when it appears, and it shows when reached with Tab.
+fn on_hover(group: SharedString, button: Button) -> Button {
+    button
+        .opacity(0.)
+        .group_hover(group, |style| style.opacity(1.))
+        .focus_visible(|style| style.opacity(1.))
 }
 
 #[cfg(test)]
@@ -584,6 +593,34 @@ mod tests {
         let thinking = Mock::new("t", None).user("go").start().chat();
         assert_eq!(rows(&thinking, false), [Row::Rows { start: 0, len: 1 }]);
         assert_eq!(rows(&thinking, true), [Row::Rows { start: 0, len: 1 }, Row::Thinking]);
+    }
+
+    #[test]
+    fn an_approved_tool_call_is_split_from_the_next_tool_call() {
+        let chat = Mock::new("t", None)
+            .user("go")
+            .start()
+            .tool("a", "run", r#"{"cmd":"echo a"}"#, "ok", Some(0))
+            .event(mc_runtime::SessionEvent::ApprovalRequested(
+                mc_runtime::ApprovalRequest {
+                    id: 1,
+                    run: 1,
+                    call_id: "a".to_owned(),
+                    command: "echo a".to_owned(),
+                    cwd: ".".into(),
+                },
+            ))
+            .tool("b", "run", r#"{"cmd":"echo b"}"#, "ok", Some(0))
+            .chat();
+        assert_eq!(
+            rows(&chat, true),
+            [
+                Row::Rows { start: 0, len: 1 },
+                Row::Rows { start: 1, len: 1 },
+                Row::Approval(0),
+                Row::Rows { start: 2, len: 1 },
+            ]
+        );
     }
 
     #[test]

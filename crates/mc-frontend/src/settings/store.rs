@@ -266,6 +266,25 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_settings_file_is_an_error_and_is_never_overwritten_by_a_read() {
+        let dir = TempDir::new().unwrap();
+        let rt = runtime(&dir);
+        save(
+            &rt,
+            "https://api.example.com",
+            "m",
+            KeyChange::Replace(SecretString::new("sk")),
+        )
+        .unwrap();
+        let file = rt.paths().config_file();
+        std::fs::write(&file, "this is [not toml").unwrap();
+
+        assert!(load(&rt).is_err());
+        assert!(load(&rt).is_err(), "a second read fails the same way");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "this is [not toml");
+    }
+
+    #[test]
     fn load_missing_file_gives_default() {
         let dir = TempDir::new().unwrap();
         let rt = runtime(&dir);

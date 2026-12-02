@@ -28,8 +28,8 @@ pub(crate) fn copy_button(
     window: &mut Window,
     cx: &mut gpui_kit::App,
 ) -> Button {
-    let copied = window.use_keyed_state(SharedString::from(format!("{id}-copied")), cx, |_, _| false);
-    let done = *copied.read(cx);
+    let copied = window.use_keyed_state(SharedString::from(format!("{id}-copied")), cx, |_, _| (0u64, false));
+    let (_click, done) = *copied.read(cx);
     Button::new(id)
         .ghost()
         .h(px(control::ROW))
@@ -49,16 +49,20 @@ pub(crate) fn copy_button(
         )
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(value.to_string()));
-            copied.update(cx, |copied, cx| {
-                *copied = true;
+            let click = copied.update(cx, |copied, cx| {
+                copied.0 += 1;
+                copied.1 = true;
                 cx.notify();
+                copied.0
             });
             let copied = copied.clone();
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(Duration::from_millis(COPIED_MS)).await;
                 copied.update(cx, |copied, cx| {
-                    *copied = false;
-                    cx.notify();
+                    if copied.0 == click {
+                        copied.1 = false;
+                        cx.notify();
+                    }
                 });
             })
             .detach();
@@ -100,12 +104,19 @@ impl App {
         });
         let first_id = &calls.clone().next()?.call_id;
         let expanded = chat.expanded_tool_groups.contains(first_id);
+        let colors = palette(cx);
+        let line = ButtonCustomVariant::new(cx)
+            .color(colors.raised)
+            .foreground(colors.text)
+            .hover(colors.hover)
+            .active(colors.hover);
         let summary = work_summary(calls.clone()).map(|summary| {
             let first_id = first_id.clone();
             Button::new(SharedString::from(format!("tool-summary-{chat_id:?}-{first_id}")))
-                .ghost()
+                .custom(line)
                 .w_full()
-                .min_h(px(control::ROW))
+                .min_h(px(control::LINE))
+                .rounded(px(radius::SM))
                 .accessibility_label(format!(
                     "{summary}. {} tool calls",
                     if expanded { "Hide" } else { "Show" }
@@ -117,7 +128,7 @@ impl App {
                         .gap(px(space::S2))
                         .w_full()
                         .text_size(px(text::SM))
-                        .text_color(palette(cx).text_muted)
+                        .text_color(colors.text_muted)
                         .child(icon(disclosure(expanded)))
                         .child(summary),
                 )
@@ -138,13 +149,17 @@ impl App {
         if summary.is_none() && visible.peek().is_none() {
             return None;
         }
+        // One card holds the whole group: the summary on top, then one line per
+        // call. The lines share the card's surface and light up on hover.
         Some(
             div()
                 .w_full()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(space::S1))
+                .p(px(space::S1))
+                .bg(colors.raised)
+                .rounded(px(radius::MD))
                 .children(summary)
                 .children(visible.map(|(_, call)| {
                     let expanded = chat.expanded_tools.contains(&call.call_id);
@@ -228,7 +243,7 @@ impl App {
         let header = Button::new(SharedString::from(id.clone()))
             .custom(card)
             .w_full()
-            .min_h(px(control::ROW))
+            .min_h(px(control::LINE))
             .rounded(px(radius::SM))
             .accessibility_label(format!(
                 "{verb} {description}. {}{} details",
@@ -244,7 +259,7 @@ impl App {
                     .min_w_0()
                     .text_size(px(text::SM))
                     .children(pulse)
-                    .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).child(verb))
+                    .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).child(verb))
                     .child(target_view)
                     .when(failed, |this| {
                         this.child(

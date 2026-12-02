@@ -10,8 +10,8 @@ use gpui_kit::component::select::SelectItem;
 use gpui_kit::*;
 use serde_json::{Map, Value};
 
-use super::valid_base_url;
-use crate::theme::{palette, text};
+use super::{logos, valid_base_url};
+use crate::theme::{palette, space, text};
 
 const URL: &str = "https://models.dev/api.json";
 /// About 7 MB today; room to grow, but not without limit.
@@ -278,6 +278,20 @@ fn decimal(value: f64) -> String {
     format!("{value:.*}", decimals.max(2))
 }
 
+/// The catalog provider whose base URL is this one, ignoring a trailing slash.
+pub(super) fn provider_for_url(providers: &[Provider], url: &str) -> Option<usize> {
+    let url = url.trim().trim_end_matches('/');
+    if url.is_empty() {
+        return None;
+    }
+    providers.iter().position(|provider| {
+        provider
+            .api
+            .as_deref()
+            .is_some_and(|api| api.trim_end_matches('/') == url)
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Pick {
     Custom,
@@ -290,6 +304,8 @@ pub(super) struct ProviderItem {
     pick: Pick,
     title: SharedString,
     search: String,
+    /// The catalog's id, which also names the logo; none for Custom.
+    logo: Option<SharedString>,
 }
 
 pub(super) fn provider_items(providers: &[Provider]) -> Vec<ProviderItem> {
@@ -297,11 +313,13 @@ pub(super) fn provider_items(providers: &[Provider]) -> Vec<ProviderItem> {
         pick: Pick::Custom,
         title: "Custom".into(),
         search: "custom".into(),
+        logo: None,
     };
     let listed = providers.iter().enumerate().map(|(index, provider)| ProviderItem {
         pick: Pick::Provider(index),
         title: provider.name.clone().into(),
         search: format!("{} {}", provider.name, provider.id).to_lowercase(),
+        logo: Some(provider.id.clone().into()),
     });
     std::iter::once(custom).chain(listed).collect()
 }
@@ -311,6 +329,16 @@ impl SelectItem for ProviderItem {
 
     fn title(&self) -> SharedString {
         self.title.clone()
+    }
+
+    fn render(&self, _: &mut Window, cx: &mut gpui_kit::App) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(space::S2))
+            .min_w_0()
+            .child(logos::mark(self.logo.as_deref(), cx))
+            .child(div().min_w_0().truncate().child(self.title.clone()))
     }
 
     fn value(&self) -> &Pick {
@@ -377,7 +405,7 @@ impl SelectItem for ModelItem {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse, price, tokens};
+    use super::{parse, price, provider_for_url, tokens};
 
     const FIXTURE: &str = r#"{
         "zeta": {
@@ -400,6 +428,17 @@ mod tests {
         },
         "broken": 42
     }"#;
+
+    #[test]
+    fn a_saved_url_finds_its_catalog_provider_whatever_the_trailing_slash() {
+        let providers = parse(FIXTURE.as_bytes()).unwrap();
+        // Sorted by name: Alpha (no usable address), Zeta Cloud.
+        assert_eq!(provider_for_url(&providers, "https://api.zeta.example/v1"), Some(1));
+        assert_eq!(provider_for_url(&providers, " https://api.zeta.example/v1/ "), Some(1));
+        assert_eq!(provider_for_url(&providers, "https://api.zeta.example"), None);
+        assert_eq!(provider_for_url(&providers, "https://other.example/v1"), None);
+        assert_eq!(provider_for_url(&providers, ""), None);
+    }
 
     #[test]
     fn parses_tolerantly_and_drops_unsafe_values() {

@@ -33,7 +33,12 @@ chacha20 = { opt-level = 3 }
 poly1305 = { opt-level = 3 }
 curve25519-dalek = { opt-level = 3 }
 
-# minimal-code backdrop blur: the Windows renderer with a real frosted-glass
-# blur behind the input field. What changed and how to update: vendor/README.md.
+# minimal-code backdrop blur and G2 corners: the Windows renderer with a real
+# frosted-glass blur behind the input field and curvature-continuous corners.
+# What changed and how to update: vendor/README.md.
 [patch.crates-io]
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
+# minimal-code G2 corners: the Linux (wgpu) and macOS (Metal) renderers with the
+# same curvature-continuous corners as the Windows one. See vendor/README.md.
+gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
+gpui-pre-apple = { path = "vendor/gpui-pre-apple" }

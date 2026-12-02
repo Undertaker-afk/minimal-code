@@ -23,7 +23,6 @@ mod settings;
 mod shortcuts;
 mod sidebar;
 mod sidebar_size;
-mod slop;
 mod status_delay;
 mod theme;
 
@@ -115,9 +114,11 @@ fn palette_item(
             .into_iter()
             .map(|range| (range, mark));
         let muted = palette(cx).text_muted;
+        let end_kind = end.clone();
         let end = match &end {
             RowEnd::Nothing => None,
-            RowEnd::Shortcut(keys) => Some(shortcuts::hint(keys).into_any_element()),
+            // Shown while the pointer is on the row.
+            RowEnd::Shortcut(_) => None,
             RowEnd::Project(project) => Some(
                 div()
                     .max_w(px(PROJECT_LABEL_MAX_WIDTH))
@@ -127,7 +128,15 @@ fn palette_item(
                     .into_any_element(),
             ),
         };
+        let hint = match &end_kind {
+            RowEnd::Shortcut(keys) => Some(SharedString::from(format!("{title} ({})", shortcuts::label(keys)))),
+            _ => None,
+        };
         div()
+            .id(title.clone())
+            .when_some(hint, |row, hint| {
+                row.tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+            })
             .flex()
             .flex_1()
             .min_w_0()
@@ -151,6 +160,9 @@ struct App {
     settings_store: Option<mc_runtime::RuntimeSettings>,
     /// Why the saved settings could not be loaded.
     settings_error: Option<SharedString>,
+    /// The saved settings could not be read. Saving stays off, so a read problem
+    /// can never turn into an empty file that replaces what is stored.
+    settings_unreadable: bool,
     /// Where chats are kept; `None` in demo runs and when it cannot be opened.
     chat_store: Option<std::sync::Arc<mc_runtime::SqliteChatStore>>,
     /// Applies at once, like the theme.
@@ -211,6 +223,7 @@ impl App {
             settings: settings::Settings::default(),
             settings_store: None,
             settings_error: None,
+            settings_unreadable: false,
             chat_store: None,
             send_key: shortcuts::SendKey::default(),
             chats,
@@ -419,7 +432,6 @@ impl App {
         };
         let (theme, theme_icon) = match theme::look(cx).next() {
             theme::Look::Light => ("Switch to light theme", IconName::Sun),
-            theme::Look::AiSlop => ("Switch to AI Slop theme", IconName::Star),
             theme::Look::Dark => ("Switch to dark theme", IconName::Moon),
         };
         let mut actions = vec![
@@ -610,7 +622,37 @@ impl App {
                                 .text_color(colors.text)
                                 .child(chat.title.clone()),
                         )
-                })),
+                }))
+                .child(div().flex_1())
+                .children(self.chats.active().and_then(|chat| self.run_state(chat, cx))),
+        )
+    }
+
+    /// Where the open chat's run stands, at the right of the title bar: whether
+    /// it waits for the person, works, or failed. Nothing while it is idle.
+    fn run_state(&self, chat: &chat::Chat, cx: &mut Context<Self>) -> Option<Div> {
+        let colors = palette(cx);
+        let (label, strong) = match self.shown_status(chat)? {
+            ChatStatus::WaitingForApproval => ("Waiting for you", true),
+            ChatStatus::Running => ("Working", false),
+            ChatStatus::Failed => ("Failed", false),
+        };
+        Some(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(space::S2))
+                .px(px(space::S3))
+                .text_size(px(text::SM))
+                .text_color(if strong { colors.text } else { colors.text_muted })
+                .child(
+                    div()
+                        .size(px(7.))
+                        .rounded_full()
+                        .bg(if strong { colors.text } else { colors.text_muted }),
+                )
+                .child(label),
         )
     }
 
@@ -690,11 +732,8 @@ impl Render for App {
                             .overflow_hidden()
                             .relative()
                             .bg(colors.background)
-                            .border_1()
-                            .border_color(colors.border)
-                            .rounded(px(radius::MD))
-                            // Behind the page.
-                            .children(slop::glow(cx))
+                            // No border: the lighter page stands out from the frame by itself.
+                            .rounded(px(radius::XL))
                             .child(page),
                     ),
             );
@@ -749,8 +788,6 @@ fn main() {
         };
         let look = if has_option("--theme", "light") {
             theme::Look::Light
-        } else if has_option("--theme", "slop") {
-            theme::Look::AiSlop
         } else {
             theme::Look::Dark
         };

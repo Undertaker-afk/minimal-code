@@ -19,8 +19,8 @@ use gpui_kit::*;
 use crate::changes::ChangedFile;
 use crate::chat::{Chat, ChatId};
 use crate::theme::{
-    CHANGES_CHAT_MIN_WIDTH, CHANGES_PANEL_MIN_WIDTH, DIFF_WORD_OPACITY, FILE_CHIP_NAME_WIDTH, FILE_ROW_MAX_HEIGHT,
-    Palette, control, palette, radius, space, text,
+    CHANGES_CHAT_MIN_WIDTH, CHANGES_PANEL_MIN_WIDTH, CODE_FONT_FAMILY, DIFF_WORD_OPACITY, FILE_CHIP_NAME_WIDTH,
+    FILE_ROW_MAX_HEIGHT, Palette, control, palette, radius, space, text,
 };
 use crate::{App, attachments};
 
@@ -114,6 +114,50 @@ impl App {
                     .disabled(chat.busy || chat.is_running())
                     .on_click(cx.listener(move |this, _, _, cx| this.undo_changes(chat_id, cx)))
             });
+        let checks = self
+            .chats
+            .get(chat_id)
+            .map(|chat| crate::run::checks(&chat.view.rows))
+            .unwrap_or_default();
+        let checks = (!checks.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(space::S1))
+                .min_w_0()
+                .child(div().text_color(colors.text_muted).child("Checks"))
+                .children(checks.into_iter().map(|check| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::S2))
+                        .min_w_0()
+                        .child(
+                            Icon::new(if check.passed {
+                                IconName::Check
+                            } else {
+                                IconName::CircleX
+                            })
+                            .size(px(control::ICON))
+                            .flex_shrink_0()
+                            .text_color(if check.passed {
+                                colors.text
+                            } else {
+                                colors.diff_removed
+                            }),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(CODE_FONT_FAMILY)
+                                .child(check.command),
+                        )
+                        .when(!check.passed, |row| {
+                            row.child(div().flex_shrink_0().text_color(colors.diff_removed).child("failed"))
+                        })
+                }))
+        });
         let noun = if files.len() == 1 { "file" } else { "files" };
         let (shown, left) = card_chips(files.len());
         let chips = div()
@@ -136,45 +180,41 @@ impl App {
                     .label(format!("{left} more"))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_changes(chat_id, window, cx)))
             }));
-        crate::slop::glass(
-            div()
-                .w_full()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(space::S3))
-                .p(px(space::S3))
-                .border_1()
-                .border_color(colors.border)
-                .rounded(px(radius::MD))
-                .text_size(px(text::SM)),
-            cx,
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(space::S2))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("{} {noun} changed", files.len())),
-                )
-                .child(totals(files, colors)),
-        )
-        .child(chips)
-        .child(
-            crate::slop::accent(
-                Button::new(SharedString::from(format!("review-changes-{chat_id:?}"))).outline(),
-                cx,
-            )
+        div()
             .w_full()
-            .h(px(control::ROW))
-            .label(crate::slop::arrow("Review changes", cx))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_changes(chat_id, window, cx))),
-        )
-        .children(undo)
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(space::S3))
+            .p(px(space::S3))
+            // A surface instead of a border: depth comes from the lighter step.
+            .bg(colors.raised)
+            .rounded(px(radius::MD))
+            .text_size(px(text::SM))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(space::S2))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{} {noun} changed", files.len())),
+                    )
+                    .child(totals(files, colors)),
+            )
+            .child(chips)
+            .children(checks)
+            .child(
+                Button::new(SharedString::from(format!("review-changes-{chat_id:?}")))
+                    .outline()
+                    .w_full()
+                    .h(px(control::ROW))
+                    .label("Review changes")
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_changes(chat_id, window, cx))),
+            )
+            .children(undo)
     }
 
     pub(crate) fn open_changes(&mut self, chat_id: ChatId, window: &mut Window, cx: &mut Context<Self>) {

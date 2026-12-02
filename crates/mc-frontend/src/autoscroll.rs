@@ -4,6 +4,7 @@
 //!
 //! It sends ordinary wheel events at the start point, so whatever the wheel
 //! would scroll there scrolls: the chat, the diff, the sidebar or a dialog.
+//! It only goes up and down; moving the pointer sideways does nothing.
 
 use std::time::Instant;
 
@@ -43,15 +44,14 @@ impl Autoscroll {
         }
     }
 
-    fn offset(&self) -> (f32, f32) {
+    fn offset(&self) -> f32 {
         let offset = self.pointer - self.start;
-        (f32::from(offset.x), f32::from(offset.y))
+        f32::from(offset.y)
     }
 
     fn move_to(&mut self, pointer: Point<Pixels>) {
         self.pointer = pointer;
-        let (x, y) = self.offset();
-        self.dragged |= self.held && x.abs().max(y.abs()) > DEAD_ZONE;
+        self.dragged |= self.held && self.offset().abs() > DEAD_ZONE;
     }
 
     /// The wheel button went up. After holding and moving, that ends it; after
@@ -63,17 +63,16 @@ impl Autoscroll {
     }
 }
 
-/// The wheel event for this much movement, if any. A wheel turned down moves the
-/// content up, so it is negative. GPUI uses the other axis when one is exactly
-/// zero, which would scroll the page while the pointer moves sideways only, so a
-/// resting axis gets a movement too small to see.
-fn wheel_delta(x: f32, y: f32) -> Option<Point<Pixels>> {
+/// The wheel event for this much vertical movement, if any. A wheel turned down
+/// moves the content up, so it is negative. GPUI uses the other axis when one is
+/// exactly zero, which would scroll the page while the pointer moves sideways only,
+/// so a resting axis gets a movement too small to see.
+fn wheel_delta(y: f32) -> Option<Point<Pixels>> {
     const NOTHING: f32 = 0.0001;
-    let wheel = |distance: f32| px(if distance == 0. { NOTHING } else { -distance });
-    (x != 0. || y != 0.).then(|| point(wheel(x), wheel(y)))
+    (y != 0.).then(|| point(px(NOTHING), px(-y)))
 }
 
-/// Pixels per second for a pointer this far from the start along one axis.
+/// Pixels per second for a pointer this far from the start along the vertical axis.
 /// The curve is the one browsers use: slow nearby, quickly faster further away.
 fn speed(distance: f32) -> f32 {
     if distance.abs() <= DEAD_ZONE {
@@ -146,8 +145,8 @@ impl App {
                         this.update(cx, |this, _| {
                             if let Some(autoscroll) = &mut this.autoscroll {
                                 autoscroll.move_to(event.position);
-                                let (x, y) = autoscroll.offset();
-                                show_cursor(Some(cursor_id(x, y)));
+                                let y = autoscroll.offset();
+                                show_cursor(Some(cursor_id(y)));
                             }
                         });
                     }
@@ -172,33 +171,21 @@ impl App {
     fn start_autoscroll(&mut self, start: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.autoscroll_runs += 1;
         self.autoscroll = Some(Autoscroll::new(start, self.autoscroll_runs));
-        show_cursor(Some(cursor_id(0., 0.)));
+        show_cursor(Some(cursor_id(0.)));
         schedule_frame(cx.entity(), self.autoscroll_runs, window);
         cx.notify();
     }
 }
 
 /// Windows has the autoscroll cursors browsers use, under these ids: a dot with
-/// arrows at rest, and one arrow, straight or slanted, toward the pointer.
-fn cursor_id(x: f32, y: f32) -> u16 {
-    let side = |distance: f32| {
-        if distance.abs() <= DEAD_ZONE {
-            0
-        } else {
-            distance.signum() as i8
-        }
-    };
-    match (side(x), side(y)) {
-        (0, -1) => 32655,
-        (0, 1) => 32656,
-        (-1, 0) => 32657,
-        (1, 0) => 32658,
-        (-1, -1) => 32659,
-        (1, -1) => 32660,
-        (-1, 1) => 32661,
-        (1, 1) => 32662,
-        // At rest: arrows up and down.
-        _ => 32652,
+/// arrows at rest, and one arrow up or down toward the pointer.
+fn cursor_id(y: f32) -> u16 {
+    if y < -DEAD_ZONE {
+        32655
+    } else if y > DEAD_ZONE {
+        32656
+    } else {
+        32652
     }
 }
 
@@ -220,10 +207,10 @@ fn schedule_frame(app: Entity<App>, run: u64, window: &mut Window) {
             let now = Instant::now();
             let seconds = (now - autoscroll.last_frame).as_secs_f32().min(MAX_FRAME);
             autoscroll.last_frame = now;
-            let (x, y) = autoscroll.offset();
+            let y = autoscroll.offset();
             // Another frame is needed even while the pointer rests.
             cx.notify();
-            let delta = wheel_delta(speed(x) * seconds, speed(y) * seconds);
+            let delta = wheel_delta(speed(y) * seconds);
             Some((autoscroll.start, delta))
         }) else {
             return;
@@ -261,32 +248,31 @@ mod tests {
 
     #[test]
     fn the_cursor_points_where_the_page_goes() {
-        assert_eq!(cursor_id(0., 0.), 32652);
-        assert_eq!(cursor_id(10., -200.), 32655);
-        assert_eq!(cursor_id(0., 200.), 32656);
-        assert_eq!(cursor_id(-200., 200.), 32661);
+        assert_eq!(cursor_id(0.), 32652);
+        assert_eq!(cursor_id(-200.), 32655);
+        assert_eq!(cursor_id(200.), 32656);
     }
 
     #[test]
     fn a_resting_axis_never_borrows_the_other_one() {
-        assert!(wheel_delta(0., 0.).is_none());
-        let sideways = wheel_delta(8., 0.).unwrap();
-        assert_eq!(sideways.x, px(-8.));
-        assert!(sideways.y != px(0.) && f32::from(sideways.y).abs() < 0.001);
+        assert!(wheel_delta(0.).is_none());
+        let down = wheel_delta(8.).unwrap();
+        assert_eq!(down.y, px(-8.));
+        assert!(down.x != px(0.) && f32::from(down.x).abs() < 0.001);
     }
 
     #[test]
     fn a_click_stays_on_but_hold_and_drag_ends_on_release() {
         let start = point(px(100.), px(100.));
         let mut clicked = Autoscroll::new(start, 1);
-        clicked.move_to(point(px(103.), px(98.)));
+        clicked.move_to(point(px(200.), px(98.)));
         assert!(!clicked.release());
         // Moving after the click does not turn a later release into an end.
         clicked.move_to(point(px(100.), px(300.)));
         assert!(!clicked.release());
 
         let mut dragged = Autoscroll::new(start, 2);
-        dragged.move_to(point(px(100.), px(160.)));
+        dragged.move_to(point(px(200.), px(160.)));
         dragged.move_to(start);
         assert!(dragged.release());
     }

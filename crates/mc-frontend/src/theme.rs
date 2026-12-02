@@ -27,6 +27,9 @@ pub struct Palette {
     pub hover: Hsla,
     pub text: Hsla,
     pub text_muted: Hsla,
+    /// Links are the one blue in the otherwise neutral themes.
+    link: Hsla,
+    link_hover: Hsla,
     pub border: Hsla,
     pub border_strong: Hsla,
     shadow: Hsla,
@@ -38,16 +41,26 @@ pub struct Palette {
     pub diff_removed_row: Hsla,
 }
 
+/// The grays come from one 12-step scale per theme (the Radix gray scale), and
+/// every role takes a fixed step: 1-2 backgrounds, 3-5 surfaces and their
+/// states, 6-8 borders, 11-12 text. Both themes keep the same contrasts that way.
 const DARK: Palette = Palette {
-    background: gray(0.062, 1.),
-    surface: gray(0.035, 1.),
-    raised: gray(0.11, 1.),
-    hover: gray(0.15, 1.),
-    // Softer than white, so long reading does not glare.
-    text: gray(0.87, 1.),
-    text_muted: gray(0.68, 1.),
-    border: gray(1., 0.08),
-    border_strong: gray(1., 0.35),
+    // Step 2: the page sits a little lighter than the frame around it.
+    background: gray(0.098, 1.),
+    // Step 1.
+    surface: gray(0.067, 1.),
+    // Steps 3 and 4.
+    raised: gray(0.133, 1.),
+    hover: gray(0.165, 1.),
+    // Step 12: softer than white, so long reading does not glare.
+    text: gray(0.933, 1.),
+    // Step 11.
+    text_muted: gray(0.706, 1.),
+    link: tone(0.5920, 0.9390, 0.6784),
+    link_hover: tone(0.5887, 0.9636, 0.7843),
+    // Steps 6 and 8.
+    border: gray(0.227, 1.),
+    border_strong: gray(0.376, 1.),
     shadow: gray(0., 1.),
     selection: gray(1., 0.19),
     overlay: gray(0., 0.65),
@@ -58,14 +71,20 @@ const DARK: Palette = Palette {
 };
 
 const LIGHT: Palette = Palette {
-    background: gray(0.985, 1.),
-    surface: gray(0.92, 1.),
-    raised: gray(0.95, 1.),
-    hover: gray(0.88, 1.),
-    text: gray(0.085, 1.),
-    text_muted: gray(0.34, 1.),
-    border: gray(0., 0.12),
-    border_strong: gray(0., 0.43),
+    // Step 1, and step 3 for the frame, so the page stands out without a border.
+    background: gray(0.988, 1.),
+    surface: gray(0.941, 1.),
+    // Steps 3 and 4.
+    raised: gray(0.941, 1.),
+    hover: gray(0.91, 1.),
+    // Steps 12 and 11.
+    text: gray(0.125, 1.),
+    text_muted: gray(0.392, 1.),
+    link: tone(0.6230, 0.7633, 0.4804),
+    link_hover: tone(0.6276, 0.7073, 0.4020),
+    // Step 6, and step 9 for edges: step 8 is too faint on white for fields.
+    border: gray(0.851, 1.),
+    border_strong: gray(0.553, 1.),
     shadow: gray(0., 0.12),
     selection: gray(0., 0.16),
     overlay: gray(0., 0.42),
@@ -77,82 +96,25 @@ const LIGHT: Palette = Palette {
 
 const CLEAR: Hsla = gray(0., 0.);
 
+/// A fully opaque color from hue, saturation and lightness.
 const fn tone(h: f32, s: f32, l: f32) -> Hsla {
     Hsla { h, s, l, a: 1. }
 }
 
-/// The values of the AI Slop theme, the look of a typical AI-made website.
-pub mod ai {
-    use super::{Hsla, gray, tone};
-
-    pub const WHITE: Hsla = gray(1., 1.);
-    /// #6D28D9 and #1D4ED8, the two ends of the accent gradient.
-    pub const VIOLET: Hsla = tone(0.7316, 0.6996, 0.5039);
-    pub const BLUE: Hsla = tone(0.6230, 0.7633, 0.4804);
-    /// #C084FC and #60A5FA, for gradient text, edges and the caret.
-    pub const LIGHT_VIOLET: Hsla = tone(0.7500, 0.9524, 0.7529);
-    pub const LIGHT_BLUE: Hsla = tone(0.5920, 0.9390, 0.6784);
-
-    pub const CONTROL_RADIUS: f32 = 20.;
-    pub const CARD_RADIUS: f32 = 24.;
-    pub const GLASS_OPACITY: f32 = 0.05;
-    pub const EDGE_OPACITY: f32 = 0.14;
-    pub const GLOW_HEIGHT: f32 = 40.;
-    pub const GLOW_BLUR: f32 = 150.;
-    pub const GLOW_SPREAD: f32 = 40.;
-}
-
-const SLOP: Palette = Palette {
-    // #0B0A1A, almost black dark blue.
-    background: tone(0.6771, 0.4444, 0.0706),
-    surface: tone(0.6754, 0.5758, 0.0580),
-    raised: tone(0.6800, 0.3731, 0.1314),
-    hover: tone(0.6798, 0.3800, 0.1961),
-    // #CBD5E1 for body text; headings are white.
-    text: tone(0.5909, 0.2683, 0.8392),
-    text_muted: tone(0.6094, 0.2162, 0.7098),
-    border: gray(1., 0.12),
-    border_strong: Hsla {
-        h: 0.7500,
-        s: 0.9524,
-        l: 0.7529,
-        a: 0.55,
-    },
-    shadow: tone(0.7316, 0.6996, 0.12),
-    selection: Hsla {
-        h: 0.7316,
-        s: 0.6996,
-        l: 0.5039,
-        a: 0.35,
-    },
-    overlay: Hsla {
-        h: 0.6771,
-        s: 0.4444,
-        l: 0.03,
-        a: 0.72,
-    },
-    diff_added: DARK.diff_added,
-    diff_removed: DARK.diff_removed,
-    diff_added_row: DARK.diff_added_row,
-    diff_removed_row: DARK.diff_removed_row,
-};
-
-/// The themes a person can choose. AI Slop builds on the dark mode.
+/// The themes a person can choose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
     Dark,
     Light,
-    AiSlop,
 }
 
 impl Look {
-    pub const ALL: [Self; 3] = [Self::Dark, Self::Light, Self::AiSlop];
+    pub const ALL: [Self; 2] = [Self::Dark, Self::Light];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Dark => "Dark",
             Self::Light => "Light",
-            Self::AiSlop => "AI Slop",
         }
     }
 
@@ -160,15 +122,14 @@ impl Look {
     pub fn next(self) -> Self {
         match self {
             Self::Dark => Self::Light,
-            Self::Light => Self::AiSlop,
-            Self::AiSlop => Self::Dark,
+            Self::Light => Self::Dark,
         }
     }
 
     fn mode(self) -> ThemeMode {
         match self {
             Self::Light => ThemeMode::Light,
-            Self::Dark | Self::AiSlop => ThemeMode::Dark,
+            Self::Dark => ThemeMode::Dark,
         }
     }
 }
@@ -181,10 +142,6 @@ pub fn look(cx: &App) -> Look {
     cx.try_global::<ChosenLook>().map_or(Look::Dark, |chosen| chosen.0)
 }
 
-pub fn is_slop(cx: &App) -> bool {
-    look(cx) == Look::AiSlop
-}
-
 impl Palette {
     fn for_mode(mode: ThemeMode) -> &'static Self {
         match mode {
@@ -195,20 +152,18 @@ impl Palette {
 }
 
 pub fn palette(cx: &App) -> &'static Palette {
-    if is_slop(cx) {
-        &SLOP
-    } else {
-        Palette::for_mode(Theme::global(cx).mode)
-    }
+    Palette::for_mode(Theme::global(cx).mode)
 }
 
 pub mod radius {
     /// Buttons, rows, small controls.
-    pub const SM: f32 = 6.;
+    pub const SM: f32 = 8.;
     /// Messages, code blocks, dialogs.
     pub const MD: f32 = 10.;
     /// The input field.
     pub const LG: f32 = 22.;
+    /// The page inside the window frame.
+    pub const XL: f32 = 14.;
     pub const FULL: f32 = 999.;
 }
 
@@ -226,6 +181,10 @@ pub mod space {
 pub mod control {
     /// A row in the sidebar.
     pub const ROW: f32 = 40.;
+    /// A sidebar row: denser than other rows, so more chats fit in view.
+    pub const SIDEBAR_ROW: f32 = 34.;
+    /// A line in a list inside a card, such as one tool call.
+    pub const LINE: f32 = 32.;
     pub const ICON: f32 = 18.;
     /// The round button that jumps to the newest message.
     pub const ROUND: f32 = 40.;
@@ -244,16 +203,13 @@ pub mod text {
     pub const HEADLINE: (f32, f32) = (36., 68.);
 }
 
-/// The interface font, built in. License: assets/fonts/OFL.txt.
-/// "DM Sans 14pt" is the name the font file registers itself under.
-const FONT_FAMILY: &str = "DM Sans 14pt";
-const FONT_DATA: &[u8] = include_bytes!("../assets/fonts/DMSans.ttf");
-/// The AI Slop theme's font. License: assets/fonts/OFL-Inter.txt.
-const SLOP_FONT_FAMILY: &str = "Inter";
-const SLOP_FONT_DATA: &[u8] = include_bytes!("../assets/fonts/Inter.ttf");
-/// The font for code. License: assets/fonts/OFL-JetBrainsMono.txt.
-pub const CODE_FONT_FAMILY: &str = "JetBrains Mono";
-const CODE_FONT_DATA: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono.ttf");
+/// The interface font, built in: Geist, made for developer tools.
+/// License: assets/fonts/OFL-Geist.txt.
+const FONT_FAMILY: &str = "Geist";
+const FONT_DATA: &[u8] = include_bytes!("../assets/fonts/Geist.ttf");
+/// The font for code, Geist's monospaced sibling. Same license.
+pub const CODE_FONT_FAMILY: &str = "Geist Mono";
+const CODE_FONT_DATA: &[u8] = include_bytes!("../assets/fonts/GeistMono.ttf");
 
 /// How opaque the input field's tint is, on the start page and in a chat. Over
 /// a blurred backdrop it can be lighter; without a blur it must hide what is behind.
@@ -308,11 +264,7 @@ pub fn float_shadow(cx: &App) -> Vec<BoxShadow> {
 
 pub fn install(look: Look, cx: &mut App) {
     cx.text_system()
-        .add_fonts(vec![
-            Cow::Borrowed(FONT_DATA),
-            Cow::Borrowed(CODE_FONT_DATA),
-            Cow::Borrowed(SLOP_FONT_DATA),
-        ])
+        .add_fonts(vec![Cow::Borrowed(FONT_DATA), Cow::Borrowed(CODE_FONT_DATA)])
         .expect("failed to load the built-in fonts");
 
     set_look(look, cx);
@@ -328,9 +280,6 @@ pub fn set_look(look: Look, cx: &mut App) {
     let colors = palette(cx);
     Theme::update(cx, |theme| {
         apply_tokens(theme, colors);
-        if look == Look::AiSlop {
-            apply_slop_tokens(theme);
-        }
         // Stays visible, so it is always clear that there is more to read. It
         // only shows where the content is longer than its area.
         theme.scrollbar_mode = ScrollbarMode::Always;
@@ -340,28 +289,6 @@ pub fn set_look(look: Look, cx: &mut App) {
             ThemeMode::Light => HighlightTheme::default_light(),
         };
     });
-}
-
-/// What AI Slop changes on top of the shared tokens: Inter, pill buttons and
-/// a violet accent.
-fn apply_slop_tokens(theme: &mut Theme) {
-    theme.font_family = SLOP_FONT_FAMILY.into();
-    // Rounds buttons into pills, while code blocks stay rectangles.
-    theme.radius = px(ai::CONTROL_RADIUS);
-    theme.radius_lg = px(ai::CARD_RADIUS);
-    theme.caret = ai::LIGHT_VIOLET;
-    theme.ring = ai::LIGHT_VIOLET;
-    theme.link = ai::LIGHT_VIOLET;
-    theme.primary = ai::VIOLET;
-    theme.primary_active = ai::VIOLET;
-    theme.button_primary = ai::VIOLET;
-    theme.button_primary_active = ai::VIOLET;
-    theme.primary_hover = ai::BLUE;
-    theme.button_primary_hover = ai::BLUE;
-    theme.primary_foreground = ai::WHITE;
-    theme.button_primary_foreground = ai::WHITE;
-    // Secondary buttons are outlines only.
-    theme.button = CLEAR;
 }
 
 fn apply_tokens(theme: &mut Theme, colors: &Palette) {
@@ -431,9 +358,9 @@ fn apply_tokens(theme: &mut Theme, colors: &Palette) {
     theme.scrollbar_thumb = colors.border_strong;
     theme.scrollbar_thumb_hover = colors.text_muted;
 
-    theme.link = colors.text;
-    theme.link_active = colors.text_muted;
-    theme.link_hover = colors.text_muted;
+    theme.link = colors.link;
+    theme.link_active = colors.link_hover;
+    theme.link_hover = colors.link_hover;
     theme.table = colors.background;
     theme.table_even = colors.raised;
     theme.table_head = colors.raised;
@@ -444,25 +371,18 @@ fn apply_tokens(theme: &mut Theme, colors: &Palette) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Hsla, Look, Palette, Rgba, SLOP, ThemeMode, ai, gray};
+    use super::{Hsla, Look, Palette, Rgba, ThemeMode, gray};
 
-    fn palettes() -> [(&'static str, &'static Palette); 3] {
+    fn palettes() -> [(&'static str, &'static Palette); 2] {
         [
             ("dark", Palette::for_mode(ThemeMode::Dark)),
             ("light", Palette::for_mode(ThemeMode::Light)),
-            ("ai slop", &SLOP),
         ]
     }
 
     #[test]
-    fn ctrl_k_steps_through_every_theme_and_white_reads_on_the_slop_gradient() {
-        assert_eq!(Look::ALL.map(Look::next), [Look::Light, Look::AiSlop, Look::Dark]);
-        for end in [ai::VIOLET, ai::BLUE] {
-            assert!(contrast(ai::WHITE, end) >= 4.5, "{}", contrast(ai::WHITE, end));
-        }
-        for heading in [ai::LIGHT_VIOLET, ai::LIGHT_BLUE] {
-            assert!(contrast(heading, SLOP.background) >= 4.5);
-        }
+    fn ctrl_k_switches_between_the_two_themes() {
+        assert_eq!(Look::ALL.map(Look::next), [Look::Light, Look::Dark]);
     }
 
     fn contrast(foreground: Hsla, background: Hsla) -> f32 {
@@ -500,6 +420,9 @@ mod tests {
             let selection = gray(p.selection.l * p.selection.a + p.raised.l * (1. - p.selection.a), 1.);
             for (fg, bg) in [
                 (p.text, p.background),
+                (p.link, p.background),
+                (p.link, p.raised),
+                (p.link_hover, p.background),
                 (p.text, selection),
                 (p.text_muted, p.surface),
                 (p.text_muted, p.raised),

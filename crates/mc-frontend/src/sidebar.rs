@@ -29,20 +29,13 @@ pub const LOGO_WIDTH: f32 = 134.;
 /// What is being dragged while the sidebar's edge moves.
 pub struct SidebarEdge;
 
-/// A keyboard shortcut shown at the end of a row.
-fn shortcut(keys: &'static str) -> impl Fn(&mut Window, &mut gpui_kit::App) -> AnyElement {
-    move |_, _| shortcuts::hint(keys).into_any_element()
-}
-
-/// A shortcut that lines up with the one of "New chat", which shares its line
-/// with the "New project" button.
-fn aligned_shortcut(keys: &'static str) -> impl Fn(&mut Window, &mut gpui_kit::App) -> AnyElement {
-    move |_, _| {
-        div()
-            .pr(px(control::ROW + space::S1))
-            .child(shortcuts::hint(keys))
-            .into_any_element()
-    }
+/// A main entry whose keyboard shortcut shows while the pointer is on it.
+fn hinted(id: &'static str, label: &'static str, keys: &'static str, entry: AnyElement) -> Stateful<Div> {
+    let hint = SharedString::from(format!("{label} ({})", shortcuts::label(keys)));
+    div()
+        .id(id)
+        .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+        .child(entry)
 }
 
 /// How long ago, in the largest unit that fits.
@@ -89,20 +82,11 @@ fn icon(name: IconName) -> Icon {
     Icon::new(name).size(px(control::ICON))
 }
 
-/// A main sidebar entry with its icon; AI Slop uses an emoji for it.
-fn entry(label: &'static str, emoji: &'static str, name: IconName, cx: &gpui_kit::App) -> SidebarMenuItem {
-    if crate::theme::is_slop(cx) {
-        SidebarMenuItem::new(format!("{emoji}  {label}"))
-    } else {
-        SidebarMenuItem::new(label).icon(icon(name))
-    }
-}
-
 /// A sidebar row, larger than the component's default so it is easy to hit.
 fn row(item: SidebarMenuItem) -> SidebarMenuItem {
     // A minimum height, because the component sets its own fixed height.
     // The default side padding keeps icons in line with the logo and label.
-    item.min_h(px(control::ROW)).text_size(px(text::BASE))
+    item.min_h(px(control::SIDEBAR_ROW)).text_size(px(text::BASE))
 }
 
 impl App {
@@ -114,21 +98,21 @@ impl App {
             .child(dot_matrix::logo(LOGO_TEXT, LOGO_WIDTH, palette(cx).text));
 
         let new_chat = SidebarMenu::new()
-            .child(row(entry("New chat", "✨", IconName::Plus, cx)
-                .suffix(shortcut(shortcuts::NEW_CHAT))
+            .child(row(SidebarMenuItem::new("New chat")
+                .icon(icon(IconName::Plus))
                 .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx)))))
             .render("sidebar-new-chat", window, cx)
             .into_any_element();
         let new_project = Button::new("new-project")
             .ghost()
-            .size(px(control::ROW))
+            .size(px(control::SIDEBAR_ROW))
             .icon(Icon::default().data(FOLDER_PLUS).size(px(control::ICON)))
             .accessibility_label("New project")
             .tooltip("New project")
             .on_click(cx.listener(|this, _, window, cx| this.new_project(window, cx)));
         let search = SidebarMenu::new()
-            .child(row(entry("Search", "🔍", IconName::Search, cx)
-                .suffix(aligned_shortcut(shortcuts::SEARCH))
+            .child(row(SidebarMenuItem::new("Search")
+                .icon(icon(IconName::Search))
                 .on_click(
                     cx.listener(|this, _, window, cx| this.open_palette(window, cx)),
                 )))
@@ -145,14 +129,19 @@ impl App {
                     .flex()
                     .items_center()
                     .gap(px(space::S1))
-                    .child(div().flex_1().min_w_0().child(new_chat))
+                    .child(div().flex_1().min_w_0().child(hinted(
+                        "hint-new-chat",
+                        "New chat",
+                        shortcuts::NEW_CHAT,
+                        new_chat,
+                    )))
                     .child(new_project),
             )
-            .child(search);
+            .child(hinted("hint-search", "Search", shortcuts::SEARCH, search));
         // Pinned to the bottom, outside the scrolling chat list.
         let settings = SidebarMenu::new()
-            .child(row(entry("Settings", "⚙️", IconName::Settings, cx)
-                .suffix(aligned_shortcut(shortcuts::SETTINGS))
+            .child(row(SidebarMenuItem::new("Settings")
+                .icon(icon(IconName::Settings))
                 .on_click(
                     cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
                 )))
@@ -160,9 +149,32 @@ impl App {
             .render("sidebar-footer", window, cx)
             .into_any_element();
         let now = SystemTime::now();
+        // Chats that need the person, or work right now, lead the list in
+        // their own groups and leave their project until they are done.
+        let attention = |status| {
+            self.chats
+                .project_groups()
+                .into_iter()
+                .flat_map(|group| group.chats)
+                .chain(self.chats.pinned())
+                .filter(|chat| self.shown_status(chat) == Some(status))
+                .collect::<Vec<_>>()
+        };
+        let waiting = attention(ChatStatus::WaitingForApproval);
+        let running = attention(ChatStatus::Running);
+        let leads = |chat: &Chat| waiting.iter().chain(&running).any(|other| other.id() == chat.id());
         let mut groups = Vec::new();
-        groups.extend(self.pinned_group(now, window, cx));
-        for group in self.chats.project_groups() {
+        groups.extend(self.chat_group("Needs you", &waiting, now, window, cx));
+        groups.extend(self.chat_group("Running", &running, now, window, cx));
+        let pinned: Vec<_> = self.chats.pinned().filter(|chat| !leads(chat)).collect();
+        groups.extend(self.chat_group("Pinned", &pinned, now, window, cx));
+        for mut group in self.chats.project_groups() {
+            let before = group.chats.len();
+            group.chats.retain(|chat| !leads(chat));
+            // A group without a folder exists only for its chats.
+            if group.folder.is_none() && group.chats.is_empty() && before > 0 {
+                continue;
+            }
             groups.push(self.project_group(group, now, window, cx));
         }
         div()
@@ -187,7 +199,12 @@ impl App {
                     .children(groups)
                     .overflow_y_scrollbar(),
             )
-            .child(div().flex_shrink_0().pb(px(space::S3)).child(settings))
+            .child(div().flex_shrink_0().pb(px(space::S3)).child(hinted(
+                "hint-settings",
+                "Settings",
+                shortcuts::SETTINGS,
+                settings,
+            )))
     }
 
     /// A folder from the system dialog becomes a project, ready for its first chat.
@@ -198,13 +215,17 @@ impl App {
         });
     }
 
-    /// The pinned chats on top, absent while there are none.
-    fn pinned_group(&self, now: SystemTime, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
-        let rows: Vec<_> = self
-            .chats
-            .pinned()
-            .map(|chat| self.chat_row(chat, now, window, cx))
-            .collect();
+    /// A named list of chats above the projects, absent while it is empty:
+    /// the chats that wait for the person, those running, and the pinned ones.
+    fn chat_group(
+        &self,
+        label: &'static str,
+        chats: &[&Chat],
+        now: SystemTime,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let rows: Vec<_> = chats.iter().map(|chat| self.chat_row(chat, now, window, cx)).collect();
         (!rows.is_empty()).then(|| {
             div()
                 .flex()
@@ -215,10 +236,11 @@ impl App {
                     div()
                         .flex()
                         .items_center()
-                        .h(px(control::ROW))
+                        .h(px(control::SIDEBAR_ROW))
                         .px(px(space::S2))
-                        .text_size(px(text::BASE))
-                        .child("Pinned"),
+                        .text_size(px(text::SM))
+                        .text_color(palette(cx).text_muted)
+                        .child(label),
                 )
                 .children(rows)
         })
@@ -240,7 +262,7 @@ impl App {
         let new_chat = folder.clone().map(|folder| {
             Button::new(SharedString::from(format!("{group_id}-new")))
                 .ghost()
-                .size(px(control::ROW))
+                .size(px(control::SIDEBAR_ROW))
                 .icon(IconName::Plus)
                 .accessibility_label(format!("New chat in {label}"))
                 .tooltip("New chat in this project")
@@ -254,7 +276,7 @@ impl App {
                     .hover(transparent_black())
                     .active(transparent_black()),
             )
-            .h(px(control::ROW))
+            .h(px(control::SIDEBAR_ROW))
             .flex_1()
             .min_w_0()
             .px(px(space::S2))
@@ -374,7 +396,7 @@ impl App {
                                     .hover(transparent_black())
                                     .active(transparent_black()),
                             )
-                            .h(px(control::ROW))
+                            .h(px(control::SIDEBAR_ROW))
                             .flex_1()
                             .min_w_0()
                             // The title starts under the project's name.
@@ -419,7 +441,7 @@ impl App {
                     .child(
                         Button::new(("chat-actions", id.0))
                             .ghost()
-                            .size(px(control::ROW))
+                            .size(px(control::SIDEBAR_ROW))
                             .icon(IconName::Ellipsis)
                             .accessibility_label(format!("Actions for {}", chat.title))
                             .tooltip("Chat actions")
@@ -467,7 +489,7 @@ fn show_more_row(folder: Option<PathBuf>, show_all: bool, cx: &mut Context<App>)
     Button::new(SharedString::from(format!("project-more-{folder:?}")))
         .ghost()
         .w_full()
-        .h(px(control::ROW))
+        .h(px(control::SIDEBAR_ROW))
         .px(px(space::S2))
         .accessibility_label(label)
         .child(
