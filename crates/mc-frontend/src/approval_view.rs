@@ -67,8 +67,10 @@ impl App {
             .flex_col()
             .gap(px(space::S3))
             .p(px(space::S4))
-            .when(pending, |d| d.border_2().border_color(colors.text).bg(colors.raised))
-            .when(!pending, |d| d.border_1().border_color(colors.border))
+            // Waiting: a raised surface with the strong border, so it is the
+            // first thing the eye finds. Answered: just the surface.
+            .when(pending, |d| d.border_1().border_color(colors.border_strong).bg(colors.raised))
+            .when(!pending, |d| d.bg(colors.raised))
             .rounded(px(radius::MD))
             .text_size(px(text::SM))
             .child(
@@ -85,12 +87,11 @@ impl App {
                     .when(pending, |d| {
                         d.child(div().flex_1()).child(
                             div()
-                                .text_size(px(text::XS))
-                                .bg(colors.text)
-                                .text_color(colors.background)
-                                .rounded_full()
-                                .px(px(space::S2))
-                                .py(px(space::S1))
+                                .flex()
+                                .items_center()
+                                .gap(px(space::S2))
+                                .font_weight(FontWeight::NORMAL)
+                                .child(div().size(px(7.)).rounded_full().bg(colors.text))
                                 .child("Waiting for you"),
                         )
                     }),

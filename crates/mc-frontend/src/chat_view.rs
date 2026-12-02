@@ -44,7 +44,9 @@ impl App {
             .text_center()
             .text_size(px(font_size))
             .line_height(relative(1.1))
-            .font_weight(FontWeight::BOLD)
+            // Geist is a geometric face: at display size a medium weight reads
+            // calmer than bold and still leads the page.
+            .font_weight(FontWeight::MEDIUM)
             .child(HEADLINE);
 
         div()

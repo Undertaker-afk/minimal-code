@@ -702,9 +702,8 @@ impl Render for App {
                             .overflow_hidden()
                             .relative()
                             .bg(colors.background)
-                            .border_1()
-                            .border_color(colors.border)
-                            .rounded(px(radius::MD))
+                            // No border: the lighter page stands out from the frame by itself.
+                            .rounded(px(radius::XL))
                             .child(page),
                     ),
             );

@@ -41,18 +41,26 @@ pub struct Palette {
     pub diff_removed_row: Hsla,
 }
 
+/// The grays come from one 12-step scale per theme (the Radix gray scale), and
+/// every role takes a fixed step: 1-2 backgrounds, 3-5 surfaces and their
+/// states, 6-8 borders, 11-12 text. Both themes keep the same contrasts that way.
 const DARK: Palette = Palette {
-    background: gray(0.062, 1.),
-    surface: gray(0.035, 1.),
-    raised: gray(0.11, 1.),
-    hover: gray(0.15, 1.),
-    // Softer than white, so long reading does not glare.
-    text: gray(0.87, 1.),
-    text_muted: gray(0.68, 1.),
+    // Step 2: the page sits a little lighter than the frame around it.
+    background: gray(0.098, 1.),
+    // Step 1.
+    surface: gray(0.067, 1.),
+    // Steps 3 and 4.
+    raised: gray(0.133, 1.),
+    hover: gray(0.165, 1.),
+    // Step 12: softer than white, so long reading does not glare.
+    text: gray(0.933, 1.),
+    // Step 11.
+    text_muted: gray(0.706, 1.),
     link: tone(0.5920, 0.9390, 0.6784),
     link_hover: tone(0.5887, 0.9636, 0.7843),
-    border: gray(1., 0.08),
-    border_strong: gray(1., 0.35),
+    // Steps 6 and 8.
+    border: gray(0.227, 1.),
+    border_strong: gray(0.376, 1.),
     shadow: gray(0., 1.),
     selection: gray(1., 0.19),
     overlay: gray(0., 0.65),
@@ -63,16 +71,20 @@ const DARK: Palette = Palette {
 };
 
 const LIGHT: Palette = Palette {
-    background: gray(0.985, 1.),
-    surface: gray(0.92, 1.),
-    raised: gray(0.95, 1.),
-    hover: gray(0.88, 1.),
-    text: gray(0.085, 1.),
-    text_muted: gray(0.34, 1.),
+    // Step 1, and step 3 for the frame, so the page stands out without a border.
+    background: gray(0.988, 1.),
+    surface: gray(0.941, 1.),
+    // Steps 3 and 4.
+    raised: gray(0.941, 1.),
+    hover: gray(0.91, 1.),
+    // Steps 12 and 11.
+    text: gray(0.125, 1.),
+    text_muted: gray(0.392, 1.),
     link: tone(0.6230, 0.7633, 0.4804),
     link_hover: tone(0.6276, 0.7073, 0.4020),
-    border: gray(0., 0.12),
-    border_strong: gray(0., 0.43),
+    // Step 6, and step 9 for edges: step 8 is too faint on white for fields.
+    border: gray(0.851, 1.),
+    border_strong: gray(0.553, 1.),
     shadow: gray(0., 0.12),
     selection: gray(0., 0.16),
     overlay: gray(0., 0.42),
@@ -145,11 +157,13 @@ pub fn palette(cx: &App) -> &'static Palette {
 
 pub mod radius {
     /// Buttons, rows, small controls.
-    pub const SM: f32 = 6.;
+    pub const SM: f32 = 8.;
     /// Messages, code blocks, dialogs.
     pub const MD: f32 = 10.;
     /// The input field.
     pub const LG: f32 = 22.;
+    /// The page inside the window frame.
+    pub const XL: f32 = 14.;
     pub const FULL: f32 = 999.;
 }
 
@@ -167,6 +181,8 @@ pub mod space {
 pub mod control {
     /// A row in the sidebar.
     pub const ROW: f32 = 40.;
+    /// A sidebar row: denser than other rows, so more chats fit in view.
+    pub const SIDEBAR_ROW: f32 = 34.;
     pub const ICON: f32 = 18.;
     /// The round button that jumps to the newest message.
     pub const ROUND: f32 = 40.;
@@ -185,13 +201,13 @@ pub mod text {
     pub const HEADLINE: (f32, f32) = (36., 68.);
 }
 
-/// The interface font, built in. License: assets/fonts/OFL.txt.
-/// "DM Sans 14pt" is the name the font file registers itself under.
-const FONT_FAMILY: &str = "DM Sans 14pt";
-const FONT_DATA: &[u8] = include_bytes!("../assets/fonts/DMSans.ttf");
-/// The font for code. License: assets/fonts/OFL-JetBrainsMono.txt.
-pub const CODE_FONT_FAMILY: &str = "JetBrains Mono";
-const CODE_FONT_DATA: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono.ttf");
+/// The interface font, built in: Geist, made for developer tools.
+/// License: assets/fonts/OFL-Geist.txt.
+const FONT_FAMILY: &str = "Geist";
+const FONT_DATA: &[u8] = include_bytes!("../assets/fonts/Geist.ttf");
+/// The font for code, Geist's monospaced sibling. Same license.
+pub const CODE_FONT_FAMILY: &str = "Geist Mono";
+const CODE_FONT_DATA: &[u8] = include_bytes!("../assets/fonts/GeistMono.ttf");
 
 /// How opaque the input field's tint is, on the start page and in a chat. Over
 /// a blurred backdrop it can be lighter; without a blur it must hide what is behind.

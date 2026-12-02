@@ -143,8 +143,8 @@ impl App {
             .flex_col()
             .gap(px(space::S3))
             .p(px(space::S3))
-            .border_1()
-            .border_color(colors.border)
+            // A surface instead of a border: depth comes from the lighter step.
+            .bg(colors.raised)
             .rounded(px(radius::MD))
             .text_size(px(text::SM))
             .child(

@@ -86,7 +86,7 @@ fn icon(name: IconName) -> Icon {
 fn row(item: SidebarMenuItem) -> SidebarMenuItem {
     // A minimum height, because the component sets its own fixed height.
     // The default side padding keeps icons in line with the logo and label.
-    item.min_h(px(control::ROW)).text_size(px(text::BASE))
+    item.min_h(px(control::SIDEBAR_ROW)).text_size(px(text::BASE))
 }
 
 impl App {
@@ -105,7 +105,7 @@ impl App {
             .into_any_element();
         let new_project = Button::new("new-project")
             .ghost()
-            .size(px(control::ROW))
+            .size(px(control::SIDEBAR_ROW))
             .icon(Icon::default().data(FOLDER_PLUS).size(px(control::ICON)))
             .accessibility_label("New project")
             .tooltip("New project")
@@ -209,7 +209,7 @@ impl App {
                     div()
                         .flex()
                         .items_center()
-                        .h(px(control::ROW))
+                        .h(px(control::SIDEBAR_ROW))
                         .px(px(space::S2))
                         .text_size(px(text::BASE))
                         .child("Pinned"),
@@ -234,7 +234,7 @@ impl App {
         let new_chat = folder.clone().map(|folder| {
             Button::new(SharedString::from(format!("{group_id}-new")))
                 .ghost()
-                .size(px(control::ROW))
+                .size(px(control::SIDEBAR_ROW))
                 .icon(IconName::Plus)
                 .accessibility_label(format!("New chat in {label}"))
                 .tooltip("New chat in this project")
@@ -248,7 +248,7 @@ impl App {
                     .hover(transparent_black())
                     .active(transparent_black()),
             )
-            .h(px(control::ROW))
+            .h(px(control::SIDEBAR_ROW))
             .flex_1()
             .min_w_0()
             .px(px(space::S2))
@@ -368,7 +368,7 @@ impl App {
                                     .hover(transparent_black())
                                     .active(transparent_black()),
                             )
-                            .h(px(control::ROW))
+                            .h(px(control::SIDEBAR_ROW))
                             .flex_1()
                             .min_w_0()
                             // The title starts under the project's name.
@@ -413,7 +413,7 @@ impl App {
                     .child(
                         Button::new(("chat-actions", id.0))
                             .ghost()
-                            .size(px(control::ROW))
+                            .size(px(control::SIDEBAR_ROW))
                             .icon(IconName::Ellipsis)
                             .accessibility_label(format!("Actions for {}", chat.title))
                             .tooltip("Chat actions")
@@ -461,7 +461,7 @@ fn show_more_row(folder: Option<PathBuf>, show_all: bool, cx: &mut Context<App>)
     Button::new(SharedString::from(format!("project-more-{folder:?}")))
         .ghost()
         .w_full()
-        .h(px(control::ROW))
+        .h(px(control::SIDEBAR_ROW))
         .px(px(space::S2))
         .accessibility_label(label)
         .child(

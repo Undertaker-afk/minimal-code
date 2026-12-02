@@ -162,7 +162,7 @@ und Tools/Reasoning/Images, unbekannt als „–“; veraltete Modelle sind ausg
 - Alle Texte in der App sind Englisch.
 - Klickflächen groß genug: Zeilen 40 hoch (`control` in `theme.rs`).
 - Rundungen: 6 klein (Buttons, Zeilen), 10 mittel (Nachrichten, Code), 22 Eingabefeld.
-- Schriften: DM Sans, Code in JetBrains Mono. Punktschrift nur für das Logo.
+- Schriften: Geist, Code in Geist Mono. Punktschrift nur für das Logo.
 - Punktraster nur auf der Startseite.
 - Icons nur Lucide über `IconName`. GPUI Kit liefert davon 106 mit
   (`gpui-kit-assets/default-icons.txt`).
@@ -199,6 +199,6 @@ im Chat nutzt `syntect` (möglichst jede Sprache); der Agenten-Kern kann bei
 
 ## Lizenzen
 
-DM Sans und JetBrains Mono: SIL OFL 1.1 (`assets/fonts/`). Lucide: ISC/MIT
+Geist und Geist Mono: SIL OFL 1.1 (`assets/fonts/OFL-Geist.txt`). Lucide: ISC/MIT
 (`LICENSE-LUCIDE` in `gpui-kit-assets`). Punkt-Animationen: laut Website MIT,
 Lizenzdatei nicht gefunden. Vor einer Veröffentlichung prüfen.
