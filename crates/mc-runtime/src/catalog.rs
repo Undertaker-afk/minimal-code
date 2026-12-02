@@ -140,7 +140,7 @@ impl CatalogModel {
         }
     }
 
-    fn blank(provider_id: &str, model_id: &str, origin: ModelOrigin) -> Self {
+    pub(crate) fn blank(provider_id: &str, model_id: &str, origin: ModelOrigin) -> Self {
         Self {
             provider_id: provider_id.to_owned(),
             model_id: model_id.to_owned(),

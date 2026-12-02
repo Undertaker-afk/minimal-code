@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, env, path::PathBuf, sync::Arc};
 
 use mc_llm::{AnthropicProvider, OpenAiCompatibleProvider, OpenAiResponsesProvider, Provider};
 use mc_settings::SecretString;
-use mc_tokens::{ModelSpec, ProviderEntry};
+use mc_tokens::{ModelSpec, ProviderAuth, ProviderEntry};
 use serde_json::Value;
 
 /// Builds the provider for a model. Hosts can replace it (tests use a scripted provider).
@@ -27,7 +27,7 @@ pub fn registry_provider_factory(providers: BTreeMap<String, ProviderEntry>) -> 
         let entry = providers.get(&spec.provider);
         let endpoint = entry.and_then(|e| e.base_url.clone());
         let key = entry.and_then(|e| e.api_key.clone()).map(SecretString::new);
-        provider_with(spec, endpoint, key)
+        provider_with_auth(spec, endpoint, key, entry.and_then(|e| e.auth).unwrap_or_default())
     })
 }
 
@@ -43,12 +43,34 @@ pub fn provider_with(
     endpoint_override: Option<String>,
     key_override: Option<SecretString>,
 ) -> Result<Arc<dyn Provider>, String> {
+    provider_with_auth(spec, endpoint_override, key_override, ProviderAuth::Key)
+}
+
+/// Like [`provider_with`], with an explicit authentication policy.
+pub fn provider_with_auth(
+    spec: &ModelSpec,
+    endpoint_override: Option<String>,
+    key_override: Option<SecretString>,
+    auth: ProviderAuth,
+) -> Result<Arc<dyn Provider>, String> {
+    if auth == ProviderAuth::None {
+        if matches!(spec.provider.as_str(), "anthropic" | "openai") {
+            return Err(format!("provider `{}` requires keyed authentication", spec.provider));
+        }
+        let endpoint = endpoint_override
+            .or_else(|| env::var("MC_BASE_URL").ok())
+            .or_else(|| env::var("OPENAI_BASE_URL").ok())
+            .or_else(|| opencode_endpoint(&spec.provider));
+        let url = endpoint.ok_or_else(|| format!("provider `{}` needs MC_BASE_URL", spec.provider))?;
+        return Ok(Arc::new(OpenAiCompatibleProvider::new(chat_endpoint(&url), None)));
+    }
     let opencode = opencode_provider(&spec.provider);
     let endpoint_env = match spec.provider.as_str() {
         "anthropic" => "MC_ANTHROPIC_BASE_URL",
         "openai" => "MC_OPENAI_BASE_URL",
         _ => "MC_BASE_URL",
     };
+    let has_configured_endpoint = endpoint_override.is_some();
     let endpoint = endpoint_override
         .or_else(|| env::var(endpoint_env).ok())
         .or_else(|| opencode.as_ref().and_then(|p| p.0.clone()));
@@ -62,12 +84,12 @@ pub fn provider_with(
                 None
             }
         })
-        .or_else(|| env::var("MC_API_KEY").ok())
-        .or_else(|| match spec.provider.as_str() {
-            "anthropic" => env::var("ANTHROPIC_API_KEY").ok(),
-            "openai" => env::var("OPENAI_API_KEY").ok(),
-            _ => env::var("TNT_FLO_API_KEY").ok(),
+        .or_else(|| {
+            (!has_configured_endpoint)
+                .then(|| env::var("MC_API_KEY").ok())
+                .flatten()
         })
+        .or_else(|| provider_specific_key(&spec.provider))
         .or_else(|| opencode.and_then(|p| p.1));
     let missing = || {
         let vault = vault_error.as_deref().map(|e| format!("; {e}")).unwrap_or_default();
@@ -95,11 +117,35 @@ pub fn provider_with(
         }
         _ => {
             let url = endpoint
-                .or_else(|| env::var("OPENAI_BASE_URL").ok())
+                .or_else(|| {
+                    (!has_configured_endpoint)
+                        .then(|| env::var("OPENAI_BASE_URL").ok())
+                        .flatten()
+                })
                 .ok_or_else(|| format!("provider `{}` needs MC_BASE_URL", spec.provider))?;
             Ok(Arc::new(OpenAiCompatibleProvider::new(chat_endpoint(&url), key)))
         }
     }
+}
+
+fn provider_specific_key(provider: &str) -> Option<String> {
+    let variable = match provider {
+        "anthropic" => "ANTHROPIC_API_KEY".to_owned(),
+        "openai" => "OPENAI_API_KEY".to_owned(),
+        "tnt-flo" => "TNT_FLO_API_KEY".to_owned(),
+        other => format!(
+            "MC_API_KEY_{}",
+            other
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() {
+                    c.to_ascii_uppercase()
+                } else {
+                    '_'
+                })
+                .collect::<String>()
+        ),
+    };
+    env::var(variable).ok()
 }
 
 /// The unlocked vault's key for `provider`, when a vault is in use ([`crate::vault`]).
@@ -115,23 +161,26 @@ fn vault_key(_provider: &str) -> Result<Option<SecretString>, String> {
 
 pub(crate) fn chat_endpoint(url: &str) -> String {
     let base = url.trim_end_matches('/');
-    if base.ends_with("/v1") {
-        format!("{base}/chat/completions")
+    if base.ends_with("/chat/completions") {
+        base.to_owned()
     } else {
-        url.to_owned()
+        format!("{base}/chat/completions")
+    }
+}
+
+pub(crate) fn models_endpoint(url: &str) -> String {
+    let base = url.trim_end_matches('/');
+    if base.ends_with("/models") {
+        base.to_owned()
+    } else {
+        format!("{base}/models")
     }
 }
 
 /// Reads provider options from the OpenCode config used by the project's tnt-flo benchmarks.
 /// Secret values stay in memory and are never formatted into errors or logs.
 fn opencode_provider(name: &str) -> Option<(Option<String>, Option<String>)> {
-    let home = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME"))?;
-    let path = PathBuf::from(home)
-        .join(".config")
-        .join("opencode")
-        .join("opencode.json");
-    let text = std::fs::read_to_string(path).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
+    let value = opencode_document()?;
     let options = value.get("provider")?.get(name)?.get("options")?;
     Some((
         options.get("baseURL").and_then(Value::as_str).map(str::to_owned),
@@ -139,13 +188,218 @@ fn opencode_provider(name: &str) -> Option<(Option<String>, Option<String>)> {
     ))
 }
 
+fn opencode_endpoint(name: &str) -> Option<String> {
+    opencode_document()?
+        .get("provider")?
+        .get(name)?
+        .get("options")?
+        .get("baseURL")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+fn opencode_document() -> Option<Value> {
+    let home = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME"))?;
+    let path = PathBuf::from(home)
+        .join(".config")
+        .join("opencode")
+        .join("opencode.json");
+    let text = std::fs::read_to_string(path).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    Some(value)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::chat_endpoint;
+    use super::{chat_endpoint, models_endpoint, provider_with_auth, registry_provider_factory};
+    use futures_util::StreamExt;
+    use mc_llm::{Provider, Request};
+    use mc_tokens::{ModelSpec, ProviderAuth, ProviderEntry};
+    use std::{sync::OnceLock, time::Duration};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    struct EnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+    impl EnvRestore {
+        #[allow(unsafe_code)]
+        fn set(names: &[(&'static str, &'static str)]) -> Self {
+            let old = names.iter().map(|(name, _)| (*name, std::env::var_os(name))).collect();
+            for (name, value) in names {
+                unsafe {
+                    std::env::set_var(name, value);
+                }
+            }
+            Self(old)
+        }
+    }
+
+    impl Drop for EnvRestore {
+        #[allow(unsafe_code)]
+        fn drop(&mut self) {
+            for (name, value) in self.0.drain(..) {
+                if let Some(value) = value {
+                    unsafe {
+                        std::env::set_var(name, value);
+                    }
+                } else {
+                    unsafe {
+                        std::env::remove_var(name);
+                    }
+                }
+            }
+        }
+    }
+
+    fn spec(provider: &str) -> ModelSpec {
+        ModelSpec {
+            provider: provider.into(),
+            context: None,
+            max_output: None,
+            price: None,
+            tokenizer: "o200k_base".into(),
+            edit_format: None,
+            prompt_variant: None,
+            freeform_tools: None,
+            eager_input_streaming: None,
+            effort: None,
+            read_window: None,
+            summary_min_lines: None,
+            quirks: Vec::new(),
+        }
+    }
+
+    async fn serve_once() -> (String, tokio::sync::oneshot::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (send, receive) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0; 1024];
+            loop {
+                let count = socket.read(&mut chunk).await.unwrap();
+                if count == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..count]);
+                if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let _ = send.send(String::from_utf8_lossy(&request).into_owned());
+            let body = "data: [DONE]\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        (origin, receive)
+    }
+
+    async fn send_one(provider: std::sync::Arc<dyn Provider>) {
+        let request = Request {
+            model: "m".into(),
+            system: Vec::new(),
+            tools: Vec::new(),
+            messages: Vec::new(),
+            cache_breakpoints: Vec::new(),
+            effort: None,
+            max_tokens: 8,
+            prompt_cache_key: None,
+            previous_response_id: None,
+        };
+        let mut events = provider.stream(request);
+        while let Some(event) = events.next().await {
+            event.unwrap();
+        }
+    }
 
     #[test]
     fn chat_endpoint_appends_path_only_to_v1_bases() {
         assert_eq!(chat_endpoint("http://h/v1/"), "http://h/v1/chat/completions");
-        assert_eq!(chat_endpoint("http://h/custom"), "http://h/custom");
+        assert_eq!(
+            chat_endpoint("http://h/api/gateway"),
+            "http://h/api/gateway/chat/completions"
+        );
+        assert_eq!(
+            chat_endpoint("http://h/v1/chat/completions"),
+            "http://h/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn models_endpoint_appends_to_gateway_and_preserves_full_endpoint() {
+        assert_eq!(models_endpoint("http://h/api/gateway/"), "http://h/api/gateway/models");
+        assert_eq!(models_endpoint("http://h/v1"), "http://h/v1/models");
+        assert_eq!(models_endpoint("http://h/v1/models"), "http://h/v1/models");
+    }
+
+    #[tokio::test]
+    async fn keyless_auth_never_sends_environment_keys() {
+        static ENV_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+        let _guard = ENV_LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+        let _restore = EnvRestore::set(&[("MC_API_KEY", "shared-secret"), ("TNT_FLO_API_KEY", "legacy-secret")]);
+        let (origin, captured) = serve_once().await;
+        let provider = provider_with_auth(
+            &spec("kilo"),
+            Some(format!("{origin}/api/gateway")),
+            None,
+            ProviderAuth::None,
+        )
+        .unwrap();
+        send_one(provider).await;
+        let request = tokio::time::timeout(Duration::from_secs(2), captured)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(request.to_ascii_lowercase().contains("/api/gateway/chat/completions"));
+        assert!(!request.to_ascii_lowercase().contains("authorization:"));
+    }
+
+    #[tokio::test]
+    async fn each_provider_uses_its_own_endpoint_and_key() {
+        let (origin_a, request_a) = serve_once().await;
+        let (origin_b, request_b) = serve_once().await;
+        let entries = std::collections::BTreeMap::from([
+            (
+                "a".into(),
+                ProviderEntry {
+                    base_url: Some(format!("{origin_a}/v1")),
+                    api_key: Some("key-a".into()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "b".into(),
+                ProviderEntry {
+                    base_url: Some(format!("{origin_b}/api/gateway")),
+                    api_key: Some("key-b".into()),
+                    ..Default::default()
+                },
+            ),
+        ]);
+        let factory = registry_provider_factory(entries);
+        let provider_a = factory(&spec("a")).unwrap();
+        let provider_b = factory(&spec("b")).unwrap();
+        send_one(provider_a).await;
+        send_one(provider_b).await;
+        let a = tokio::time::timeout(Duration::from_secs(2), request_a)
+            .await
+            .unwrap()
+            .unwrap();
+        let b = tokio::time::timeout(Duration::from_secs(2), request_b)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(a.to_ascii_lowercase().contains("/v1/chat/completions"));
+        assert!(a.contains("Bearer key-a"));
+        assert!(!a.contains("key-b"));
+        assert!(b.to_ascii_lowercase().contains("/api/gateway/chat/completions"));
+        assert!(b.contains("Bearer key-b"));
+        assert!(!b.contains("key-a"));
     }
 }

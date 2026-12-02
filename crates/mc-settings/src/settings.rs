@@ -266,12 +266,25 @@ pub enum ProviderKind {
     Custom,
 }
 
+/// Whether requests to a provider include an API key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderAuth {
+    /// Resolve and send a provider credential (the backward-compatible default).
+    #[default]
+    Key,
+    /// Do not resolve credentials and do not send an Authorization header.
+    None,
+}
+
 /// One configured provider. API keys are references only.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProviderDefinition {
     /// API family; absent means [`ProviderKind::Custom`].
     pub kind: Option<ProviderKind>,
+    /// Authentication policy; absent means `key` for existing settings files.
+    pub auth: ProviderAuth,
     /// Optional endpoint override.
     pub base_url: Option<String>,
     /// Credential reference — a literal secret cannot be represented here.

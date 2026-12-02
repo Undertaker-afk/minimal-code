@@ -150,6 +150,18 @@ pub struct ProviderEntry {
     /// API key in plain text. Keep it in a git-ignored file such as `models.local.toml`.
     #[serde(default, skip_serializing)]
     pub api_key: Option<String>,
+    /// Whether this endpoint sends an API key. Missing values retain the historical keyed behavior.
+    #[serde(default)]
+    pub auth: Option<ProviderAuth>,
+}
+
+/// Provider authentication policy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderAuth {
+    #[default]
+    Key,
+    None,
 }
 
 impl std::fmt::Debug for ProviderEntry {
@@ -157,6 +169,7 @@ impl std::fmt::Debug for ProviderEntry {
         f.debug_struct("ProviderEntry")
             .field("base_url", &self.base_url)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("auth", &self.auth)
             .finish()
     }
 }
@@ -191,6 +204,9 @@ impl ModelRegistry {
             if entry.api_key.is_some() {
                 slot.api_key = entry.api_key;
             }
+            if entry.auth.is_some() {
+                slot.auth = entry.auth;
+            }
         }
     }
 
@@ -204,6 +220,18 @@ impl ModelRegistry {
     /// Looks up a model by id.
     pub fn get(&self, id: &str) -> Option<&ModelSpec> {
         self.models.get(id)
+    }
+
+    /// Resolve a model key, optionally qualified as `provider/model`. A configured provider id is
+    /// matched first so model ids that themselves contain `/` remain unambiguous.
+    pub fn resolve_id(&self, id: &str) -> Option<&str> {
+        if let Some((provider, model)) = id.split_once('/')
+            && self.providers.contains_key(provider)
+            && self.models.get(model).is_some_and(|spec| spec.provider == provider)
+        {
+            return self.models.get_key_value(model).map(|(key, _)| key.as_str());
+        }
+        self.models.get_key_value(id).map(|(key, _)| key.as_str())
     }
 
     /// Returns a model or an unknown-model error.
@@ -349,6 +377,22 @@ tokenizer = "o200k"
             luna.tokenizer_kind().unwrap(),
             TokenizerKind::Tiktoken(TiktokenEncoding::O200kBase)
         );
+    }
+
+    #[test]
+    fn resolves_provider_qualified_model_ids_before_slash_model_ids() {
+        let registry = ModelRegistry::from_toml_str(
+            "[providers.kilo]\nbase_url = 'https://api.kilo.ai/api/gateway'\n[models.'nvidia/nemotron-3.5-lightning:free']\nprovider = 'kilo'\n[models.old]\nprovider = 'tnt-flo'\n",
+        ).unwrap();
+        assert_eq!(
+            registry.resolve_id("kilo/nvidia/nemotron-3.5-lightning:free"),
+            Some("nvidia/nemotron-3.5-lightning:free")
+        );
+        assert_eq!(
+            registry.resolve_id("nvidia/nemotron-3.5-lightning:free"),
+            Some("nvidia/nemotron-3.5-lightning:free")
+        );
+        assert_eq!(registry.resolve_id("old"), Some("old"));
     }
 
     #[test]

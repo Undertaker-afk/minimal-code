@@ -24,11 +24,11 @@ use mc_settings::{
     CredentialError, CredentialRef, CredentialSource, CredentialStore, EffectiveSettings, Paths, ProjectDefaults,
     ProviderDefinition, SecretString, SessionOverrides, Settings, SettingsError, SettingsStore,
 };
-use mc_tokens::ModelRegistry;
+use mc_tokens::{ModelRegistry, ProviderAuth as RegistryAuth};
 
 use crate::{
     host::{HostConfig, ProjectCommandStore, ProjectStoreError},
-    provider::{ProviderFactory, provider_with},
+    provider::{ProviderFactory, provider_with_auth},
 };
 use mc_tokens::ProviderEntry;
 
@@ -330,6 +330,10 @@ impl RuntimeSettings {
             }
             let mut definition = ProviderDefinition {
                 base_url: entry.base_url.clone(),
+                auth: match entry.auth {
+                    Some(RegistryAuth::None) => mc_settings::ProviderAuth::None,
+                    _ => mc_settings::ProviderAuth::Key,
+                },
                 ..Default::default()
             };
             if let Some(key) = entry.api_key.as_deref().filter(|k| !k.is_empty()) {
@@ -392,14 +396,13 @@ impl HostConfig {
         effective: &EffectiveSettings,
         credentials: &CredentialStore,
     ) -> Result<Self, RuntimeSettingsError> {
-        let selected_provider = registry
-            .models
-            .get(&effective.model)
-            .ok_or_else(|| RuntimeSettingsError::UnknownModel(effective.model.clone()))?
-            .provider
-            .clone();
+        let resolved_model = registry
+            .resolve_id(&effective.model)
+            .ok_or_else(|| RuntimeSettingsError::UnknownModel(effective.model.clone()))?;
+        let resolved_model = resolved_model.to_owned();
+        let selected_provider = registry.models[&resolved_model].provider.clone();
         let registry_providers = registry.providers.clone();
-        let mut config = Self::new(root, registry, effective.model.clone());
+        let mut config = Self::new(root, registry, resolved_model);
         config.approve_commands = effective.permissions.allow_shell;
         config.allow_write = effective.permissions.allow_write;
         config.allow_network = effective.permissions.allow_network;
@@ -512,9 +515,26 @@ pub(crate) fn settings_provider_factory(
 ) -> ProviderFactory {
     Arc::new(move |spec| {
         let definition = settings_provider(&providers, selected.as_ref(), &spec.provider);
-        let (endpoint, key) = layered_endpoint_key(definition, registry_providers.get(&spec.provider), &credentials)
-            .map_err(|e| format!("provider `{}`: {e}", spec.provider))?;
-        provider_with(spec, endpoint, key)
+        let entry = registry_providers.get(&spec.provider);
+        let no_auth = definition.is_some_and(|d| d.auth == mc_settings::ProviderAuth::None)
+            || (definition.is_none() && entry.and_then(|e| e.auth) == Some(RegistryAuth::None));
+        let (endpoint, key) = if no_auth {
+            (
+                definition
+                    .and_then(|d| d.base_url.clone())
+                    .or_else(|| entry.and_then(|e| e.base_url.clone())),
+                None,
+            )
+        } else {
+            layered_endpoint_key(definition, entry, &credentials)
+                .map_err(|e| format!("provider `{}`: {e}", spec.provider))?
+        };
+        provider_with_auth(
+            spec,
+            endpoint,
+            key,
+            if no_auth { RegistryAuth::None } else { RegistryAuth::Key },
+        )
     })
 }
 
@@ -577,6 +597,7 @@ mod tests {
                 api_key: Some(CredentialRef::env("PROV_A_KEY")),
                 models: vec!["m1".into()],
                 trusted: true,
+                ..Default::default()
             },
         );
         settings.providers.insert(
@@ -960,6 +981,7 @@ mod tests {
         ProviderEntry {
             base_url: url.map(Into::into),
             api_key: key.map(Into::into),
+            auth: None,
         }
     }
 

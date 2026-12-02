@@ -177,8 +177,12 @@ pub struct AgentHost {
 
 impl AgentHost {
     /// Validates the model id and reads the project instructions.
-    pub fn new(config: HostConfig) -> Result<Self, String> {
-        config.registry.require(&config.model).map_err(|e| e.to_string())?;
+    pub fn new(mut config: HostConfig) -> Result<Self, String> {
+        config.model = config
+            .registry
+            .resolve_id(&config.model)
+            .ok_or_else(|| format!("unknown model `{}`", config.model))?
+            .to_owned();
         let instructions = if config.bare {
             None
         } else {
@@ -421,11 +425,15 @@ impl AgentHost {
         if current == id {
             return Ok(None);
         }
-        let spec = self.registry.require(id).map_err(|e| e.to_string())?;
-        let config =
-            AgentConfig::from_registry(&self.registry, id, self.instructions.clone()).map_err(|e| e.to_string())?;
+        let resolved = self
+            .registry
+            .resolve_id(id)
+            .ok_or_else(|| format!("unknown model `{id}`"))?;
+        let spec = self.registry.require(resolved).map_err(|e| e.to_string())?;
+        let config = AgentConfig::from_registry(&self.registry, resolved, self.instructions.clone())
+            .map_err(|e| e.to_string())?;
         Ok(Some(ModelSwitch {
-            model: id.to_owned(),
+            model: resolved.to_owned(),
             provider: (self.providers)(spec)?,
             config,
         }))

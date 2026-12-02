@@ -25,6 +25,7 @@ pub mod chat_store;
 mod checklist;
 pub mod composer;
 pub mod desktop;
+pub mod discovery;
 pub mod fixtures;
 pub mod goal;
 pub mod history_store;
@@ -80,6 +81,7 @@ pub use desktop::{
     ApprovalPrompt, BridgeFuture, ChatView, DesktopRuntime, DisplayRow, QuestionPrompt, ResumeNotice, SessionHandle,
     TaskRow, ToolPreview, ToolRow, ToolRowState, UserKind, apply, apply_all,
 };
+pub use discovery::{DiscoveryPolicy, discover_models, refresh_models};
 pub use goal::{
     GoalBudgetKind, GoalBudgets, GoalError, GoalFailure, GoalSpec, GoalState, GoalStatus, GoalStopReason, GoalUsage,
     NoProgressKind, VerifyResult,
@@ -95,6 +97,8 @@ pub use mc_agent::{
 pub use mc_core::{PathKey, Tag, VersionId};
 pub use mc_llm::{ContentBlock, OpaqueBlock, StopReason};
 pub use mc_patch::{Loc, Op, OpHeader, ParseError, ParseErrorKind, Span, Spanned, Warning, WarningKind};
+pub use mc_settings::ProviderAuth as SettingsProviderAuth;
+pub use mc_tokens::ProviderAuth as RegistryProviderAuth;
 pub use mc_tokens::{ModelPrice, ModelRegistry, ModelSpec, ProviderEntry, TokenizerKind, Usage};
 
 pub use mc_changes::{

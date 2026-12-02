@@ -2722,6 +2722,11 @@ uncommitted change. Keep the contracts platform neutral and expose them through 
    `probe_saved_provider` (via `RuntimeSettings::provider_api_key`) return DNS, connect, TLS, timeout, HTTP status,
    authentication (401/403), wrong protocol, and model-not-found separately, with latency. Ollama is
    `mc_llm::OllamaProvider`.
+   Provider entries can also select `auth = "none"`; otherwise authentication defaults to `key`. The runtime's
+   `discover_models(provider_id, base_url, api_key, auth, registry, policy)` reads an OpenAI-compatible `/models`
+   endpoint only when `DiscoveryPolicy.enabled` is true. Its per-provider 24-hour cache and bundled Models.dev
+   metadata fill unknown fields; explicit `models.toml` values take precedence. `DiscoveryPolicy::offline()` uses
+   cached data without opening a socket. `refresh_models` can force an opted-in refresh.
 6. **Conversation controls and storage.** Surface steer, queue and resume on the session with explicit run state.
    Persist chat metadata and transcript separately from task history, including reopen, list, title and delete.
    Connect `HistoryStore` to SQLite and test restart recovery for both paths.
