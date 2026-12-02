@@ -23,6 +23,12 @@ pub(crate) struct PreparedWrite {
     before_version: Option<mc_core::VersionId>,
 }
 
+impl PreparedWrite {
+    pub(crate) fn key(&self) -> &PathKey {
+        &self.key
+    }
+}
+
 /// Reads the pre-write bytes. `None` means the path cannot be snapshotted, so a
 /// later success must not invent an added-file record.
 pub(crate) fn prepare_write(fs: &WorkspaceFs, store: &Store, raw: &str) -> Option<PreparedWrite> {

@@ -30,6 +30,7 @@ mc-db = { path = "../mc-db" }
 mc-edit = { path = "../mc-edit" }
 mc-exec = { path = "../mc-exec" }
 mc-fs = { path = "../mc-fs" }
+mc-git = { path = "../mc-git" }
 mc-llm = { path = "../mc-llm" }
 mc-patch = { path = "../mc-patch" }
 mc-settings = { path = "../mc-settings" }

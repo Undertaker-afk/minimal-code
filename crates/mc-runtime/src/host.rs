@@ -352,6 +352,7 @@ impl AgentHost {
             }
         };
         *self.preview_ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(workspace.context());
+        let seen_invalidator = workspace.seen_invalidator();
         let mut tools = workspace.into_registry();
         if has_ask {
             tools
@@ -360,6 +361,7 @@ impl AgentHost {
         }
         let mut agent = Agent::new(provider, tools, cfg, Arc::new(NullLedger)).map_err(|e| e.to_string())?;
         agent.set_allow_write(self.allow_write);
+        agent.set_seen_invalidator(seen_invalidator);
         Ok(agent)
     }
 
@@ -385,11 +387,13 @@ impl AgentHost {
             Some((root, changes)) => (root, changes),
             None => (self.root.clone(), Arc::new(Mutex::new(ChangeLog::new()))),
         };
-        let tools = Workspace::with_grants(&root, None, changes, Arc::new(ChecklistBoard::new()), grants, None)?
-            .into_registry();
+        let workspace = Workspace::with_grants(&root, None, changes, Arc::new(ChecklistBoard::new()), grants, None)?;
+        let seen_invalidator = workspace.seen_invalidator();
+        let tools = workspace.into_registry();
         let mut agent = Agent::new(provider, tools, cfg, Arc::new(NullLedger)).map_err(|e| e.to_string())?;
         agent.set_allow_write(writable);
         agent.set_plan_mode(!writable);
+        agent.set_seen_invalidator(seen_invalidator);
         if spec.review {
             agent.push_system_note("Review the code and report findings; do not propose edits.");
         }

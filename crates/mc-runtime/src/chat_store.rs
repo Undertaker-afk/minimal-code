@@ -1431,6 +1431,7 @@ fn entry_kind_str(entry: &Entry) -> &'static str {
         Entry::Assistant(_) => "assistant",
         Entry::ToolResults { .. } => "tool_results",
         Entry::System(_) => "system",
+        Entry::Compaction(_) => "compaction",
     }
 }
 

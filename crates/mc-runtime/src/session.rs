@@ -1562,6 +1562,66 @@ impl Session {
         Arc::clone(self.shared.host.tasks())
     }
 
+    /// Opens the repository-scoped local Git integration service for this session's root (PLAN.md §21.3.2).
+    pub fn git_service(&self) -> Result<mc_git::GitService, mc_git::Error> {
+        mc_git::GitService::open(self.shared.host.root())
+    }
+
+    /// Inspects a completed task's immutable `base` and `head` commits.
+    pub fn inspect_git_task(&self, task: &mc_git::CompletedTask) -> Result<mc_git::TaskInspection, mc_git::Error> {
+        self.git_service()?.inspect_task(task)
+    }
+
+    /// Prepares an integration candidate in a separate worktree without touching the target ref.
+    pub fn prepare_git_candidate(&self, request: mc_git::PrepareRequest) -> Result<mc_git::Candidate, mc_git::Error> {
+        if self.shared.lock().closed {
+            return Err(mc_git::Error::InvalidRequest("session is closed".to_owned()));
+        }
+        self.git_service()?.prepare(request)
+    }
+
+    /// Resumes conflict resolution in a candidate's integration worktree and transitions to `Prepared` once clean.
+    pub fn resolve_git_conflict(&self, operation: &mc_git::OperationId) -> Result<mc_git::Candidate, mc_git::Error> {
+        if self.shared.lock().closed {
+            return Err(mc_git::Error::InvalidRequest("session is closed".to_owned()));
+        }
+        self.git_service()?.resolve(operation)
+    }
+
+    /// Records explicit approval bound to a prepared candidate, its inputs, and the expected target tip.
+    pub fn approve_git_candidate(&self, approval: &mc_git::Approval) -> Result<mc_git::Candidate, mc_git::Error> {
+        if self.shared.lock().closed {
+            return Err(mc_git::Error::InvalidRequest("session is closed".to_owned()));
+        }
+        self.git_service()?.approve(approval)
+    }
+
+    /// Promotes an approved candidate to its target branch. Refuses while a prompt run is in flight.
+    pub fn promote_git_candidate(&self, approval: &mc_git::Approval) -> Result<mc_git::Promotion, mc_git::Error> {
+        {
+            let guard = self.shared.lock();
+            if guard.closed {
+                return Err(mc_git::Error::InvalidRequest("session is closed".to_owned()));
+            }
+            if guard.running.is_some() {
+                return Err(mc_git::Error::InvalidRequest(
+                    "a prompt is in flight; promote waits until it finishes".to_owned(),
+                ));
+            }
+        }
+        self.git_service()?.promote(approval)
+    }
+
+    /// Reconciles an integration operation's journal against live refs and worktrees without applying commits.
+    pub fn recover_git_operation(&self, operation: &mc_git::OperationId) -> Result<mc_git::Recovery, mc_git::Error> {
+        self.git_service()?.recover(operation)
+    }
+
+    /// Aborts a clean, unpromoted integration candidate without touching the target or task branch.
+    pub fn abort_git_operation(&self, operation: &mc_git::OperationId) -> Result<mc_git::AbortReport, mc_git::Error> {
+        self.git_service()?.abort(operation)
+    }
+
     /// Stable ID of this session; the key for [`SessionSnapshotStore::load_snapshot`].
     pub fn id(&self) -> &str {
         &self.shared.id
@@ -2512,6 +2572,11 @@ async fn run_task(shared: Arc<Shared>, mut agent: Agent, input: RunInput, run: R
                     .unwrap_or(DEFAULT_CACHE_TTL);
                 s.cache.observe_request(*usage, now, ttl);
                 drop(s);
+            }
+            if let AgentEvent::Guard { kind, .. } = &event
+                && kind == "compaction"
+            {
+                shared.lock().cache.note_history_edited();
             }
             if matches!(event, AgentEvent::Finished(_)) {
                 // Held back until the agent is stored again, so a front-end that reacts to it can prompt at once.

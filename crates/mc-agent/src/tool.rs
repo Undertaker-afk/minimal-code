@@ -9,6 +9,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
 use crate::event::AgentEvent;
+use crate::transcript::EvidenceHandle;
 
 /// Per-call ledger facts a tool can report (PLAN.md §13.1 `call` / `result` rows).
 ///
@@ -174,6 +175,10 @@ pub struct ToolResult {
     pub command: Option<CommandResult>,
     /// One-line note the loop appends as a transcript system entry after this result.
     pub system_note: Option<String>,
+    /// File-version evidence handles seen or produced by this call.
+    pub evidence: Vec<EvidenceHandle>,
+    /// `true` when the tool explicitly reported its file evidence (even if empty).
+    pub evidence_tracked: bool,
 }
 
 impl ToolResult {
@@ -184,6 +189,8 @@ impl ToolResult {
             ledger: LedgerInfo::default(),
             command: None,
             system_note: None,
+            evidence: Vec::new(),
+            evidence_tracked: false,
         }
     }
 
@@ -194,6 +201,8 @@ impl ToolResult {
             ledger: LedgerInfo::default(),
             command: None,
             system_note: None,
+            evidence: Vec::new(),
+            evidence_tracked: false,
         }
     }
 
@@ -211,6 +220,13 @@ impl ToolResult {
     /// Attach the one-line system note the model should see after this result.
     pub fn with_system_note(mut self, note: impl Into<String>) -> Self {
         self.system_note = Some(note.into());
+        self
+    }
+
+    /// Attach file-version evidence handles produced or seen by this tool call.
+    pub fn with_evidence(mut self, evidence: Vec<EvidenceHandle>) -> Self {
+        self.evidence = evidence;
+        self.evidence_tracked = true;
         self
     }
 }

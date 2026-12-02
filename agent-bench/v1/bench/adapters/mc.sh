@@ -17,6 +17,18 @@ export MC_BASE_URL="$BENCH_BASE_URL/v1" MC_API_KEY="$BENCH_API_KEY" MC_MODEL="$B
 # Keep mc from picking up ~/.config/opencode/opencode.json credentials: point HOME at an empty dir.
 export HOME="$(mktemp -d)"; trap 'rm -rf "$HOME"' EXIT
 
+# Generate a temporary models.toml (unquoted heredoc, so the variables expand) whose provider
+# entry points mc at the meter proxy / mock with the benchmark key.
+MC_MODELS="$HOME/models.toml"
+cat > "$MC_MODELS" <<EOF
+[providers."bench"]
+base_url = "${BENCH_BASE_URL}/v1"
+api_key = "${BENCH_API_KEY}"
+
+[models."${BENCH_MODEL}"]
+provider = "bench"
+EOF
+
 status=0
 "$MC_BIN" -p "$(cat "$BENCH_PROMPT_FILE")" --json --bare \
   --model "$BENCH_MODEL" --models "${MC_MODELS:-$MC_REPO/models.toml}" \

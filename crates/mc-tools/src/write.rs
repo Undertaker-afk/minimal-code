@@ -122,7 +122,7 @@ fn existing_file(fs: &WorkspaceFs, key: &PathKey) -> Result<Existing, FsError> {
 fn was_read(store: &Store, path: &PathKey) -> bool {
     store
         .versions(path)
-        .any(|version| matches!(version.origin, Origin::Read { .. } | Origin::Search { .. }))
+        .any(|version| !version.forgotten && matches!(version.origin, Origin::Read { .. } | Origin::Search { .. }))
 }
 
 fn reject_protected(fs: &WorkspaceFs, key: &PathKey) -> Result<(), String> {
