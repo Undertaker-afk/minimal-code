@@ -7,8 +7,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use mc_sandbox::{
-    GrantInputs, HeelBackend, HeelConfig, LaunchContext, LaunchRequest, NetworkPolicyEngine, NetworkRules, PolicyOptions,
-    SandboxBackend,
+    GrantInputs, HeelBackend, HeelConfig, LaunchContext, LaunchRequest, NetworkPolicyEngine, NetworkRules,
+    PolicyOptions, SandboxBackend,
 };
 
 struct Fixture {
@@ -91,7 +91,11 @@ fn cargo_gets_a_private_home_and_target_unless_the_caller_sets_the_target() {
     assert_eq!(Path::new(lines[0]), base.join("cargo-home"), "{out}");
     assert_eq!(Path::new(lines[1]), base.join("cargo-target"), "{out}");
 
-    let (_, out) = run(&f, &[("CARGO_TARGET_DIR", r"D:\my\target".to_owned())], "echo %CARGO_TARGET_DIR%");
+    let (_, out) = run(
+        &f,
+        &[("CARGO_TARGET_DIR", r"D:\my\target".to_owned())],
+        "echo %CARGO_TARGET_DIR%",
+    );
     assert_eq!(out, r"D:\my\target", "a target the caller chose is respected");
 }
 
@@ -110,18 +114,29 @@ fn the_private_target_is_writable_and_executable_but_the_scripts_are_not_writabl
         ),
     );
     assert_eq!(code, Some(0), "{out}");
-    assert!(target.join("w.exe").is_file(), "the sandbox could not write to its target directory: {out}");
-    assert!(out.contains("ran=0"), "the program written there must be runnable: {out}");
+    assert!(
+        target.join("w.exe").is_file(),
+        "the sandbox could not write to its target directory: {out}"
+    );
+    assert!(
+        out.contains("ran=0"),
+        "the program written there must be runnable: {out}"
+    );
 
     let scripts = f.backend.scratch_dir().to_path_buf();
     let (_, out) = run(&f, &[], &format!("echo x> \"{}\\planted.cmd\" 2>&1", scripts.display()));
-    assert!(!scripts.join("planted.cmd").exists(), "the sandbox wrote into its script directory: {out}");
+    assert!(
+        !scripts.join("planted.cmd").exists(),
+        "the sandbox wrote into its script directory: {out}"
+    );
 }
 
 #[test]
 fn a_sandbox_that_cannot_start_reports_unavailable_instead_of_running() {
     let engine = NetworkPolicyEngine::new(NetworkRules::default(), None, PolicyOptions::default());
-    let missing = std::env::temp_dir().join("mc-sandbox-test-no-such-workspace").join("nested");
+    let missing = std::env::temp_dir()
+        .join("mc-sandbox-test-no-such-workspace")
+        .join("nested");
     let error = HeelBackend::start(HeelConfig {
         workspace: missing,
         scratch_dir: std::env::temp_dir().join(format!("mc-sandbox-test-{}", std::process::id())),

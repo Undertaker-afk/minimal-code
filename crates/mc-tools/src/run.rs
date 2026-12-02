@@ -508,6 +508,123 @@ mod tests {
         assert_eq!(output.text, "exit 0 · 1s\nall good\n");
     }
 
+    /// Where a test says commands run.
+    struct Where(Result<Option<Arc<dyn SandboxBackend>>, String>);
+    impl RunSandbox for Where {
+        fn backend(&self) -> Result<Option<Arc<dyn SandboxBackend>>, String> {
+            self.0.clone()
+        }
+    }
+
+    /// A sandbox that records the launch it is asked for and refuses it.
+    #[derive(Debug, Default)]
+    struct Recording {
+        seen: Mutex<Vec<mc_sandbox::LaunchContext>>,
+        scratch: std::path::PathBuf,
+    }
+    impl SandboxBackend for Recording {
+        fn name(&self) -> &'static str {
+            "recording"
+        }
+        fn guarantee(&self) -> mc_sandbox::Guarantee {
+            mc_sandbox::Guarantee::Jailed
+        }
+        fn scratch_dir(&self) -> &Path {
+            &self.scratch
+        }
+        fn spawn(
+            &self,
+            request: mc_sandbox::LaunchRequest<'_>,
+        ) -> Result<Box<dyn mc_sandbox::SandboxChild>, mc_sandbox::SandboxError> {
+            self.seen.lock().unwrap().push(request.context);
+            Err(mc_sandbox::SandboxError::Launch("recorded, not run".into()))
+        }
+    }
+
+    struct Scoped;
+    impl RunApproval for Scoped {
+        fn approve(&self, _command: &str, _cwd: &Path) -> bool {
+            true
+        }
+        fn run_scope(&self) -> Option<u64> {
+            Some(5)
+        }
+    }
+
+    #[tokio::test]
+    async fn sandboxed_mode_that_cannot_start_fails_the_command_and_does_not_run_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let marker = dir.path().join("ran.txt");
+        let tool = RunTool::new(dir.path())
+            .expect("session")
+            .with_approval(Arc::new(AllowAll))
+            .with_sandbox(Arc::new(Where(Err(
+                "the sandbox is not available (no kernel support)".into()
+            ))));
+        let result = tool
+            .execute(
+                json!({"cmd":"echo ran > ran.txt", "timeout_ms":60000}),
+                ToolCtx::detached("c1"),
+            )
+            .await;
+        assert!(result.is_error, "{}", result.text);
+        assert!(result.text.contains("no kernel support"), "{}", result.text);
+        let meta = result.command.expect("command metadata");
+        assert_eq!(meta.state, CommandState::LaunchFailed);
+        assert!(!marker.exists(), "nothing may fall back to running unsandboxed");
+    }
+
+    #[tokio::test]
+    async fn sandbox_off_runs_the_command_as_before() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tool = RunTool::new(dir.path())
+            .expect("session")
+            .with_approval(Arc::new(AllowAll))
+            .with_sandbox(Arc::new(Where(Ok(None))));
+        let result = tool
+            .execute(
+                json!({"cmd":"echo plain-run", "timeout_ms":60000}),
+                ToolCtx::detached("c1"),
+            )
+            .await;
+        assert!(!result.is_error && result.text.contains("plain-run"), "{}", result.text);
+        assert!(
+            !result.text.contains("sandbox"),
+            "no sandbox note when it is off: {}",
+            result.text
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sandboxed_command_reaches_the_backend_with_its_run_call_and_text() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let backend = Arc::new(Recording {
+            scratch: dir.path().join("scripts"),
+            ..Recording::default()
+        });
+        let tool = RunTool::new(dir.path())
+            .expect("session")
+            .with_approval(Arc::new(Scoped))
+            .with_sandbox(Arc::new(Where(Ok(Some(backend.clone() as Arc<dyn SandboxBackend>)))));
+        let result = tool
+            .execute(
+                json!({"cmd":"echo from-the-model", "timeout_ms":60000}),
+                ToolCtx::detached("call-9"),
+            )
+            .await;
+        assert!(result.is_error);
+        assert!(result.text.contains("recorded, not run"), "{}", result.text);
+        let seen = backend.seen.lock().unwrap();
+        assert_eq!(
+            *seen,
+            vec![mc_sandbox::LaunchContext {
+                command: "echo from-the-model".into(),
+                call_id: Some("call-9".into()),
+                scope: Some(5),
+            }]
+        );
+    }
+
     #[test]
     fn run_defaults_to_denied() {
         assert!(!DenyCommands.approve("echo hi", Path::new(".")));

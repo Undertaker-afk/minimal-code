@@ -13,8 +13,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use mc_exec::{Outcome, SandboxLaunch, Session};
 use mc_sandbox::{
-    GrantInputs, HeelBackend, HeelConfig, LaunchContext, NetworkAnswer, NetworkAsk, NetworkAsker, NetworkPolicyEngine, NetworkRules,
-    PolicyOptions,
+    GrantInputs, HeelBackend, HeelConfig, LaunchContext, NetworkAnswer, NetworkAsk, NetworkAsker, NetworkPolicyEngine,
+    NetworkRules, PolicyOptions,
 };
 
 /// Answers every question the same way and records it.
@@ -127,9 +127,7 @@ impl Fixture {
             )
             .expect("the command starts");
         match outcome {
-            Outcome::Finished {
-                exit_code, output, ..
-            } => (exit_code, output.text()),
+            Outcome::Finished { exit_code, output, .. } => (exit_code, output.text()),
             Outcome::Running { output_so_far, .. } => panic!("still running after {wait:?}: {}", output_so_far.text()),
         }
     }
@@ -160,18 +158,27 @@ fn the_workspace_is_writable_and_nothing_outside_it_is() {
     ));
     assert!(!escape_home.exists(), "wrote into the user profile: {out}");
     assert!(!escape_parent.exists(), "wrote next to the workspace: {out}");
-    assert!(!Path::new(&format!("C:\\{probe}")).exists(), "wrote to the drive root: {out}");
-    assert!(out.to_lowercase().contains("denied") || out.contains("cannot"), "the writes must fail loudly: {out}");
+    assert!(
+        !Path::new(&format!("C:\\{probe}")).exists(),
+        "wrote to the drive root: {out}"
+    );
+    assert!(
+        out.to_lowercase().contains("denied") || out.contains("cannot"),
+        "the writes must fail loudly: {out}"
+    );
 }
 
 #[test]
 fn credentials_and_the_profile_are_not_readable() {
     let f = fixture(None, &[]);
     let profile = std::env::var("USERPROFILE").unwrap();
-    let (_, out) = f.run(&format!("dir \"{profile}\\.ssh\" 2>&1\ndir \"{profile}\\.claude\" 2>&1\ndir \"{profile}\\Desktop\" 2>&1"));
+    let (_, out) = f.run(&format!(
+        "dir \"{profile}\\.ssh\" 2>&1\ndir \"{profile}\\.claude\" 2>&1\ndir \"{profile}\\Desktop\" 2>&1"
+    ));
     let lower = out.to_lowercase();
     assert!(
-        lower.matches("denied").count() + lower.matches("not found").count() + lower.matches("cannot find").count() >= 3,
+        lower.matches("denied").count() + lower.matches("not found").count() + lower.matches("cannot find").count()
+            >= 3,
         "{out}"
     );
 }
@@ -242,7 +249,9 @@ fn a_service_on_the_hosts_loopback_is_reachable_directly_or_not() {
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
     let f = fixture(None, &[]);
-    let (code, out) = f.run(&format!("curl.exe -sS -m 8 --noproxy * -o NUL http://127.0.0.1:{port}/"));
+    let (code, out) = f.run(&format!(
+        "curl.exe -sS -m 8 --noproxy * -o NUL http://127.0.0.1:{port}/"
+    ));
     let reached = listener.accept().is_ok();
     eprintln!("loopback from the sandbox: curl exit {code}, listener saw a connection: {reached} ({out})");
     assert!(
@@ -255,7 +264,11 @@ fn a_service_on_the_hosts_loopback_is_reachable_directly_or_not() {
 fn git_status_works_in_the_sandbox() {
     let f = fixture(None, &[]);
     let host_git = |args: &[&str]| {
-        let status = std::process::Command::new("git").args(args).current_dir(&f.workspace).status().unwrap();
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&f.workspace)
+            .status()
+            .unwrap();
         assert!(status.success(), "git {args:?}");
     };
     host_git(&["init", "-q"]);
@@ -274,9 +287,16 @@ fn a_small_cargo_build_works_in_the_sandbox() {
         "[package]\nname = \"hello\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     )
     .unwrap();
-    std::fs::write(f.workspace.join("src").join("main.rs"), "fn main() { println!(\"built-in-sandbox\"); }\n").unwrap();
+    std::fs::write(
+        f.workspace.join("src").join("main.rs"),
+        "fn main() { println!(\"built-in-sandbox\"); }\n",
+    )
+    .unwrap();
     // The build cache is outside the workspace and granted write + execute, as CARGO_TARGET_DIR is when it is set.
-    let build = format!("set CARGO_TARGET_DIR={}\ncargo build --offline 2>&1", f.target.display());
+    let build = format!(
+        "set CARGO_TARGET_DIR={}\ncargo build --offline 2>&1",
+        f.target.display()
+    );
     let (code, out) = f.run_for(&build, Duration::from_secs(240));
     assert_eq!(code, 0, "{out}");
     let exe = f.target.join("debug").join("hello.exe");
@@ -284,7 +304,10 @@ fn a_small_cargo_build_works_in_the_sandbox() {
     let (code, out) = f.run(&format!("\"{}\"", exe.display()));
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("built-in-sandbox"), "{out}");
-    assert!(f.scratch.join("cargo-home").is_dir(), "builds use the private cargo home");
+    assert!(
+        f.scratch.join("cargo-home").is_dir(),
+        "builds use the private cargo home"
+    );
 }
 
 #[test]
@@ -294,7 +317,10 @@ fn an_allowlisted_host_succeeds_through_the_proxy_over_https() {
     let (code, out) = f.run(&curl("https://index.crates.io/config.json"));
     eprintln!("curl https://index.crates.io via the proxy: exit {code}: {out}");
     assert!(out.contains("code=200"), "{out}");
-    assert!(f.asker.asked().is_empty(), "index.crates.io is on the default allowlist");
+    assert!(
+        f.asker.asked().is_empty(),
+        "index.crates.io is on the default allowlist"
+    );
 }
 
 #[test]
@@ -316,7 +342,11 @@ fn cargo_can_fetch_a_dependency_through_the_proxy() {
         "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nitoa = \"1\"\n",
     )
     .unwrap();
-    std::fs::write(f.workspace.join("src").join("main.rs"), "fn main() { let mut b = itoa::Buffer::new(); println!(\"{}\", b.format(7)); }\n").unwrap();
+    std::fs::write(
+        f.workspace.join("src").join("main.rs"),
+        "fn main() { let mut b = itoa::Buffer::new(); println!(\"{}\", b.format(7)); }\n",
+    )
+    .unwrap();
     let (code, out) = f.run_for("set CARGO_TARGET_DIR=\ncargo build 2>&1", Duration::from_secs(240));
     eprintln!("cargo build with a crates.io dependency in the sandbox: exit {code}\n{out}");
     assert_eq!(code, 0, "{out}");

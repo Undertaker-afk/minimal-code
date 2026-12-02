@@ -37,7 +37,8 @@ pub use project::ProjectDefaults;
 pub use secret::{REDACTED, SecretString};
 pub use session::{EffectiveSettings, SessionOverrides};
 pub use settings::{
-    DEFAULT_NETWORK_ASK_TIMEOUT_SECS, DEFAULT_REVISION, GeneralSettings, ModelDefaults, PermissionSettings, ProviderAuth, ProviderDefinition,
-    ProviderKind, RetryPolicy, RetryPolicyOverrides, RoleSettings, SandboxMode, Settings, ThemeSettings, project_key,
+    DEFAULT_NETWORK_ASK_TIMEOUT_SECS, DEFAULT_REVISION, GeneralSettings, ModelDefaults, PermissionSettings,
+    ProviderAuth, ProviderDefinition, ProviderKind, RetryPolicy, RetryPolicyOverrides, RoleSettings, SandboxMode,
+    Settings, ThemeSettings, project_key,
 };
 pub use store::{SettingsStore, atomic_write};

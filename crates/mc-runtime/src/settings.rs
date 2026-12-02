@@ -796,6 +796,119 @@ mod tests {
     }
 
     #[test]
+    fn sandbox_mode_is_read_and_set_like_the_retry_policy_and_defaults_to_unsandboxed() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = runtime(dir.path(), store_with_env(&[]));
+        assert_eq!(
+            runtime.sandbox_mode().unwrap(),
+            SandboxMode::Unsandboxed,
+            "absent means unsandboxed"
+        );
+        let saved = runtime.set_sandbox_mode(SandboxMode::Sandboxed).unwrap();
+        assert_eq!(saved.sandbox_mode, SandboxMode::Sandboxed);
+        assert_eq!(runtime.sandbox_mode().unwrap(), SandboxMode::Sandboxed);
+        let text = fs::read_to_string(runtime.paths().config_file()).unwrap();
+        assert!(text.contains("sandbox_mode = \"sandboxed\""), "{text}");
+        runtime.set_sandbox_mode(SandboxMode::Unsandboxed).unwrap();
+        assert_eq!(runtime.sandbox_mode().unwrap(), SandboxMode::Unsandboxed);
+    }
+
+    #[test]
+    fn network_rules_are_validated_before_anything_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = runtime(dir.path(), store_with_env(&[]));
+        runtime
+            .set_network_rules(
+                vec!["registry.example.test".into(), "*.cdn.example.test".into()],
+                vec!["ads.example.test".into()],
+            )
+            .unwrap();
+        let (allow, deny) = runtime.network_rules().unwrap();
+        assert_eq!(allow, ["registry.example.test", "*.cdn.example.test"]);
+        assert_eq!(deny, ["ads.example.test"]);
+        let revision = runtime.load().unwrap().revision;
+        assert!(runtime.set_network_rules(vec!["https://nope".into()], vec![]).is_err());
+        assert_eq!(
+            runtime.load().unwrap().revision,
+            revision,
+            "a rejected change writes nothing"
+        );
+        assert!(runtime.set_network_ask_timeout_secs(Some(0)).is_err());
+        assert_eq!(
+            runtime
+                .set_network_ask_timeout_secs(Some(30))
+                .unwrap()
+                .network_ask_timeout_secs(),
+            30
+        );
+    }
+
+    #[test]
+    fn a_host_built_from_settings_follows_the_saved_mode_and_a_session_override_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = runtime(dir.path(), store_with_env(&[]));
+        seed(&runtime);
+        let off = runtime
+            .host_config(dir.path(), registry(), &SessionOverrides::default())
+            .unwrap();
+        let control = off
+            .sandbox
+            .clone()
+            .expect("settings-built hosts carry a sandbox control");
+        assert_eq!(control.mode(), SandboxMode::Unsandboxed);
+        assert_eq!(control.guarantee(), mc_sandbox::Guarantee::RulesOnly);
+
+        // The saved mode applies to the host that already exists, from its next command.
+        runtime.set_sandbox_mode(SandboxMode::Sandboxed).unwrap();
+        assert_eq!(control.mode(), SandboxMode::Sandboxed);
+        // Until it has started, nothing claims to be jailed.
+        assert_eq!(control.guarantee(), mc_sandbox::Guarantee::RulesOnly);
+
+        let overridden = runtime
+            .host_config(
+                dir.path(),
+                registry(),
+                &SessionOverrides {
+                    sandbox_mode: Some(SandboxMode::Unsandboxed),
+                    ..SessionOverrides::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(overridden.sandbox.unwrap().mode(), SandboxMode::Unsandboxed);
+        assert_eq!(control.mode(), SandboxMode::Sandboxed, "an override is per session");
+    }
+
+    #[test]
+    fn an_always_answer_is_written_back_to_the_settings_file_and_seen_by_every_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = runtime(dir.path(), store_with_env(&[]));
+        seed(&runtime);
+        let a = runtime
+            .host_config(dir.path(), registry(), &SessionOverrides::default())
+            .unwrap();
+        let b = runtime
+            .host_config(dir.path(), registry(), &SessionOverrides::default())
+            .unwrap();
+        let (a, b) = (a.sandbox.unwrap(), b.sandbox.unwrap());
+        assert!(a.engine().rules().add_allow("Answered.Example.test"));
+        assert!(a.engine().rules().add_deny("tracker.example.test"));
+        let (allow, deny) = runtime.network_rules().unwrap();
+        assert_eq!(allow, ["answered.example.test"], "persisted in the user document");
+        assert_eq!(deny, ["tracker.example.test"]);
+        runtime
+            .set_network_rules(
+                vec!["answered.example.test".into(), "later.example.test".into()],
+                vec![],
+            )
+            .unwrap();
+        assert!(
+            b.engine().rules().is_allowed("later.example.test"),
+            "a settings change reaches running hosts"
+        );
+        assert!(!b.engine().rules().is_denied("tracker.example.test"));
+    }
+
+    #[test]
     fn settings_map_to_host_config() {
         let dir = tempfile::tempdir().unwrap();
         let runtime = runtime(dir.path(), store_with_env(&[]));

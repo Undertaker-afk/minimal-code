@@ -114,7 +114,15 @@ pub fn blocked_host(host: &str) -> Option<&'static str> {
     if host == "localhost" || host.ends_with(".localhost") {
         return Some("localhost");
     }
-    for suffix in [".internal", ".local", ".localdomain", ".home.arpa", ".lan", ".intranet", ".corp"] {
+    for suffix in [
+        ".internal",
+        ".local",
+        ".localdomain",
+        ".home.arpa",
+        ".lan",
+        ".intranet",
+        ".corp",
+    ] {
         if host.ends_with(suffix) {
             return Some("internal-only name");
         }
@@ -230,7 +238,15 @@ mod tests {
 
     #[test]
     fn sloppy_numeric_spellings_are_resolved_before_judging() {
-        for host in ["127.1", "2130706433", "0x7f.0.0.1", "0177.0.0.1", "10.1", "0xa9fea9fe", "169.254.43518"] {
+        for host in [
+            "127.1",
+            "2130706433",
+            "0x7f.0.0.1",
+            "0177.0.0.1",
+            "10.1",
+            "0xa9fea9fe",
+            "169.254.43518",
+        ] {
             assert!(blocked_host(host).is_some(), "{host} must be blocked");
         }
         // A public address in sloppy form is still refused: nobody legitimate spells hosts this way.

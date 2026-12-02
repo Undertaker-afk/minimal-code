@@ -134,12 +134,7 @@ pub fn sandbox_shell(host: &ShellInfo) -> ShellInfo {
 /// The sandbox starts programs by building one command line with C-runtime quoting, which `cmd.exe` does not
 /// parse, so on Windows the command goes into a batch file in `scratch` (readable from the sandbox) and `cmd /c`
 /// runs that file. `unique` keeps concurrent commands apart.
-pub fn sandbox_invocation(
-    host: &ShellInfo,
-    cmd: &str,
-    scratch: &Path,
-    unique: u64,
-) -> std::io::Result<SandboxShell> {
+pub fn sandbox_invocation(host: &ShellInfo, cmd: &str, scratch: &Path, unique: u64) -> std::io::Result<SandboxShell> {
     let shell = sandbox_shell(host);
     if shell.kind == ShellKind::Cmd {
         std::fs::create_dir_all(scratch)?;
@@ -383,7 +378,10 @@ mod tests {
             std::fs::remove_dir_all(&scratch).unwrap();
         } else {
             assert_eq!(shell.program, PathBuf::from("/bin/sh"));
-            assert_eq!(shell.args, vec![OsString::from("-c"), OsString::from("echo hi\necho there")]);
+            assert_eq!(
+                shell.args,
+                vec![OsString::from("-c"), OsString::from("echo hi\necho there")]
+            );
             assert!(shell.script.is_none());
         }
     }
@@ -391,7 +389,10 @@ mod tests {
     #[test]
     fn percent_signs_read_the_same_in_a_batch_file_as_at_the_prompt() {
         // Variables expand in both; a format specifier or a positional parameter must stay literal.
-        assert_eq!(interactive_percent("echo %PATH% %USERPROFILE%"), "echo %PATH% %USERPROFILE%");
+        assert_eq!(
+            interactive_percent("echo %PATH% %USERPROFILE%"),
+            "echo %PATH% %USERPROFILE%"
+        );
         assert_eq!(
             interactive_percent("curl -w \"%{http_code}\" http://x"),
             "curl -w \"%%{http_code}\" http://x"
@@ -399,7 +400,10 @@ mod tests {
         assert_eq!(interactive_percent("echo 100%"), "echo 100%%");
         assert_eq!(interactive_percent("echo %1 %*"), "echo %%1 %%*");
         assert_eq!(interactive_percent("echo %%"), "echo %%%%");
-        assert_eq!(interactive_percent("echo %ProgramFiles(x86)%"), "echo %ProgramFiles(x86)%");
+        assert_eq!(
+            interactive_percent("echo %ProgramFiles(x86)%"),
+            "echo %ProgramFiles(x86)%"
+        );
         assert_eq!(interactive_percent("echo héllo %X% ünï"), "echo héllo %X% ünï");
         assert_eq!(interactive_percent("no percent"), "no percent");
     }

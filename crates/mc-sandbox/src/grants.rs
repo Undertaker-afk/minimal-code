@@ -87,17 +87,11 @@ pub fn default_grants(inputs: &GrantInputs) -> Vec<PathGrant> {
         }
     }
     let home = inputs.home.as_deref();
-    let cargo_home = inputs
-        .cargo_home
-        .clone()
-        .or_else(|| home.map(|h| h.join(".cargo")));
+    let cargo_home = inputs.cargo_home.clone().or_else(|| home.map(|h| h.join(".cargo")));
     if let Some(cargo_home) = &cargo_home {
         out.add_existing(&cargo_home.join("bin"), GrantAccess::ReadExec);
     }
-    let rustup_home = inputs
-        .rustup_home
-        .clone()
-        .or_else(|| home.map(|h| h.join(".rustup")));
+    let rustup_home = inputs.rustup_home.clone().or_else(|| home.map(|h| h.join(".rustup")));
     if let Some(rustup_home) = &rustup_home {
         out.add_existing(rustup_home, GrantAccess::ReadExec);
     }
@@ -206,7 +200,10 @@ fn starts_with_ci(path: &Path, prefix: &Path) -> bool {
         }
     };
     let mut path = path.components().map(fold);
-    prefix.components().map(fold).all(|expected| path.next().is_some_and(|got| got == expected))
+    prefix
+        .components()
+        .map(fold)
+        .all(|expected| path.next().is_some_and(|got| got == expected))
 }
 
 struct Grants<'a> {
@@ -242,7 +239,9 @@ impl<'a> Grants<'a> {
         if is_sensitive(&path, self.inputs.home.as_deref(), &self.inputs.extra_sensitive) {
             return;
         }
-        let workspace = strip_verbatim(std::fs::canonicalize(&self.inputs.workspace).unwrap_or_else(|_| self.inputs.workspace.clone()));
+        let workspace = strip_verbatim(
+            std::fs::canonicalize(&self.inputs.workspace).unwrap_or_else(|_| self.inputs.workspace.clone()),
+        );
         let writable = matches!(access, GrantAccess::WriteExec | GrantAccess::Write);
         // Granting execute on something under the writable workspace would let sandboxed code run what it wrote,
         // except for the build caches this module adds on purpose.
@@ -262,8 +261,10 @@ impl<'a> Grants<'a> {
 }
 
 fn union(a: GrantAccess, b: GrantAccess) -> GrantAccess {
-    let write = matches!(a, GrantAccess::Write | GrantAccess::WriteExec) || matches!(b, GrantAccess::Write | GrantAccess::WriteExec);
-    let exec = matches!(a, GrantAccess::ReadExec | GrantAccess::WriteExec) || matches!(b, GrantAccess::ReadExec | GrantAccess::WriteExec);
+    let write = matches!(a, GrantAccess::Write | GrantAccess::WriteExec)
+        || matches!(b, GrantAccess::Write | GrantAccess::WriteExec);
+    let exec = matches!(a, GrantAccess::ReadExec | GrantAccess::WriteExec)
+        || matches!(b, GrantAccess::ReadExec | GrantAccess::WriteExec);
     match (write, exec) {
         (true, true) => GrantAccess::WriteExec,
         (true, false) => GrantAccess::Write,
@@ -295,8 +296,8 @@ pub fn passthrough_env() -> Vec<(OsString, OsString)> {
         "OS",
     ]
     .into_iter()
-        .filter_map(|name| std::env::var_os(name).map(|value| (OsString::from(name), value)))
-        .collect()
+    .filter_map(|name| std::env::var_os(name).map(|value| (OsString::from(name), value)))
+    .collect()
 }
 
 /// Adjust the environment of a command that is about to start in the sandbox: add [`passthrough_env`] (replacing any
@@ -329,7 +330,9 @@ pub fn strip_verbatim(path: PathBuf) -> PathBuf {
 /// shell under it, so the whole tree is needed to run `git status`).
 fn git_install_root(path_var: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     let exe = if cfg!(windows) { "git.exe" } else { "git" };
-    let git = std::env::split_paths(path_var?).map(|dir| dir.join(exe)).find(|p| p.is_file())?;
+    let git = std::env::split_paths(path_var?)
+        .map(|dir| dir.join(exe))
+        .find(|p| p.is_file())?;
     git.ancestors().skip(1).take(4).find_map(|dir| {
         let marker = dir.join("etc").join("gitconfig").is_file()
             || dir.join("mingw64").is_dir()
@@ -360,7 +363,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         let ws = tmp.path().join("ws");
-        for dir in [".cargo/bin", ".rustup/toolchains", ".ssh", ".claude", ".config/opencode", "bin"] {
+        for dir in [
+            ".cargo/bin",
+            ".rustup/toolchains",
+            ".ssh",
+            ".claude",
+            ".config/opencode",
+            "bin",
+        ] {
             std::fs::create_dir_all(home.join(dir)).unwrap();
         }
         std::fs::create_dir_all(&ws).unwrap();
@@ -383,10 +393,23 @@ mod tests {
         assert!(has(&grants, &home.join(".rustup"), GrantAccess::ReadExec));
         for secret in [".ssh", ".claude", ".config/opencode"] {
             let p = std::fs::canonicalize(home.join(secret)).unwrap();
-            assert!(!grants.iter().any(|g| starts_with_ci(&g.path, &strip_verbatim(p.clone()))), "{secret} leaked");
+            assert!(
+                !grants
+                    .iter()
+                    .any(|g| starts_with_ci(&g.path, &strip_verbatim(p.clone()))),
+                "{secret} leaked"
+            );
         }
-        assert!(!grants.iter().any(|g| g.path == strip_verbatim(std::fs::canonicalize(&home).unwrap())), "home itself");
-        assert!(!grants.iter().any(|g| g.path.ends_with(".config")), "a parent of opencode's directory");
+        assert!(
+            !grants
+                .iter()
+                .any(|g| g.path == strip_verbatim(std::fs::canonicalize(&home).unwrap())),
+            "home itself"
+        );
+        assert!(
+            !grants.iter().any(|g| g.path.ends_with(".config")),
+            "a parent of opencode's directory"
+        );
     }
 
     #[test]
@@ -401,7 +424,10 @@ mod tests {
         assert!(!ws.join("target").exists());
 
         std::fs::write(ws.join("Cargo.toml"), "[package]").unwrap();
-        assert!(default_grants(&inputs(&ws, &home)).is_empty(), "a Cargo project builds into a private target outside the tree");
+        assert!(
+            default_grants(&inputs(&ws, &home)).is_empty(),
+            "a Cargo project builds into a private target outside the tree"
+        );
         assert!(!ws.join("target").exists());
         std::fs::write(ws.join("package.json"), "{}").unwrap();
         let grants = default_grants(&inputs(&ws, &home));
@@ -421,7 +447,10 @@ mod tests {
         input.cargo_target_dir = Some(cache.clone());
         let grants = default_grants(&input);
         assert!(has(&grants, &cache, GrantAccess::WriteExec));
-        assert!(!ws.join("target").exists(), "the default target is not created when another is configured");
+        assert!(
+            !ws.join("target").exists(),
+            "the default target is not created when another is configured"
+        );
     }
 
     #[test]
@@ -444,13 +473,24 @@ mod tests {
         assert!(is_sensitive(home.parent().unwrap(), Some(home), &[]));
         assert!(is_sensitive(&at(".ssh"), Some(home), &[]));
         assert!(is_sensitive(&at(".ssh/keys"), Some(home), &[]));
-        assert!(is_sensitive(&at(".config"), Some(home), &[]), "contains .config/opencode");
+        assert!(
+            is_sensitive(&at(".config"), Some(home), &[]),
+            "contains .config/opencode"
+        );
         assert!(is_sensitive(&at(".config/opencode/auth.json"), Some(home), &[]));
-        assert!(is_sensitive(&at("AppData/Local/Google/Chrome/User Data"), Some(home), &[]));
+        assert!(is_sensitive(
+            &at("AppData/Local/Google/Chrome/User Data"),
+            Some(home),
+            &[]
+        ));
         assert!(!is_sensitive(&at(".cargo/bin"), Some(home), &[]));
         assert!(!is_sensitive(&at(".rustup"), Some(home), &[]));
         let extra = [at(".config/mc")];
         assert!(is_sensitive(&at(".config/mc/credentials"), Some(home), &extra));
-        assert!(is_sensitive(Path::new(if cfg!(windows) { r"C:\" } else { "/" }), Some(home), &[]));
+        assert!(is_sensitive(
+            Path::new(if cfg!(windows) { r"C:\" } else { "/" }),
+            Some(home),
+            &[]
+        ));
     }
 }

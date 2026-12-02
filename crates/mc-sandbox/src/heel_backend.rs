@@ -136,7 +136,10 @@ impl HeelBackend {
         let cargo_target = base.join("cargo-target");
         std::fs::create_dir_all(&cargo_target)
             .map_err(|e| unavailable("cannot create the private cargo target directory", &e))?;
-        let audit_log = config.audit_log.clone().unwrap_or_else(|| base.join("network-audit.jsonl"));
+        let audit_log = config
+            .audit_log
+            .clone()
+            .unwrap_or_else(|| base.join("network-audit.jsonl"));
         if let Some(parent) = audit_log.parent() {
             std::fs::create_dir_all(parent).map_err(|e| unavailable("cannot create the audit log directory", &e))?;
         }
@@ -166,7 +169,9 @@ impl HeelBackend {
             .clone()
             .unwrap_or_else(|| GrantInputs::from_env(&self.workspace));
         inputs.workspace = self.workspace.clone();
-        inputs.extra_sensitive.extend(self.config.extra_sensitive.iter().cloned());
+        inputs
+            .extra_sensitive
+            .extend(self.config.extra_sensitive.iter().cloned());
         inputs
     }
 
@@ -197,8 +202,8 @@ impl HeelBackend {
     }
 
     fn build(&self) -> Result<Running, SandboxError> {
-        let log = NetworkAuditLog::file(&self.audit_log)
-            .map_err(|e| unavailable("cannot open the network audit log", &e))?;
+        let log =
+            NetworkAuditLog::file(&self.audit_log).map_err(|e| unavailable("cannot open the network audit log", &e))?;
         let mut builder = SandboxConfig::builder()
             .network(Audited::new(EnginePolicy(Arc::clone(&self.config.engine)), log))
             .working_dir(&self.workspace);
@@ -303,7 +308,11 @@ impl SandboxBackend for HeelBackend {
         }
         // The user's cargo cache is neither readable nor writable here; builds use a private one.
         command = command.env("CARGO_HOME", self.cargo_home.to_string_lossy());
-        if !request.env.iter().any(|(key, _)| key.to_string_lossy().eq_ignore_ascii_case("CARGO_TARGET_DIR")) {
+        if !request
+            .env
+            .iter()
+            .any(|(key, _)| key.to_string_lossy().eq_ignore_ascii_case("CARGO_TARGET_DIR"))
+        {
             command = command.env("CARGO_TARGET_DIR", self.cargo_target.to_string_lossy());
         }
         let child = {
@@ -338,15 +347,21 @@ impl SandboxChild for HeelChild {
     }
 
     fn take_stdin(&mut self) -> Option<Box<dyn Write + Send>> {
-        self.child().take_stdin().map(|f: File| Box::new(f) as Box<dyn Write + Send>)
+        self.child()
+            .take_stdin()
+            .map(|f: File| Box::new(f) as Box<dyn Write + Send>)
     }
 
     fn take_stdout(&mut self) -> Option<Box<dyn Read + Send>> {
-        self.child().take_stdout().map(|f: File| Box::new(f) as Box<dyn Read + Send>)
+        self.child()
+            .take_stdout()
+            .map(|f: File| Box::new(f) as Box<dyn Read + Send>)
     }
 
     fn take_stderr(&mut self) -> Option<Box<dyn Read + Send>> {
-        self.child().take_stderr().map(|f: File| Box::new(f) as Box<dyn Read + Send>)
+        self.child()
+            .take_stderr()
+            .map(|f: File| Box::new(f) as Box<dyn Read + Send>)
     }
 
     fn try_wait(&mut self) -> io::Result<Option<i32>> {

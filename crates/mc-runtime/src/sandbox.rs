@@ -214,12 +214,7 @@ impl SandboxControl {
 
     /// A control with a test backend instead of heel.
     #[doc(hidden)]
-    pub fn with_starter_for_tests(
-        root: PathBuf,
-        paths: &Paths,
-        mode: SandboxMode,
-        starter: Arc<Starter>,
-    ) -> Arc<Self> {
+    pub fn with_starter_for_tests(root: PathBuf, paths: &Paths, mode: SandboxMode, starter: Arc<Starter>) -> Arc<Self> {
         let handle = SandboxHandle::build(None);
         *handle.0.mode.write().unwrap_or_else(|e| e.into_inner()) = mode;
         Self::new(handle, root, paths, None, starter)
@@ -393,7 +388,10 @@ mod tests {
         );
         assert!(control.backend().unwrap().is_none());
         let status = control.status();
-        assert_eq!((status.mode, status.guarantee, status.state), (SandboxMode::Unsandboxed, Guarantee::RulesOnly, SandboxState::Off));
+        assert_eq!(
+            (status.mode, status.guarantee, status.state),
+            (SandboxMode::Unsandboxed, Guarantee::RulesOnly, SandboxState::Off)
+        );
     }
 
     #[test]
@@ -406,7 +404,9 @@ mod tests {
             failing(),
         );
         assert_eq!(control.status().state, SandboxState::NotStarted);
-        let error = control.backend().err().expect("sandboxed mode must fail, not return Ok(None)");
+        let error = control
+            .backend()
+            .expect_err("sandboxed mode must fail, not return Ok(None)");
         assert!(error.contains("no sandbox on this machine"), "{error}");
         let status = control.status();
         assert_eq!(status.guarantee, Guarantee::RulesOnly);

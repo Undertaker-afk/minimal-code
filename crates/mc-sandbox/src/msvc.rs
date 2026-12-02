@@ -52,14 +52,11 @@ fn find() -> Option<Msvc> {
     let mut lib = vec![tools.join("lib").join("x64")];
     let mut include = vec![tools.join("include")];
     let kits = program_files_x86.join("Windows Kits").join("10");
-    if let Some(sdk) = newest_sdk(&kits.join("Lib")) {
-        lib.push(kits.join("Lib").join(&sdk).join("um").join("x64"));
-        lib.push(kits.join("Lib").join(&sdk).join("ucrt").join("x64"));
-        for part in ["ucrt", "um", "shared"] {
-            include.push(kits.join("Include").join(&sdk).join(part));
-        }
-    } else {
-        return None;
+    let sdk = newest_sdk(&kits.join("Lib"))?;
+    lib.push(kits.join("Lib").join(&sdk).join("um").join("x64"));
+    lib.push(kits.join("Lib").join(&sdk).join("ucrt").join("x64"));
+    for part in ["ucrt", "um", "shared"] {
+        include.push(kits.join("Include").join(&sdk).join(part));
     }
     Some(Msvc { bin, lib, include })
 }
@@ -111,7 +108,8 @@ pub fn apply(env: &mut Vec<(OsString, OsString)>) {
         return;
     };
     let position = |env: &[(OsString, OsString)], name: &str| {
-        env.iter().position(|(key, _)| key.to_string_lossy().eq_ignore_ascii_case(name))
+        env.iter()
+            .position(|(key, _)| key.to_string_lossy().eq_ignore_ascii_case(name))
     };
     if position(env, "LIB").is_some() {
         return;
@@ -152,11 +150,20 @@ mod tests {
         let path = env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone()).unwrap();
         let first = std::env::split_paths(&path).next().unwrap();
         assert_eq!(first, msvc.bin);
-        assert_eq!(env.iter().filter(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case("path")).count(), 1);
+        assert_eq!(
+            env.iter()
+                .filter(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case("path"))
+                .count(),
+            1
+        );
         assert!(env.iter().any(|(k, _)| k == "LIB") && env.iter().any(|(k, _)| k == "INCLUDE"));
 
         let mut already = vec![(OsString::from("LIB"), OsString::from("custom"))];
         apply(&mut already);
-        assert_eq!(already.len(), 1, "a Developer Command Prompt's own variables are left alone");
+        assert_eq!(
+            already.len(),
+            1,
+            "a Developer Command Prompt's own variables are left alone"
+        );
     }
 }

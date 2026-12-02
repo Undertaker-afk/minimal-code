@@ -145,7 +145,9 @@ impl NetworkRules {
 /// `rule` and `host` are already normalized.
 pub fn rule_matches(rule: &str, host: &str) -> bool {
     match rule.strip_prefix("*.") {
-        Some(suffix) => host.len() > suffix.len() + 1 && host.ends_with(suffix) && host[..host.len() - suffix.len()].ends_with('.'),
+        Some(suffix) => {
+            host.len() > suffix.len() + 1 && host.ends_with(suffix) && host[..host.len() - suffix.len()].ends_with('.')
+        }
         None => rule == host,
     }
 }
@@ -202,7 +204,13 @@ mod tests {
     #[test]
     fn defaults_are_allowed_without_user_rules() {
         let rules = NetworkRules::default();
-        for host in ["crates.io", "static.crates.io", "index.crates.io", "registry.npmjs.org", "pypi.org"] {
+        for host in [
+            "crates.io",
+            "static.crates.io",
+            "index.crates.io",
+            "registry.npmjs.org",
+            "pypi.org",
+        ] {
             assert!(rules.is_allowed(host), "{host}");
         }
         assert!(rules.is_allowed("github.com"));
@@ -215,7 +223,13 @@ mod tests {
     #[test]
     fn invalid_entries_are_dropped_and_duplicates_collapse() {
         let rules = NetworkRules::new(
-            vec!["ok.com".into(), "OK.com".into(), "https://bad.com".into(), "a b".into(), "".into()],
+            vec![
+                "ok.com".into(),
+                "OK.com".into(),
+                "https://bad.com".into(),
+                "a b".into(),
+                "".into(),
+            ],
             vec![],
         );
         assert_eq!(rules.snapshot().allow, ["ok.com"]);

@@ -34,8 +34,8 @@ use std::{
 
 use async_trait::async_trait;
 use mc_agent::ToolCtx;
-use mc_tools::{RunApproval, RunResolution};
 use mc_sandbox::{NetworkAnswer, NetworkAsk, NetworkAsker};
+use mc_tools::{RunApproval, RunResolution};
 use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 use crate::host::{ProjectCommandStore, ProjectStoreError};
@@ -906,7 +906,234 @@ fn store_error(error: ProjectStoreError) -> ApprovalError {
 
 #[cfg(test)]
 mod tests {
-    use super::edited_command_note;
+    use std::{sync::Arc, time::Duration};
+
+    use mc_sandbox::{NetworkAnswer, NetworkAsk, NetworkAsker, NetworkPolicyEngine, NetworkRules, PolicyOptions};
+    use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+    use super::{
+        ApprovalError, ApprovalKind, ApprovalOutcome, ApprovalReply, Approvals, NetworkApprover, NetworkTarget,
+        Remember, edited_command_note,
+    };
+    use crate::session::{RunTracker, SessionEvent};
+
+    fn harness() -> (Arc<Approvals>, UnboundedReceiver<SessionEvent>) {
+        let (events, rx) = unbounded_channel();
+        let tracker = Arc::new(RunTracker::new(events.clone()));
+        (Arc::new(Approvals::new(events, Vec::new(), tracker, None)), rx)
+    }
+
+    fn ask(host: &str) -> NetworkAsk {
+        NetworkAsk {
+            host: host.into(),
+            port: 443,
+            command: "curl https://example.test".into(),
+            call_id: Some("call-3".into()),
+            scope: Some(1),
+        }
+    }
+
+    async fn next_request(rx: &mut UnboundedReceiver<SessionEvent>) -> super::ApprovalRequest {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .expect("an event")
+            {
+                Some(SessionEvent::ApprovalRequested(request)) => return request,
+                Some(_) => {}
+                None => panic!("event stream closed"),
+            }
+        }
+    }
+
+    async fn next_resolved(rx: &mut UnboundedReceiver<SessionEvent>) -> ApprovalOutcome {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .expect("an event")
+            {
+                Some(SessionEvent::ApprovalResolved { outcome, .. }) => return outcome,
+                Some(_) => {}
+                None => panic!("event stream closed"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_network_question_is_a_network_kind_request_and_always_allow_answers_it() {
+        let (approvals, mut rx) = harness();
+        approvals.begin_run(4);
+        let approver = Arc::new(NetworkApprover::new(Arc::clone(&approvals), "/work".into()));
+        let waiting = tokio::spawn({
+            let approver = Arc::clone(&approver);
+            async move { approver.ask(ask("files.example.test")).await }
+        });
+
+        let request = next_request(&mut rx).await;
+        assert_eq!(
+            request.kind,
+            ApprovalKind::Network(NetworkTarget {
+                host: "files.example.test".into(),
+                port: 443
+            })
+        );
+        assert_eq!((request.run, request.call_id.as_str()), (4, "call-3"));
+        assert_eq!(
+            request.command, "curl https://example.test",
+            "the command that opened the connection"
+        );
+        assert_eq!(
+            request.reason.as_deref(),
+            Some("network access to files.example.test:443")
+        );
+        assert_eq!(request.cwd, std::path::PathBuf::from("/work"));
+
+        approvals
+            .respond(4, request.id, NetworkAnswer::AllowAlways.into())
+            .unwrap();
+        assert_eq!(waiting.await.unwrap(), Some(NetworkAnswer::AllowAlways));
+        assert_eq!(next_resolved(&mut rx).await, ApprovalOutcome::Allowed);
+        assert_eq!(
+            approvals.respond(4, request.id, NetworkAnswer::AllowOnce.into()),
+            Err(ApprovalError::AlreadyAnswered)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_command_style_reply_maps_to_the_closest_network_answer() {
+        for (reply, expected) in [
+            (ApprovalReply::deny(), NetworkAnswer::DenyOnce),
+            (ApprovalReply::allow(), NetworkAnswer::AllowOnce),
+            (
+                ApprovalReply::Allow {
+                    command: None,
+                    remember: Remember::Project,
+                },
+                NetworkAnswer::AllowAlways,
+            ),
+            (NetworkAnswer::DenyAlways.into(), NetworkAnswer::DenyAlways),
+        ] {
+            let (approvals, mut rx) = harness();
+            approvals.begin_run(1);
+            let approver = Arc::new(NetworkApprover::new(Arc::clone(&approvals), ".".into()));
+            let waiting = tokio::spawn({
+                let approver = Arc::clone(&approver);
+                async move { approver.ask(ask("h.example.test")).await }
+            });
+            let request = next_request(&mut rx).await;
+            approvals.respond(1, request.id, reply).unwrap();
+            assert_eq!(waiting.await.unwrap(), Some(expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_edited_command_is_the_wrong_kind_for_a_network_request_and_leaves_it_pending() {
+        let (approvals, mut rx) = harness();
+        approvals.begin_run(1);
+        let approver = Arc::new(NetworkApprover::new(Arc::clone(&approvals), ".".into()));
+        let waiting = tokio::spawn({
+            let approver = Arc::clone(&approver);
+            async move { approver.ask(ask("h.example.test")).await }
+        });
+        let request = next_request(&mut rx).await;
+        let edited = ApprovalReply::Allow {
+            command: Some("curl evil".into()),
+            remember: Remember::Once,
+        };
+        assert_eq!(approvals.respond(1, request.id, edited), Err(ApprovalError::WrongKind));
+        approvals.respond(1, request.id, ApprovalReply::deny()).unwrap();
+        assert_eq!(waiting.await.unwrap(), Some(NetworkAnswer::DenyOnce));
+    }
+
+    #[tokio::test]
+    async fn cancelling_the_run_denies_the_waiting_connection() {
+        let (approvals, mut rx) = harness();
+        approvals.begin_run(2);
+        let approver = Arc::new(NetworkApprover::new(Arc::clone(&approvals), ".".into()));
+        let waiting = tokio::spawn({
+            let approver = Arc::clone(&approver);
+            async move { approver.ask(ask("h.example.test")).await }
+        });
+        let request = next_request(&mut rx).await;
+        approvals.cancel_run(2);
+        assert_eq!(waiting.await.unwrap(), None, "no answer means deny");
+        assert_eq!(next_resolved(&mut rx).await, ApprovalOutcome::Cancelled);
+        assert_eq!(
+            approvals.respond(2, request.id, ApprovalReply::allow()),
+            Err(ApprovalError::Stale)
+        );
+    }
+
+    #[tokio::test]
+    async fn nothing_is_asked_when_no_run_is_active() {
+        let (approvals, mut rx) = harness();
+        let approver = NetworkApprover::new(Arc::clone(&approvals), ".".into());
+        assert_eq!(approver.ask(ask("h.example.test")).await, None);
+        assert!(rx.try_recv().is_err(), "no request event without a run");
+    }
+
+    #[tokio::test]
+    async fn the_policy_timeout_withdraws_the_question_and_denies() {
+        let (approvals, mut rx) = harness();
+        approvals.begin_run(1);
+        let approver: Arc<dyn NetworkAsker> = Arc::new(NetworkApprover::new(Arc::clone(&approvals), ".".into()));
+        let engine = NetworkPolicyEngine::new(
+            NetworkRules::default(),
+            Some(approver),
+            PolicyOptions {
+                ask_timeout: Duration::from_millis(150),
+                resolve: false,
+                ..PolicyOptions::default()
+            },
+        );
+        let decision = tokio::spawn(async move { engine.decide("slow.example.test", 443).await });
+        let request = next_request(&mut rx).await;
+        let decision = decision.await.unwrap();
+        assert!(!decision.allow, "{decision:?}");
+        assert_eq!(decision.reason, mc_sandbox::Reason::TimedOut);
+        assert_eq!(
+            next_resolved(&mut rx).await,
+            ApprovalOutcome::Cancelled,
+            "the UI sees it withdrawn"
+        );
+        assert_eq!(
+            approvals.respond(1, request.id, NetworkAnswer::AllowAlways.into()),
+            Err(ApprovalError::Stale),
+            "a late answer changes nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_through_the_policy_engine_persists_always_allow_and_always_deny() {
+        let (approvals, mut rx) = harness();
+        approvals.begin_run(1);
+        let approver: Arc<dyn NetworkAsker> = Arc::new(NetworkApprover::new(Arc::clone(&approvals), ".".into()));
+        let saved: Arc<std::sync::Mutex<Vec<mc_sandbox::RuleSnapshot>>> = Arc::default();
+        let sink = Arc::clone(&saved);
+        let engine = NetworkPolicyEngine::new(
+            NetworkRules::default().with_persist(move |s| sink.lock().unwrap().push(s.clone())),
+            Some(approver),
+            PolicyOptions {
+                resolve: false,
+                ..PolicyOptions::default()
+            },
+        );
+        for (host, answer) in [
+            ("a.example.test", NetworkAnswer::AllowAlways),
+            ("b.example.test", NetworkAnswer::DenyAlways),
+        ] {
+            let engine = Arc::clone(&engine);
+            let host_owned = host.to_owned();
+            let decision = tokio::spawn(async move { engine.decide(&host_owned, 443).await });
+            let request = next_request(&mut rx).await;
+            assert!(matches!(&request.kind, ApprovalKind::Network(target) if target.host == host));
+            approvals.respond(1, request.id, answer.into()).unwrap();
+            assert_eq!(decision.await.unwrap().allow, answer.allows());
+        }
+        let last = saved.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(last.allow, ["a.example.test"]);
+        assert_eq!(last.deny, ["b.example.test"]);
+    }
 
     #[test]
     fn an_edit_note_is_one_line_and_does_not_quote_a_long_command() {

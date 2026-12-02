@@ -189,7 +189,9 @@ pub struct NetworkPolicyEngine {
 
 impl fmt::Debug for NetworkPolicyEngine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("NetworkPolicyEngine").field("rules", &self.rules).finish_non_exhaustive()
+        f.debug_struct("NetworkPolicyEngine")
+            .field("rules", &self.rules)
+            .finish_non_exhaustive()
     }
 }
 
@@ -422,13 +424,30 @@ mod tests {
     #[test]
     fn blocked_addresses_beat_deny_allow_and_ask() {
         let asker = Scripted::new(vec![Some(NetworkAnswer::AllowAlways)]);
-        let engine = engine(rules(&["127.0.0.1", "169.254.169.254", "localhost"], &[]), Some(asker.clone()));
-        for host in ["127.0.0.1", "169.254.169.254", "localhost", "10.0.0.1", "192.168.0.10", "::1"] {
+        let engine = engine(
+            rules(&["127.0.0.1", "169.254.169.254", "localhost"], &[]),
+            Some(asker.clone()),
+        );
+        for host in [
+            "127.0.0.1",
+            "169.254.169.254",
+            "localhost",
+            "10.0.0.1",
+            "192.168.0.10",
+            "::1",
+        ] {
             let decision = block_on(engine.decide(host, 80));
             assert!(!decision.allow, "{host}");
-            assert!(matches!(decision.reason, Reason::Blocked(_)), "{host}: {:?}", decision.reason);
+            assert!(
+                matches!(decision.reason, Reason::Blocked(_)),
+                "{host}: {:?}",
+                decision.reason
+            );
         }
-        assert!(asker.asked().is_empty(), "a blocked address is never offered to the user");
+        assert!(
+            asker.asked().is_empty(),
+            "a blocked address is never offered to the user"
+        );
     }
 
     #[test]
@@ -446,7 +465,10 @@ mod tests {
             },
         );
         let decision = block_on(engine.decide("rebind.example.com", 443));
-        assert_eq!(decision, Decision::deny(Reason::ResolvesToBlocked("private network address")));
+        assert_eq!(
+            decision,
+            Decision::deny(Reason::ResolvesToBlocked("private network address"))
+        );
         engine.rules().add_allow("fine.example.com");
         assert!(block_on(engine.decide("fine.example.com", 443)).allow);
     }
@@ -455,13 +477,28 @@ mod tests {
     fn deny_beats_allow_and_allow_beats_ask() {
         let asker = Scripted::new(vec![]);
         let engine = engine(
-            rules(&["both.example.com", "*.example.org"], &["both.example.com", "bad.example.org"]),
+            rules(
+                &["both.example.com", "*.example.org"],
+                &["both.example.com", "bad.example.org"],
+            ),
             Some(asker.clone()),
         );
-        assert_eq!(block_on(engine.decide("both.example.com", 443)), Decision::deny(Reason::Denied));
-        assert_eq!(block_on(engine.decide("bad.example.org", 443)), Decision::deny(Reason::Denied));
-        assert_eq!(block_on(engine.decide("ok.example.org", 443)), Decision::allow(Reason::Allowed));
-        assert_eq!(block_on(engine.decide("crates.io", 443)), Decision::allow(Reason::Allowed));
+        assert_eq!(
+            block_on(engine.decide("both.example.com", 443)),
+            Decision::deny(Reason::Denied)
+        );
+        assert_eq!(
+            block_on(engine.decide("bad.example.org", 443)),
+            Decision::deny(Reason::Denied)
+        );
+        assert_eq!(
+            block_on(engine.decide("ok.example.org", 443)),
+            Decision::allow(Reason::Allowed)
+        );
+        assert_eq!(
+            block_on(engine.decide("crates.io", 443)),
+            Decision::allow(Reason::Allowed)
+        );
         assert!(asker.asked().is_empty());
     }
 
@@ -482,7 +519,10 @@ mod tests {
             }
         );
         // Same host, same run: remembered, not asked again. The port does not matter.
-        assert_eq!(block_on(engine.decide("new.example", 80)), Decision::allow(Reason::Remembered));
+        assert_eq!(
+            block_on(engine.decide("new.example", 80)),
+            Decision::allow(Reason::Remembered)
+        );
         assert_eq!(
             asker.asked(),
             vec![NetworkAsk {
@@ -522,19 +562,31 @@ mod tests {
         assert_eq!(saved.last().unwrap().deny, ["foe.example"]);
         drop(saved);
         // A new run (even a new engine over the same rules) is not asked again.
-        assert_eq!(block_on(engine.decide("friend.example", 443)), Decision::allow(Reason::Allowed));
-        assert_eq!(block_on(engine.decide("foe.example", 443)), Decision::deny(Reason::Denied));
+        assert_eq!(
+            block_on(engine.decide("friend.example", 443)),
+            Decision::allow(Reason::Allowed)
+        );
+        assert_eq!(
+            block_on(engine.decide("foe.example", 443)),
+            Decision::deny(Reason::Denied)
+        );
         assert_eq!(asker.asked().len(), 2);
     }
 
     #[test]
     fn no_asker_or_no_answer_denies() {
         let engine = engine(NetworkRules::default(), None);
-        assert_eq!(block_on(engine.decide("x.example", 443)), Decision::deny(Reason::Unanswerable));
+        assert_eq!(
+            block_on(engine.decide("x.example", 443)),
+            Decision::deny(Reason::Unanswerable)
+        );
 
         let asker = Scripted::new(vec![None]);
         let engine = self::engine(NetworkRules::default(), Some(asker));
-        assert_eq!(block_on(engine.decide("x.example", 443)), Decision::deny(Reason::Unanswerable));
+        assert_eq!(
+            block_on(engine.decide("x.example", 443)),
+            Decision::deny(Reason::Unanswerable)
+        );
     }
 
     #[test]
@@ -547,10 +599,19 @@ mod tests {
         let engine = engine(NetworkRules::default(), Some(slow.clone()));
         engine.set_ask_timeout(Duration::from_millis(100));
         let started = std::time::Instant::now();
-        assert_eq!(block_on(engine.decide("slow.example", 443)), Decision::deny(Reason::TimedOut));
+        assert_eq!(
+            block_on(engine.decide("slow.example", 443)),
+            Decision::deny(Reason::TimedOut)
+        );
         assert!(started.elapsed() < Duration::from_secs(5));
-        assert!(!engine.rules().is_allowed("slow.example"), "a late answer changes nothing");
-        assert_eq!(block_on(engine.decide("slow.example", 443)), Decision::deny(Reason::Remembered));
+        assert!(
+            !engine.rules().is_allowed("slow.example"),
+            "a late answer changes nothing"
+        );
+        assert_eq!(
+            block_on(engine.decide("slow.example", 443)),
+            Decision::deny(Reason::Remembered)
+        );
         assert_eq!(slow.asked().len(), 1);
     }
 

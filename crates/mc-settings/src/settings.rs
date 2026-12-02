@@ -97,7 +97,8 @@ pub const DEFAULT_NETWORK_ASK_TIMEOUT_SECS: u64 = 120;
 impl Settings {
     /// The effective wait for the user's answer to an unknown host.
     pub fn network_ask_timeout_secs(&self) -> u64 {
-        self.network_ask_timeout_secs.unwrap_or(DEFAULT_NETWORK_ASK_TIMEOUT_SECS)
+        self.network_ask_timeout_secs
+            .unwrap_or(DEFAULT_NETWORK_ASK_TIMEOUT_SECS)
     }
 
     /// Validate semantic constraints before serializing or after parsing.
@@ -631,7 +632,17 @@ allow_shell = true
 
     #[test]
     fn bad_network_rules_and_timeouts_are_rejected() {
-        for bad in ["https://x.com", "x.com/path", "a b.com", "*", "*.", "x.com:443", "", "a..b", "x*.com"] {
+        for bad in [
+            "https://x.com",
+            "x.com/path",
+            "a b.com",
+            "*",
+            "*.",
+            "x.com:443",
+            "",
+            "a..b",
+            "x*.com",
+        ] {
             let settings = Settings {
                 network_allow: vec![bad.to_owned()],
                 ..Settings::default()
