@@ -94,17 +94,27 @@ impl Mock {
     }
 
     /// A `run` call that waits for the user's approval.
-    pub(crate) fn approval(mut self, id: &str, command: &str, folder: &str) -> Self {
+    #[cfg(test)]
+    pub(crate) fn approval(self, id: &str, command: &str, folder: &str) -> Self {
+        self.approval_because(id, command, folder, None)
+    }
+
+    /// Like [`Self::approval`], with the model's reason for the command.
+    pub(crate) fn approval_because(mut self, id: &str, command: &str, folder: &str, why: Option<&str>) -> Self {
         self.approvals += 1;
         let request = ApprovalRequest {
             id: self.approvals,
             run: self.run,
             call_id: id.to_owned(),
             command: command.to_owned(),
-            reason: None,
+            reason: why.map(str::to_owned),
             cwd: PathBuf::from(folder),
         };
-        let arguments = serde_json::json!({ "cmd": command }).to_string();
+        let arguments = match why {
+            Some(why) => serde_json::json!({ "cmd": command, "why": why }),
+            None => serde_json::json!({ "cmd": command }),
+        }
+        .to_string();
         self.call(id, "run", &arguments)
             .event(SessionEvent::ApprovalRequested(request))
             .state(RunState::AwaitingApproval)
@@ -242,10 +252,11 @@ pub fn chats() -> Chats {
         )
                 .user("Please run the command parser tests.")
                 .start()
-                .approval(
+                .approval_because(
                     "approve-test",
                     "cargo test --test commands -- --nocapture",
                     "projects/parser",
+                    Some("Runs the command tests to check the parser fix."),
                 )
         .chat()
         ,
