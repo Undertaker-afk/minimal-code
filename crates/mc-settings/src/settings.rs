@@ -21,6 +21,8 @@ pub struct Settings {
     pub general: GeneralSettings,
     /// Default sampling/limit values for models.
     pub models: ModelDefaults,
+    /// Global request retry policy; provider overrides replace only fields they specify.
+    pub retry: RetryPolicy,
     /// Optional model ids for background roles (PLAN.md §21.9).
     pub roles: RoleSettings,
     /// Provider definitions. Keys are treated as trusted provider ids.
@@ -50,6 +52,7 @@ impl Settings {
         }
         self.models.validate()?;
         self.roles.validate()?;
+        self.retry.validate()?;
         for (id, provider) in &self.providers {
             if id.trim().is_empty() || id == "." || id == ".." || id.contains('/') || id.contains('\\') {
                 return Err(SettingsError::Validation(format!("invalid provider id `{id}`")));
@@ -63,6 +66,11 @@ impl Settings {
             }
             if let Some(key) = &provider.api_key {
                 key.validate()?;
+            }
+            if let Some(retry) = &provider.retry {
+                retry.apply_to(&self.retry).validate().map_err(|error| {
+                    SettingsError::Validation(format!("provider `{id}` retry policy: {error}"))
+                })?;
             }
         }
         self.theme.validate()?;
@@ -128,6 +136,113 @@ impl Settings {
             self.command_allowlists.remove(&key);
         }
         removed
+    }
+}
+
+/// Retry timing and retryable-failure policy shared by all HTTP model providers.
+///
+/// Durations are milliseconds. Defaults preserve the clients' existing behavior: three retries,
+/// 200 ms initial backoff, doubling up to 6.4 s before jitter, up to 50% positive jitter, and
+/// `Retry-After` honored as a minimum. The default Retry-After ceiling is `u64::MAX` (effectively
+/// unbounded); configure a lower value to stop when a server asks for a longer wait.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RetryPolicy {
+    /// Number of retries after the initial request. Zero disables retries.
+    pub max_retries: u32,
+    /// Delay before the first retry, in milliseconds.
+    pub initial_backoff_ms: u64,
+    /// Backoff growth factor; must be finite and at least 1.
+    pub multiplier: f64,
+    /// Maximum computed backoff before jitter, in milliseconds.
+    pub max_backoff_ms: u64,
+    /// Add random positive jitter of up to 50% of the computed backoff.
+    pub jitter: bool,
+    /// Use a server's `Retry-After` value as a minimum delay.
+    pub respect_retry_after: bool,
+    /// Give up instead of waiting when `Retry-After` exceeds this many milliseconds.
+    pub max_retry_after_ms: u64,
+    /// Retry request timeouts and other transport/network errors.
+    pub retry_on_network_errors: bool,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            max_retries: 3,
+            initial_backoff_ms: 200,
+            multiplier: 2.0,
+            max_backoff_ms: 6_400,
+            jitter: true,
+            respect_retry_after: true,
+            max_retry_after_ms: u64::MAX,
+            retry_on_network_errors: true,
+        }
+    }
+}
+
+impl RetryPolicy {
+    /// Rejects values that could overflow timers or create an invalid backoff sequence.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.max_retries > 100 {
+            return Err("max_retries must be between 0 and 100".into());
+        }
+        if self.initial_backoff_ms > 86_400_000 {
+            return Err("initial_backoff_ms must not exceed 86400000".into());
+        }
+        if !self.multiplier.is_finite() || self.multiplier < 1.0 {
+            return Err("multiplier must be finite and at least 1".into());
+        }
+        if self.max_backoff_ms < self.initial_backoff_ms {
+            return Err("max_backoff_ms must be at least initial_backoff_ms".into());
+        }
+        if self.max_backoff_ms > 86_400_000 {
+            return Err("max_backoff_ms must not exceed 86400000".into());
+        }
+        Ok(())
+    }
+}
+
+/// Per-provider retry fields. Unspecified values inherit from the global policy.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RetryPolicyOverrides {
+    pub max_retries: Option<u32>,
+    pub initial_backoff_ms: Option<u64>,
+    pub multiplier: Option<f64>,
+    pub max_backoff_ms: Option<u64>,
+    pub jitter: Option<bool>,
+    pub respect_retry_after: Option<bool>,
+    pub max_retry_after_ms: Option<u64>,
+    pub retry_on_network_errors: Option<bool>,
+}
+
+impl RetryPolicyOverrides {
+    /// Apply these supplied fields over `base`.
+    pub fn apply_to(&self, base: &RetryPolicy) -> RetryPolicy {
+        RetryPolicy {
+            max_retries: self.max_retries.unwrap_or(base.max_retries),
+            initial_backoff_ms: self.initial_backoff_ms.unwrap_or(base.initial_backoff_ms),
+            multiplier: self.multiplier.unwrap_or(base.multiplier),
+            max_backoff_ms: self.max_backoff_ms.unwrap_or(base.max_backoff_ms),
+            jitter: self.jitter.unwrap_or(base.jitter),
+            respect_retry_after: self.respect_retry_after.unwrap_or(base.respect_retry_after),
+            max_retry_after_ms: self.max_retry_after_ms.unwrap_or(base.max_retry_after_ms),
+            retry_on_network_errors: self.retry_on_network_errors.unwrap_or(base.retry_on_network_errors),
+        }
+    }
+
+    /// Merge `later` over these overrides, field by field.
+    pub fn merge(&mut self, later: Self) {
+        macro_rules! merge_field { ($field:ident) => { if later.$field.is_some() { self.$field = later.$field; } }; }
+        merge_field!(max_retries);
+        merge_field!(initial_backoff_ms);
+        merge_field!(multiplier);
+        merge_field!(max_backoff_ms);
+        merge_field!(jitter);
+        merge_field!(respect_retry_after);
+        merge_field!(max_retry_after_ms);
+        merge_field!(retry_on_network_errors);
     }
 }
 
@@ -285,6 +400,8 @@ pub struct ProviderDefinition {
     pub kind: Option<ProviderKind>,
     /// Authentication policy; absent means `key` for existing settings files.
     pub auth: ProviderAuth,
+    /// Optional per-provider retry fields, applied over the global policy.
+    pub retry: Option<RetryPolicyOverrides>,
     /// Optional endpoint override.
     pub base_url: Option<String>,
     /// Credential reference — a literal secret cannot be represented here.

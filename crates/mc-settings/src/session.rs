@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::credential::CredentialRef;
 use crate::error::{Result, SettingsError};
 use crate::project::ProjectDefaults;
-use crate::settings::{ModelDefaults, PermissionSettings, ProviderDefinition, RoleSettings, Settings};
+use crate::settings::{ModelDefaults, PermissionSettings, ProviderDefinition, RetryPolicy, RoleSettings, Settings};
 
 /// Runtime, explicit overrides for one session. No grants and no new credentials.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -40,6 +40,8 @@ pub struct EffectiveSettings {
     pub keybindings: BTreeMap<String, String>,
     /// Merged model behaviour defaults.
     pub models: ModelDefaults,
+    /// Global request retry policy.
+    pub retry: RetryPolicy,
     /// Optional model ids for background roles.
     pub roles: RoleSettings,
     /// User-granted capabilities only.
@@ -99,6 +101,7 @@ impl EffectiveSettings {
             theme,
             keybindings,
             models,
+            retry: user.retry.clone(),
             roles: user.roles.clone(),
             permissions: user.permissions,
             providers: user.providers.clone(),

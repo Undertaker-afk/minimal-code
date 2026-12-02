@@ -98,6 +98,7 @@ pub use mc_core::{PathKey, Tag, VersionId};
 pub use mc_llm::{ContentBlock, OpaqueBlock, StopReason};
 pub use mc_patch::{Loc, Op, OpHeader, ParseError, ParseErrorKind, Span, Spanned, Warning, WarningKind};
 pub use mc_settings::ProviderAuth as SettingsProviderAuth;
+pub use mc_settings::{RetryPolicy, RetryPolicyOverrides};
 pub use mc_tokens::ProviderAuth as RegistryProviderAuth;
 pub use mc_tokens::{ModelPrice, ModelRegistry, ModelSpec, ProviderEntry, TokenizerKind, Usage};
 

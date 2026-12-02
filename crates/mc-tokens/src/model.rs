@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use mc_settings::{RetryPolicy, RetryPolicyOverrides};
 
 use crate::error::{Result, TokenError};
 use crate::tokenizer::{ClaudeEstimator, TiktokenEncoding, TiktokenTokenizer, Tokenizer};
@@ -153,6 +154,9 @@ pub struct ProviderEntry {
     /// Whether this endpoint sends an API key. Missing values retain the historical keyed behavior.
     #[serde(default)]
     pub auth: Option<ProviderAuth>,
+    /// Optional per-provider retry fields, applied over the global settings policy.
+    #[serde(default)]
+    pub retry: Option<RetryPolicyOverrides>,
 }
 
 /// Provider authentication policy.
@@ -207,6 +211,9 @@ impl ModelRegistry {
             if entry.auth.is_some() {
                 slot.auth = entry.auth;
             }
+            if let Some(retry) = entry.retry {
+                slot.retry.get_or_insert_with(RetryPolicyOverrides::default).merge(retry);
+            }
         }
     }
 
@@ -241,6 +248,13 @@ impl ModelRegistry {
 
     /// Validates semantic constraints.
     pub fn validate(&self) -> Result<()> {
+        for (id, provider) in &self.providers {
+            if let Some(retry) = &provider.retry {
+                retry.apply_to(&RetryPolicy::default()).validate().map_err(|error| {
+                    TokenError::InvalidRegistry(format!("provider `{id}` retry policy: {error}"))
+                })?;
+            }
+        }
         for (id, spec) in &self.models {
             if id.trim().is_empty() {
                 return Err(TokenError::InvalidRegistry("model id must not be empty".to_owned()));

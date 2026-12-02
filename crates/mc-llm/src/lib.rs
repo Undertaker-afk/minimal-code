@@ -4,14 +4,21 @@ mod ollama;
 
 pub use ollama::OllamaProvider;
 
-use std::{collections::BTreeMap, pin::Pin};
+use std::{collections::BTreeMap, pin::Pin, time::Duration};
 
 use async_stream::try_stream;
 use futures_util::{StreamExt, stream::BoxStream};
-use reqwest::{Client, Response, StatusCode, header};
+use reqwest::{Client, RequestBuilder, Response, StatusCode, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
+
+pub use mc_settings::RetryPolicy;
+type RetryPolicyResolver = std::sync::Arc<dyn Fn() -> RetryPolicy + Send + Sync>;
+
+fn fixed_retry_policy(policy: RetryPolicy) -> RetryPolicyResolver {
+    std::sync::Arc::new(move || policy.clone())
+}
 
 pub type ModelId = str;
 
@@ -276,6 +283,7 @@ pub struct AnthropicProvider {
     endpoint: String,
     api_key: String,
     caps: Caps,
+    retry_policy: RetryPolicyResolver,
 }
 impl AnthropicProvider {
     pub fn new(api_key: impl Into<String>) -> Self {
@@ -292,35 +300,51 @@ impl AnthropicProvider {
                 vision: true,
                 ..Caps::default()
             },
+            retry_policy: fixed_retry_policy(RetryPolicy::default()),
         }
+    }
+    /// Set a fixed policy for requests made through this provider.
+    pub fn with_retry_policy(mut self, policy: RetryPolicy) -> Self {
+        self.retry_policy = fixed_retry_policy(policy);
+        self
+    }
+    /// Resolve a current policy for each new request; retries within one request use its initial snapshot.
+    pub fn with_retry_policy_resolver<F>(mut self, resolver: F) -> Self
+    where
+        F: Fn() -> RetryPolicy + Send + Sync + 'static,
+    {
+        self.retry_policy = std::sync::Arc::new(resolver);
+        self
     }
     pub fn request_json(req: &Request) -> Value {
         anthropic_request(req)
     }
     async fn send(&self, req: &Request) -> Result<Response, LlmError> {
-        let r = self
-            .client
-            .post(&self.endpoint)
-            .header("x-api-key", &self.api_key)
-            .header("anthropic-version", "2023-06-01")
-            .header(header::CONTENT_TYPE, "application/json")
-            .json(&anthropic_request(req))
-            .send()
-            .await?;
-        checked(r).await
+        let payload = anthropic_request(req);
+        let policy = (self.retry_policy)();
+        send_with_retry(&policy, || {
+            self.client
+                .post(&self.endpoint)
+                .header("x-api-key", &self.api_key)
+                .header("anthropic-version", "2023-06-01")
+                .header(header::CONTENT_TYPE, "application/json")
+                .json(&payload)
+        })
+        .await
     }
     async fn count_tokens_request(&self, req: &Request) -> Result<u32, LlmError> {
         let endpoint = anthropic_count_tokens_endpoint(&self.endpoint);
-        let response = self
-            .client
-            .post(endpoint)
-            .header("x-api-key", &self.api_key)
-            .header("anthropic-version", "2023-06-01")
-            .header(header::CONTENT_TYPE, "application/json")
-            .json(&anthropic_count_tokens_request(req))
-            .send()
-            .await?;
-        let response = checked(response).await?;
+        let payload = anthropic_count_tokens_request(req);
+        let policy = (self.retry_policy)();
+        let response = send_with_retry(&policy, || {
+            self.client
+                .post(&endpoint)
+                .header("x-api-key", &self.api_key)
+                .header("anthropic-version", "2023-06-01")
+                .header(header::CONTENT_TYPE, "application/json")
+                .json(&payload)
+        })
+        .await?;
         let payload: Value = response.json().await?;
         decode_anthropic_count_tokens(&payload)
     }
@@ -348,6 +372,7 @@ pub struct OpenAiResponsesProvider {
     endpoint: String,
     api_key: String,
     caps: Caps,
+    retry_policy: RetryPolicyResolver,
 }
 impl OpenAiResponsesProvider {
     pub fn new(api_key: impl Into<String>) -> Self {
@@ -365,21 +390,36 @@ impl OpenAiResponsesProvider {
                 vision: true,
                 ..Caps::default()
             },
+            retry_policy: fixed_retry_policy(RetryPolicy::default()),
         }
+    }
+    /// Set a fixed policy for requests made through this provider.
+    pub fn with_retry_policy(mut self, policy: RetryPolicy) -> Self {
+        self.retry_policy = fixed_retry_policy(policy);
+        self
+    }
+    /// Resolve a current policy for each new request; retries within one request use its initial snapshot.
+    pub fn with_retry_policy_resolver<F>(mut self, resolver: F) -> Self
+    where
+        F: Fn() -> RetryPolicy + Send + Sync + 'static,
+    {
+        self.retry_policy = std::sync::Arc::new(resolver);
+        self
     }
     pub fn request_json(req: &Request) -> Value {
         responses_request(req)
     }
     async fn send(&self, req: &Request) -> Result<Response, LlmError> {
-        let r = self
-            .client
-            .post(&self.endpoint)
-            .bearer_auth(&self.api_key)
-            .header(header::CONTENT_TYPE, "application/json")
-            .json(&responses_request(req))
-            .send()
-            .await?;
-        checked(r).await
+        let payload = responses_request(req);
+        let policy = (self.retry_policy)();
+        send_with_retry(&policy, || {
+            self.client
+                .post(&self.endpoint)
+                .bearer_auth(&self.api_key)
+                .header(header::CONTENT_TYPE, "application/json")
+                .json(&payload)
+        })
+        .await
     }
 }
 impl Provider for OpenAiResponsesProvider {
@@ -400,7 +440,7 @@ pub struct OpenAiCompatibleProvider {
     endpoint: String,
     api_key: Option<String>,
     caps: Caps,
-    max_retries: usize,
+    retry_policy: RetryPolicyResolver,
 }
 impl OpenAiCompatibleProvider {
     pub fn new(endpoint: impl Into<String>, api_key: Option<String>) -> Self {
@@ -409,42 +449,45 @@ impl OpenAiCompatibleProvider {
             endpoint: endpoint.into(),
             api_key,
             caps: Caps::default(),
-            max_retries: 3,
+            retry_policy: fixed_retry_policy(RetryPolicy::default()),
         }
     }
     pub fn with_retries(mut self, retries: usize) -> Self {
-        self.max_retries = retries;
+        let mut policy = (self.retry_policy)();
+        policy.max_retries = retries.min(u32::MAX as usize) as u32;
+        self.with_retry_policy(policy)
+    }
+    /// Set a fixed policy for requests made through this provider.
+    pub fn with_retry_policy(mut self, policy: RetryPolicy) -> Self {
+        self.retry_policy = fixed_retry_policy(policy);
+        self
+    }
+    /// Resolve a current policy for each new request; retries within one request use its initial snapshot.
+    pub fn with_retry_policy_resolver<F>(mut self, resolver: F) -> Self
+    where
+        F: Fn() -> RetryPolicy + Send + Sync + 'static,
+    {
+        self.retry_policy = std::sync::Arc::new(resolver);
         self
     }
     pub fn request_json(req: &Request) -> Value {
         compatible_request(req)
     }
     async fn send(&self, req: &Request) -> Result<Response, LlmError> {
-        let mut attempt = 0;
-        loop {
+        let payload = compatible_request(req);
+        let policy = (self.retry_policy)();
+        send_with_retry(&policy, || {
             let mut builder = self
                 .client
                 .post(&self.endpoint)
                 .header(header::CONTENT_TYPE, "application/json")
-                .json(&compatible_request(req));
+                .json(&payload);
             if let Some(key) = &self.api_key {
                 builder = builder.bearer_auth(key);
             }
-            match builder.send().await {
-                Ok(response) if retryable(response.status()) && attempt < self.max_retries => {
-                    let delay = retry_delay(attempt + 1, response.headers().get(header::RETRY_AFTER));
-                    attempt += 1;
-                    tokio::time::sleep(delay).await;
-                }
-                Ok(response) => return checked(response).await,
-                Err(error) if attempt < self.max_retries => {
-                    attempt += 1;
-                    tokio::time::sleep(retry_delay(attempt, None)).await;
-                    drop(error);
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
+            builder
+        })
+        .await
     }
 }
 impl Provider for OpenAiCompatibleProvider {
@@ -459,25 +502,61 @@ impl Provider for OpenAiCompatibleProvider {
     }
 }
 
-fn retry_delay(attempt: usize, retry_after: Option<&header::HeaderValue>) -> std::time::Duration {
-    use rand::Rng;
-    let base_ms = 200_u64.saturating_mul(1 << attempt.saturating_sub(1).min(5));
-    let jitter_ms = rand::rng().random_range(0..=base_ms / 2);
-    let backoff = std::time::Duration::from_millis(base_ms + jitter_ms);
-    let Some(value) = retry_after.and_then(|v| v.to_str().ok()) else {
-        return backoff;
-    };
-    let server_delay = value
-        .parse::<u64>()
-        .ok()
-        .map(std::time::Duration::from_secs)
-        .or_else(|| {
-            httpdate::parse_http_date(value)
-                .ok()
-                .map(|when| when.duration_since(std::time::SystemTime::now()).unwrap_or_default())
-        });
-    server_delay.map_or(backoff, |delay| delay.max(backoff))
+async fn send_with_retry<F>(policy: &RetryPolicy, mut request: F) -> Result<Response, LlmError>
+where
+    F: FnMut() -> RequestBuilder,
+{
+    let mut retries = 0;
+    loop {
+        match request().send().await {
+            Ok(response) => {
+                if !retryable(response.status()) || retries >= policy.max_retries {
+                    return checked(response).await;
+                }
+                let retry_after = if policy.respect_retry_after {
+                    response.headers().get(header::RETRY_AFTER).and_then(retry_after_ms)
+                } else {
+                    None
+                };
+                if retry_after.is_some_and(|delay| delay > policy.max_retry_after_ms) {
+                    return checked(response).await;
+                }
+                retries += 1;
+                let delay = backoff(policy, retries).max(Duration::from_millis(retry_after.unwrap_or(0)));
+                tokio::time::sleep(delay).await;
+            }
+            Err(error) if policy.retry_on_network_errors && retries < policy.max_retries => {
+                retries += 1;
+                tokio::time::sleep(backoff(policy, retries)).await;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
+
+fn backoff(policy: &RetryPolicy, retry_number: u32) -> Duration {
+    use rand::Rng;
+    let exponent = retry_number.saturating_sub(1) as f64;
+    let scaled = (policy.initial_backoff_ms as f64) * policy.multiplier.powf(exponent);
+    let base_ms = if !scaled.is_finite() || scaled >= policy.max_backoff_ms as f64 {
+        policy.max_backoff_ms
+    } else {
+        scaled.round() as u64
+    };
+    let jitter_ms = if policy.jitter { rand::rng().random_range(0..=base_ms / 2) } else { 0 };
+    Duration::from_millis(base_ms.saturating_add(jitter_ms))
+}
+
+fn retry_after_ms(value: &header::HeaderValue) -> Option<u64> {
+    let value = value.to_str().ok()?;
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(seconds.saturating_mul(1_000));
+    }
+    let when = httpdate::parse_http_date(value).ok()?;
+    let duration = when.duration_since(std::time::SystemTime::now()).unwrap_or_default();
+    Some(duration.as_millis().min(u64::MAX as u128) as u64)
+}
+
 fn retryable(status: StatusCode) -> bool {
     status == StatusCode::REQUEST_TIMEOUT || status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
 }
