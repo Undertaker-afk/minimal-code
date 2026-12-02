@@ -449,7 +449,9 @@ fn user_row(
                 }
             }))
     });
+    let group = SharedString::from(format!("{id}-row"));
     div()
+        .group(group.clone())
         .flex()
         .flex_col()
         .items_end()
@@ -485,7 +487,7 @@ fn user_row(
                     .gap(px(space::S1))
                     .mb(px(-space::S6))
                     .children(toggle)
-                    .child(copy),
+                    .child(on_hover(group, copy)),
             )
         })
 }
@@ -502,7 +504,9 @@ fn assistant_row(id: SharedString, text: SharedString, window: &mut Window, cx: 
         cx,
     );
     let copy_id = SharedString::from(format!("{id}-code"));
+    let group = SharedString::from(format!("{id}-row"));
     div()
+        .group(group.clone())
         .w_full()
         .flex()
         .flex_col()
@@ -531,7 +535,17 @@ fn assistant_row(id: SharedString, text: SharedString, window: &mut Window, cx: 
                 }),
         )
         // The button uses the gap to the next row instead of adding a line.
-        .child(div().flex().mb(px(-space::S6)).child(copy))
+        .child(div().flex().mb(px(-space::S6)).child(on_hover(group, copy)))
+}
+
+/// Shows a message's copy button only while the pointer is over the message,
+/// like most chat apps: under every message it is noise. It keeps its place,
+/// so nothing moves when it appears, and it shows when reached with Tab.
+fn on_hover(group: SharedString, button: Button) -> Button {
+    button
+        .opacity(0.)
+        .group_hover(group, |style| style.opacity(1.))
+        .focus_visible(|style| style.opacity(1.))
 }
 
 #[cfg(test)]

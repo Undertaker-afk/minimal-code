@@ -149,9 +149,32 @@ impl App {
             .render("sidebar-footer", window, cx)
             .into_any_element();
         let now = SystemTime::now();
+        // Chats that need the person, or work right now, lead the list in
+        // their own groups and leave their project until they are done.
+        let attention = |status| {
+            self.chats
+                .project_groups()
+                .into_iter()
+                .flat_map(|group| group.chats)
+                .chain(self.chats.pinned())
+                .filter(|chat| self.shown_status(chat) == Some(status))
+                .collect::<Vec<_>>()
+        };
+        let waiting = attention(ChatStatus::WaitingForApproval);
+        let running = attention(ChatStatus::Running);
+        let leads = |chat: &Chat| waiting.iter().chain(&running).any(|other| other.id() == chat.id());
         let mut groups = Vec::new();
-        groups.extend(self.pinned_group(now, window, cx));
-        for group in self.chats.project_groups() {
+        groups.extend(self.chat_group("Needs you", &waiting, now, window, cx));
+        groups.extend(self.chat_group("Running", &running, now, window, cx));
+        let pinned: Vec<_> = self.chats.pinned().filter(|chat| !leads(chat)).collect();
+        groups.extend(self.chat_group("Pinned", &pinned, now, window, cx));
+        for mut group in self.chats.project_groups() {
+            let before = group.chats.len();
+            group.chats.retain(|chat| !leads(chat));
+            // A group without a folder exists only for its chats.
+            if group.folder.is_none() && group.chats.is_empty() && before > 0 {
+                continue;
+            }
             groups.push(self.project_group(group, now, window, cx));
         }
         div()
@@ -192,13 +215,17 @@ impl App {
         });
     }
 
-    /// The pinned chats on top, absent while there are none.
-    fn pinned_group(&self, now: SystemTime, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
-        let rows: Vec<_> = self
-            .chats
-            .pinned()
-            .map(|chat| self.chat_row(chat, now, window, cx))
-            .collect();
+    /// A named list of chats above the projects, absent while it is empty:
+    /// the chats that wait for the person, those running, and the pinned ones.
+    fn chat_group(
+        &self,
+        label: &'static str,
+        chats: &[&Chat],
+        now: SystemTime,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let rows: Vec<_> = chats.iter().map(|chat| self.chat_row(chat, now, window, cx)).collect();
         (!rows.is_empty()).then(|| {
             div()
                 .flex()
@@ -211,8 +238,9 @@ impl App {
                         .items_center()
                         .h(px(control::SIDEBAR_ROW))
                         .px(px(space::S2))
-                        .text_size(px(text::BASE))
-                        .child("Pinned"),
+                        .text_size(px(text::SM))
+                        .text_color(palette(cx).text_muted)
+                        .child(label),
                 )
                 .children(rows)
         })

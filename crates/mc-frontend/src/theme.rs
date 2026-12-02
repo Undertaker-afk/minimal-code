@@ -183,6 +183,8 @@ pub mod control {
     pub const ROW: f32 = 40.;
     /// A sidebar row: denser than other rows, so more chats fit in view.
     pub const SIDEBAR_ROW: f32 = 34.;
+    /// A line in a list inside a card, such as one tool call.
+    pub const LINE: f32 = 32.;
     pub const ICON: f32 = 18.;
     /// The round button that jumps to the newest message.
     pub const ROUND: f32 = 40.;

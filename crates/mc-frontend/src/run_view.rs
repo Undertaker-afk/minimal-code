@@ -104,12 +104,19 @@ impl App {
         });
         let first_id = &calls.clone().next()?.call_id;
         let expanded = chat.expanded_tool_groups.contains(first_id);
+        let colors = palette(cx);
+        let line = ButtonCustomVariant::new(cx)
+            .color(colors.raised)
+            .foreground(colors.text)
+            .hover(colors.hover)
+            .active(colors.hover);
         let summary = work_summary(calls.clone()).map(|summary| {
             let first_id = first_id.clone();
             Button::new(SharedString::from(format!("tool-summary-{chat_id:?}-{first_id}")))
-                .ghost()
+                .custom(line)
                 .w_full()
-                .min_h(px(control::ROW))
+                .min_h(px(control::LINE))
+                .rounded(px(radius::SM))
                 .accessibility_label(format!(
                     "{summary}. {} tool calls",
                     if expanded { "Hide" } else { "Show" }
@@ -121,7 +128,7 @@ impl App {
                         .gap(px(space::S2))
                         .w_full()
                         .text_size(px(text::SM))
-                        .text_color(palette(cx).text_muted)
+                        .text_color(colors.text_muted)
                         .child(icon(disclosure(expanded)))
                         .child(summary),
                 )
@@ -142,13 +149,17 @@ impl App {
         if summary.is_none() && visible.peek().is_none() {
             return None;
         }
+        // One card holds the whole group: the summary on top, then one line per
+        // call. The lines share the card's surface and light up on hover.
         Some(
             div()
                 .w_full()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(space::S1))
+                .p(px(space::S1))
+                .bg(colors.raised)
+                .rounded(px(radius::MD))
                 .children(summary)
                 .children(visible.map(|(_, call)| {
                     let expanded = chat.expanded_tools.contains(&call.call_id);
@@ -232,7 +243,7 @@ impl App {
         let header = Button::new(SharedString::from(id.clone()))
             .custom(card)
             .w_full()
-            .min_h(px(control::ROW))
+            .min_h(px(control::LINE))
             .rounded(px(radius::SM))
             .accessibility_label(format!(
                 "{verb} {description}. {}{} details",
@@ -248,7 +259,7 @@ impl App {
                     .min_w_0()
                     .text_size(px(text::SM))
                     .children(pulse)
-                    .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).child(verb))
+                    .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).child(verb))
                     .child(target_view)
                     .when(failed, |this| {
                         this.child(

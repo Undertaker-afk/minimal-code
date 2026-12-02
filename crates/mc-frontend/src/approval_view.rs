@@ -69,7 +69,9 @@ impl App {
             .p(px(space::S4))
             // Waiting: a raised surface with the strong border, so it is the
             // first thing the eye finds. Answered: just the surface.
-            .when(pending, |d| d.border_1().border_color(colors.border_strong).bg(colors.raised))
+            .when(pending, |d| {
+                d.border_1().border_color(colors.border_strong).bg(colors.raised)
+            })
             .when(!pending, |d| d.bg(colors.raised))
             .rounded(px(radius::MD))
             .text_size(px(text::SM))

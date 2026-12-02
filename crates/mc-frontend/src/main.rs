@@ -622,7 +622,37 @@ impl App {
                                 .text_color(colors.text)
                                 .child(chat.title.clone()),
                         )
-                })),
+                }))
+                .child(div().flex_1())
+                .children(self.chats.active().and_then(|chat| self.run_state(chat, cx))),
+        )
+    }
+
+    /// Where the open chat's run stands, at the right of the title bar: whether
+    /// it waits for the person, works, or failed. Nothing while it is idle.
+    fn run_state(&self, chat: &chat::Chat, cx: &mut Context<Self>) -> Option<Div> {
+        let colors = palette(cx);
+        let (label, strong) = match self.shown_status(chat)? {
+            ChatStatus::WaitingForApproval => ("Waiting for you", true),
+            ChatStatus::Running => ("Working", false),
+            ChatStatus::Failed => ("Failed", false),
+        };
+        Some(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(space::S2))
+                .px(px(space::S3))
+                .text_size(px(text::SM))
+                .text_color(if strong { colors.text } else { colors.text_muted })
+                .child(
+                    div()
+                        .size(px(7.))
+                        .rounded_full()
+                        .bg(if strong { colors.text } else { colors.text_muted }),
+                )
+                .child(label),
         )
     }
 

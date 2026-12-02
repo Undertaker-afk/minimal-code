@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use mc_runtime::{BudgetKind, FinishReason, ToolRow, ToolRowState};
+use mc_runtime::{BudgetKind, DisplayRow, FinishReason, ToolRow, ToolRowState};
 use serde_json::Value;
 
 use crate::activity::Activity;
@@ -185,10 +185,47 @@ pub fn end_time(at: SystemTime, now: SystemTime) -> String {
     }
 }
 
+/// A command the agent ran since the person last wrote, and whether it passed.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Check {
+    pub command: String,
+    pub passed: bool,
+}
+
+/// The evidence under a run's changes: each command of the latest turn that
+/// finished, by its exit code, so a failing test never shows as passed. A
+/// command run again counts with its last result, at its last place.
+pub fn checks(rows: &[DisplayRow]) -> Vec<Check> {
+    let start = rows
+        .iter()
+        .rposition(|row| matches!(row, DisplayRow::User { .. }))
+        .map_or(0, |index| index + 1);
+    let mut found: Vec<Check> = Vec::new();
+    for row in &rows[start..] {
+        let DisplayRow::Tool(call) = row else { continue };
+        if ToolKind::from_name(&call.name) != ToolKind::Run
+            || !matches!(call.state, ToolRowState::Succeeded | ToolRowState::Failed)
+        {
+            continue;
+        }
+        let command = call
+            .executed
+            .clone()
+            .unwrap_or_else(|| summary(&call.name, &call.arguments));
+        if command.is_empty() {
+            continue;
+        }
+        let passed = call.state == ToolRowState::Succeeded && !call.is_error && call.exit_code == Some(0);
+        found.retain(|check| check.command != command);
+        found.push(Check { command, passed });
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{bounded, can_resume, end_time, finish_label, split_path, summary, work_summary};
-    use mc_runtime::{BudgetKind, FinishReason, ToolRow, ToolRowState};
+    use super::{Check, bounded, can_resume, checks, end_time, finish_label, split_path, summary, work_summary};
+    use mc_runtime::{BudgetKind, DisplayRow, FinishReason, ToolRow, ToolRowState, UserKind};
     use std::time::{Duration, SystemTime};
 
     fn call(name: &str, state: ToolRowState) -> ToolRow {
@@ -305,5 +342,49 @@ mod tests {
         let now = SystemTime::now();
         assert_eq!(end_time(now, now).len(), 5);
         assert!(end_time(now - Duration::from_secs(3 * 24 * 3600), now).contains(", "));
+    }
+
+    #[test]
+    fn checks_follow_exit_codes_and_only_the_latest_turn() {
+        let ran = |cmd: &str, code: Option<i32>, state| {
+            let mut row = call("run", state);
+            row.arguments = format!(r#"{{"cmd":"{cmd}"}}"#);
+            row.exit_code = code;
+            DisplayRow::Tool(row)
+        };
+        let user = || DisplayRow::User {
+            text: "go".into(),
+            kind: UserKind::Prompt,
+        };
+        let rows = vec![
+            ran("old", Some(0), ToolRowState::Succeeded),
+            user(),
+            ran("cargo test", Some(101), ToolRowState::Succeeded),
+            DisplayRow::Tool(call("read", ToolRowState::Succeeded)),
+            ran("cargo clippy", Some(0), ToolRowState::Succeeded),
+            ran("cargo test", Some(0), ToolRowState::Succeeded),
+            ran("still running", None, ToolRowState::Running),
+        ];
+        assert_eq!(
+            checks(&rows),
+            vec![
+                Check {
+                    command: "cargo clippy".into(),
+                    passed: true
+                },
+                Check {
+                    command: "cargo test".into(),
+                    passed: true
+                },
+            ]
+        );
+        // A non-zero exit code fails even when the tool call itself succeeded.
+        assert_eq!(
+            checks(&[ran("cargo test", Some(1), ToolRowState::Succeeded)]),
+            vec![Check {
+                command: "cargo test".into(),
+                passed: false
+            }]
+        );
     }
 }
