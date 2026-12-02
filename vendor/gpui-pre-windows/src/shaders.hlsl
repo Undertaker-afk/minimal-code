@@ -286,17 +286,35 @@ float4 to_device_position_transformed(float2 unit_vertex, Bounds bounds,
     return float4(device_position, 0.0, 1.0);
 }
 
+// minimal-code G2 corners: corners are curvature-continuous (G2), like Figma's corner
+// smoothing 0.6 and Apple's continuous corners. The curve starts 1.6 times the
+// radius from the corner and follows a superellipse whose diagonal point is the
+// circle's, so a corner looks as large as before but meets the edge smoothly.
+// Where the quad is too small for that, the corner falls back to a circle.
+float g2_extent(float radius, float2 half_size) {
+    return min(radius * 1.6, min(half_size.x, half_size.y));
+}
+
+float g2_exponent(float radius, float extent) {
+    if (radius <= 0.0 || extent <= radius) {
+        return 2.0;
+    }
+    // extent * (1 - 2^(-1/n)) = radius * (1 - 1/sqrt(2))
+    return -1.0 / log2(1.0 - 0.29289322 * radius / extent);
+}
+
 // Implementation of quad signed distance field
-float quad_sdf_impl(float2 corner_center_to_point, float corner_radius) {
+float quad_sdf_impl(float2 corner_center_to_point, float corner_radius, float exponent) {
     if (corner_radius == 0.0) {
         // Fast path for unrounded corners
         return max(corner_center_to_point.x, corner_center_to_point.y);
     } else {
         // Signed distance of the point from a quad that is inset by corner_radius
         // It is negative inside this quad, and positive outside
+        float2 outside = max(float2(0.0, 0.0), corner_center_to_point);
         float signed_distance_to_inset_quad =
-            // 0 inside the inset quad, and positive outside
-            length(max(float2(0.0, 0.0), corner_center_to_point)) +
+            // 0 inside the inset quad, and positive outside (minimal-code G2 corners: a superellipse norm)
+            pow(pow(outside.x, exponent) + pow(outside.y, exponent), 1.0 / exponent) +
             // 0 outside the inset quad, and negative inside
             min(0.0, max(corner_center_to_point.x, corner_center_to_point.y));
 
@@ -308,10 +326,11 @@ float quad_sdf(float2 pt, Bounds bounds, Corners corner_radii) {
     float2 half_size = bounds.size / 2.;
     float2 center = bounds.origin + half_size;
     float2 center_to_point = pt - center;
-    float corner_radius = pick_corner_radius(center_to_point, corner_radii);
+    float circle_radius = pick_corner_radius(center_to_point, corner_radii);
+    float corner_radius = g2_extent(circle_radius, half_size);
     float2 corner_to_point = abs(center_to_point) - half_size;
     float2 corner_center_to_point = corner_to_point + corner_radius;
-    return quad_sdf_impl(corner_center_to_point, corner_radius);
+    return quad_sdf_impl(corner_center_to_point, corner_radius, g2_exponent(circle_radius, corner_radius));
 }
 
 PreparedBackground prepare_background(Background background) {
@@ -579,8 +598,10 @@ float4 quad_fragment(QuadFragmentInput input): SV_Target {
     // minimum distance between the center of the pixel and the edge.
     const float antialias_threshold = 0.5;
 
-    // Radius of the nearest corner
-    float corner_radius = pick_corner_radius(center_to_point, quad.corner_radii);
+    // Radius of the nearest corner (minimal-code G2 corners: the extent of its curve)
+    float circle_radius = pick_corner_radius(center_to_point, quad.corner_radii);
+    float corner_radius = g2_extent(circle_radius, half_size);
+    float corner_exponent = g2_exponent(circle_radius, corner_radius);
 
     float2 border = float2(
         center_to_point.x < 0.0 ? quad.border_widths.left : quad.border_widths.right,
@@ -630,7 +651,7 @@ float4 quad_fragment(QuadFragmentInput input): SV_Target {
     }
 
     // Signed distance of the point to the outside edge of the quad's border
-    float outer_sdf = quad_sdf_impl(corner_center_to_point, corner_radius);
+    float outer_sdf = quad_sdf_impl(corner_center_to_point, corner_radius, corner_exponent);
 
     // Approximate signed distance of the point to the inside edge of the quad's
     // border. It is negative outside this edge (within the border), and

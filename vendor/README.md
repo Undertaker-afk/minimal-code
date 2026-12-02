@@ -39,3 +39,32 @@ macOS and Linux use their own GPUI renderers, which ignore the marked quad. The
 app gives floating surfaces a denser tint there (`backdrop::SUPPORTED`). Real
 blur needs the same pass in that platform's renderer; then add the platform to
 `SUPPORTED`.
+
+## G2 corners: gpui-pre-windows, gpui-pre-wgpu, gpui-pre-apple 0.3.14 (Apache-2.0)
+
+All rounded quads (backgrounds, borders, shadows, clipped images) get
+curvature-continuous (G2) corners, like Figma's corner smoothing 0.6 and Apple's
+continuous corners. Every change is marked with `minimal-code G2 corners`.
+
+| File | Change |
+| --- | --- |
+| `gpui-pre-windows/src/shaders.hlsl` | Windows (DirectX). |
+| `gpui-pre-wgpu/src/shaders.wgsl` | Linux and other wgpu targets. |
+| `gpui-pre-apple/src/shaders.metal` | macOS (Metal). |
+
+How it works: `g2_extent` lets the corner curve start 1.6 times the radius from
+the corner (capped at half the quad's shorter side); `g2_exponent` picks the
+superellipse exponent that keeps the circle's diagonal point, so a corner looks
+as large as before. `quad_sdf_impl` measures the corner with that superellipse
+norm instead of a circle. Pills and circles (radius = half the side) stay
+exact circles (exponent 2). Borders of equal width follow the same curve; the
+rare unequal-width border still uses GPUI's elliptic inner edge.
+
+Checked: the HLSL compiles in the Windows build; the WGSL validates with naga
+30.0.2 in all three combinations the renderer builds (storage, WebGL, subpixel).
+The Metal file is not compiled on Windows; build on a Mac before release.
+
+### Updating
+
+Copy the new crate version over the folder, then reapply the marked changes
+(search the old copy for `minimal-code G2 corners`).
