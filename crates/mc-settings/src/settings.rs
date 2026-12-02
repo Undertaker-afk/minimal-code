@@ -17,6 +17,18 @@ pub const DEFAULT_REVISION: u64 = 0;
 pub struct Settings {
     /// Monotonic revision used for stale-writer detection.
     pub revision: u64,
+    /// Whether `run` commands execute inside an OS sandbox. Absent means [`SandboxMode::Unsandboxed`].
+    /// User document only: `.mc/config.toml` cannot set it. See `docs/sandbox.md`.
+    pub sandbox_mode: SandboxMode,
+    /// Hosts a sandboxed command may reach without asking: exact names or `*.example.com` (subdomains only,
+    /// not the apex). Added to the built-in default list. Persisted by "always allow" answers.
+    pub network_allow: Vec<String>,
+    /// Hosts a sandboxed command may never reach, in the same syntax. Deny wins over every allow.
+    /// Persisted by "always deny" answers.
+    pub network_deny: Vec<String>,
+    /// Seconds a sandboxed connection waits for the user's answer to an unknown host before it is denied
+    /// (1 to 3600). `None` means [`DEFAULT_NETWORK_ASK_TIMEOUT_SECS`].
+    pub network_ask_timeout_secs: Option<u64>,
     /// General defaults.
     pub general: GeneralSettings,
     /// Default sampling/limit values for models.
@@ -40,7 +52,54 @@ pub struct Settings {
     pub command_allowlists: BTreeMap<String, Vec<String>>,
 }
 
+/// A rule is a host name or `*.suffix`: no scheme, path, port, whitespace or empty label.
+fn validate_network_rules(rules: &[String], field: &str) -> Result<()> {
+    for rule in rules {
+        let host = rule.strip_prefix("*.").unwrap_or(rule);
+        let bad = host.is_empty()
+            || host.starts_with('.')
+            || host.contains("..")
+            || host.contains(|c: char| c.is_whitespace() || matches!(c, '/' | '\\' | '*' | '@' | '?' | '#'))
+            || host.contains(':') && !host.starts_with('[');
+        if bad {
+            return Err(SettingsError::Validation(format!(
+                "{field} entry `{rule}` must be a host name or `*.suffix`"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Where `run` commands execute.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SandboxMode {
+    /// Commands run as the user, as before. Approval rules only (`rules_only`).
+    #[default]
+    Unsandboxed,
+    /// Commands run inside the OS sandbox (`jailed`); a sandbox that cannot start fails the command.
+    Sandboxed,
+}
+
+impl SandboxMode {
+    /// The serialized spelling, `sandboxed` or `unsandboxed`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unsandboxed => "unsandboxed",
+            Self::Sandboxed => "sandboxed",
+        }
+    }
+}
+
+/// Default of [`Settings::network_ask_timeout_secs`] when unset.
+pub const DEFAULT_NETWORK_ASK_TIMEOUT_SECS: u64 = 120;
+
 impl Settings {
+    /// The effective wait for the user's answer to an unknown host.
+    pub fn network_ask_timeout_secs(&self) -> u64 {
+        self.network_ask_timeout_secs.unwrap_or(DEFAULT_NETWORK_ASK_TIMEOUT_SECS)
+    }
+
     /// Validate semantic constraints before serializing or after parsing.
     pub fn validate(&self) -> Result<()> {
         if let Some(provider) = &self.general.default_provider
@@ -77,6 +136,15 @@ impl Settings {
             }
         }
         self.theme.validate()?;
+        validate_network_rules(&self.network_allow, "network_allow")?;
+        validate_network_rules(&self.network_deny, "network_deny")?;
+        if let Some(secs) = self.network_ask_timeout_secs
+            && !(1..=3600).contains(&secs)
+        {
+            return Err(SettingsError::Validation(
+                "network_ask_timeout_secs must be between 1 and 3600".into(),
+            ));
+        }
         for (root, commands) in &self.command_allowlists {
             if root.trim().is_empty() {
                 return Err(SettingsError::Validation(
@@ -536,6 +604,47 @@ allow_shell = true
         let text = settings.to_toml().unwrap();
         let reparsed: Settings = toml::from_str(&text).unwrap();
         assert_eq!(reparsed, settings);
+    }
+
+    #[test]
+    fn sandbox_fields_are_optional_and_round_trip() {
+        // A document written before the sandbox existed still loads, as unsandboxed.
+        let old: Settings = toml::from_str(FULL).unwrap();
+        assert_eq!(old.sandbox_mode, SandboxMode::Unsandboxed);
+        assert!(old.network_allow.is_empty() && old.network_deny.is_empty());
+        assert_eq!(old.network_ask_timeout_secs(), DEFAULT_NETWORK_ASK_TIMEOUT_SECS);
+
+        let text = format!(
+            "sandbox_mode = \"sandboxed\"\nnetwork_allow = [\"example.com\", \"*.example.org\"]\n\
+             network_deny = [\"evil.test\"]\nnetwork_ask_timeout_secs = 30\n{FULL}"
+        );
+        let settings: Settings = toml::from_str(&text).unwrap();
+        settings.validate().unwrap();
+        assert_eq!(settings.sandbox_mode, SandboxMode::Sandboxed);
+        assert_eq!(settings.network_allow, ["example.com", "*.example.org"]);
+        assert_eq!(settings.network_deny, ["evil.test"]);
+        assert_eq!(settings.network_ask_timeout_secs(), 30);
+        let reparsed: Settings = toml::from_str(&settings.to_toml().unwrap()).unwrap();
+        assert_eq!(reparsed, settings);
+        assert_eq!(SandboxMode::Sandboxed.as_str(), "sandboxed");
+    }
+
+    #[test]
+    fn bad_network_rules_and_timeouts_are_rejected() {
+        for bad in ["https://x.com", "x.com/path", "a b.com", "*", "*.", "x.com:443", "", "a..b", "x*.com"] {
+            let settings = Settings {
+                network_allow: vec![bad.to_owned()],
+                ..Settings::default()
+            };
+            assert!(settings.validate().is_err(), "{bad:?} must be rejected");
+        }
+        for secs in [0, 3601] {
+            let settings = Settings {
+                network_ask_timeout_secs: Some(secs),
+                ..Settings::default()
+            };
+            assert!(settings.validate().is_err());
+        }
     }
 
     #[test]

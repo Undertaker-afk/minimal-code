@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use crate::credential::CredentialRef;
 use crate::error::{Result, SettingsError};
 use crate::project::ProjectDefaults;
-use crate::settings::{ModelDefaults, PermissionSettings, ProviderDefinition, RetryPolicy, RoleSettings, Settings};
+use crate::settings::{
+    ModelDefaults, PermissionSettings, ProviderDefinition, RetryPolicy, RoleSettings, SandboxMode, Settings,
+};
 
 /// Runtime, explicit overrides for one session. No grants and no new credentials.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -25,6 +27,8 @@ pub struct SessionOverrides {
     pub theme: Option<String>,
     /// Additional or overridden keybindings.
     pub keybindings: BTreeMap<String, String>,
+    /// Run this session's commands sandboxed or not, whatever the user document says.
+    pub sandbox_mode: Option<SandboxMode>,
 }
 
 /// Fully resolved settings handed to CLI/TUI/GPUI.
@@ -48,6 +52,14 @@ pub struct EffectiveSettings {
     pub permissions: PermissionSettings,
     /// User-defined providers only.
     pub providers: BTreeMap<String, ProviderDefinition>,
+    /// Winning sandbox mode: session override, else user setting. A project file cannot set it.
+    pub sandbox_mode: SandboxMode,
+    /// Hosts a sandboxed command may reach without asking (user document).
+    pub network_allow: Vec<String>,
+    /// Hosts a sandboxed command may never reach (user document).
+    pub network_deny: Vec<String>,
+    /// Seconds a sandboxed connection waits for an answer about an unknown host.
+    pub network_ask_timeout_secs: u64,
 }
 
 impl EffectiveSettings {
@@ -105,6 +117,10 @@ impl EffectiveSettings {
             roles: user.roles.clone(),
             permissions: user.permissions,
             providers: user.providers.clone(),
+            sandbox_mode: session.sandbox_mode.unwrap_or(user.sandbox_mode),
+            network_allow: user.network_allow.clone(),
+            network_deny: user.network_deny.clone(),
+            network_ask_timeout_secs: user.network_ask_timeout_secs(),
         })
     }
 
@@ -202,6 +218,25 @@ mod tests {
         assert_eq!(effective.theme, "session-theme");
         assert_eq!(effective.keybindings["a"], "session-a");
         assert_eq!(effective.keybindings["b"], "project-b");
+    }
+
+    #[test]
+    fn sandbox_mode_defaults_to_unsandboxed_and_a_session_override_wins() {
+        let mut user = user();
+        let effective = EffectiveSettings::resolve(&user, None, &SessionOverrides::default()).unwrap();
+        assert_eq!(effective.sandbox_mode, SandboxMode::Unsandboxed);
+        assert_eq!(effective.network_ask_timeout_secs, 120);
+
+        user.sandbox_mode = SandboxMode::Sandboxed;
+        let effective = EffectiveSettings::resolve(&user, Some(&project()), &SessionOverrides::default()).unwrap();
+        assert_eq!(effective.sandbox_mode, SandboxMode::Sandboxed);
+
+        let session = SessionOverrides {
+            sandbox_mode: Some(SandboxMode::Unsandboxed),
+            ..Default::default()
+        };
+        let effective = EffectiveSettings::resolve(&user, None, &session).unwrap();
+        assert_eq!(effective.sandbox_mode, SandboxMode::Unsandboxed);
     }
 
     #[test]
