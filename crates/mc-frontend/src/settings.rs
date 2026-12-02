@@ -69,6 +69,17 @@ impl From<store::Connection> for Settings {
     }
 }
 
+/// The color of a connection state: green when it works, amber while it was
+/// never tested or is incomplete, red when it failed. None while it is tested.
+fn status_color(current: &status::Status, colors: &Palette) -> Option<Hsla> {
+    match current {
+        status::Status::Connected { .. } => Some(colors.success),
+        status::Status::Failed(_) => Some(colors.danger),
+        status::Status::Unknown | status::Status::NotConfigured => Some(colors.warning),
+        status::Status::Testing => None,
+    }
+}
+
 /// Saves a connection the way the dialog does.
 #[cfg(test)]
 pub(crate) fn save_connection_for_test(
@@ -510,18 +521,24 @@ impl SettingsView {
         if !demo && self.is_dirty(cx) {
             note.push_str(" Save to test your changes.");
         }
-        // The state also has a symbol, so it can be told apart at a glance.
+        // The state also has a symbol, so it can be told apart without its color.
         let symbol = match current {
             status::Status::Connected { .. } => Some(IconName::CircleCheck),
-            status::Status::Failed(_) => Some(IconName::CircleAlert),
-            _ => None,
+            status::Status::Failed(_) => Some(IconName::CircleX),
+            status::Status::Unknown | status::Status::NotConfigured => Some(IconName::TriangleAlert),
+            status::Status::Testing => None,
         };
+        let tone = status_color(&current, palette(cx));
         let control = div()
             .flex()
             .items_center()
             .justify_end()
             .gap(px(space::S2))
-            .children(symbol.map(|symbol| Icon::new(symbol).size(px(control::ICON))))
+            .children(symbol.map(|symbol| {
+                Icon::new(symbol)
+                    .size(px(control::ICON))
+                    .when_some(tone, |icon, tone| icon.text_color(tone))
+            }))
             .child(
                 Button::new("test-connection")
                     .outline()
@@ -799,7 +816,26 @@ impl SettingsView {
                     Some(Pick::Provider(index)) => providers.get(index).map(|provider| provider.id.as_str()),
                     _ => None,
                 };
-                let logo = chosen.map(|id| logos::mark(Some(id), cx));
+                // A dot on the logo tells the saved connection's state at a glance.
+                let tone = status_color(&status::current(cx), palette(cx));
+                let logo = chosen.map(|id| {
+                    let background = palette(cx).background;
+                    div()
+                        .relative()
+                        .flex_shrink_0()
+                        .child(logos::mark(Some(id), cx))
+                        .children(tone.map(|tone| {
+                            div()
+                                .absolute()
+                                .right(px(-3.))
+                                .bottom(px(-3.))
+                                .size(px(9.))
+                                .rounded_full()
+                                .bg(tone)
+                                .border_2()
+                                .border_color(background)
+                        }))
+                });
                 let control = self.provider_select.as_ref().map(|select| {
                     let picker = Select::new(select)
                         .min_h(px(control::ROW))

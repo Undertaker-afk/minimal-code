@@ -93,7 +93,7 @@ impl App {
                                 .items_center()
                                 .gap(px(space::S2))
                                 .font_weight(FontWeight::NORMAL)
-                                .child(div().size(px(7.)).rounded_full().bg(colors.text))
+                                .child(div().size(px(7.)).rounded_full().bg(colors.warning))
                                 .child("Waiting for you"),
                         )
                     }),
@@ -104,6 +104,20 @@ impl App {
                 &request.command,
                 colors,
             ))
+            // The model's own reason for the command, when it gave one. It is
+            // its claim, not a check: the command above is what runs.
+            .when_some(request.reason.clone(), |this, reason| {
+                this.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(space::S1))
+                        .child(div().text_color(colors.text_muted).child("Why"))
+                        .child(div().w_full().min_w_0().child(reason)),
+                )
+            })
             .when(pending, |this| {
                 this.child(detail(
                     format!("{id}-folder").into(),

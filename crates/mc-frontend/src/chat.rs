@@ -5,7 +5,7 @@
 //! lists replayed the same way. Only UI state is kept beside it.
 
 use crate::changes::ChangedFile;
-use crate::run::is_running;
+use crate::run::{ToolKind, is_running, split_path, summary};
 use mc_runtime::{
     AgentEvent, ApprovalDecision, ApprovalId, ApprovalOutcome, ApprovalPrompt, ChatView, DisplayRow, FinishReason,
     Mode, ResultOrigin, RunState, RunSummary, Session, SessionEvent, UserKind,
@@ -231,6 +231,33 @@ impl Chat {
             return None;
         }
         Some(Live::Thinking)
+    }
+
+    /// What a chat that needs attention is at, for the line under its title in
+    /// the sidebar: the command to approve, a question, or the step it works on.
+    pub fn attention_line(&self) -> Option<String> {
+        if let Some(prompt) = self.pending_approval() {
+            return Some(format!("Approve {}", prompt.command));
+        }
+        if self.pending_question().is_some() {
+            return Some("Has a question".into());
+        }
+        match self.live()? {
+            Live::Thinking => Some("Thinking".into()),
+            Live::Tool(index) => {
+                let DisplayRow::Tool(call) = self.view.rows.get(index)? else {
+                    return None;
+                };
+                let kind = ToolKind::from_name(&call.name);
+                let target = summary(&call.name, &call.arguments);
+                // Files by their name: the folder rarely fits.
+                let target = match kind {
+                    ToolKind::Read | ToolKind::Edit => split_path(&target).0.to_owned(),
+                    _ => target,
+                };
+                Some(format!("{} {target}", kind.running().0).trim_end().to_owned())
+            }
+        }
     }
 
     /// Answers a pending approval of a chat without a session, with the events the backend would send.

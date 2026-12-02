@@ -1475,8 +1475,9 @@ float4 backdrop_fragment(float4 position: SV_Position): SV_Target {
     float4 sharp = t_backdrop_sharp.Load(int3(pixel, 0));
 
     float2 half_size = backdrop_pane.zw * 0.5;
-    float radius = min(backdrop_corner_radius, min(half_size.x, half_size.y));
+    // minimal-code G2 corners: the blur follows the same smooth corner as the pane.
+    float radius = g2_extent(backdrop_corner_radius, half_size);
     float2 corner = abs(position.xy - backdrop_pane.xy - half_size) - half_size + radius;
-    float distance = length(max(corner, 0.0)) + min(max(corner.x, corner.y), 0.0) - radius;
+    float distance = quad_sdf_impl(corner, radius, g2_exponent(backdrop_corner_radius, radius));
     return lerp(sharp, blurred, saturate(0.5 - distance));
 }

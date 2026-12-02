@@ -39,6 +39,11 @@ pub struct Palette {
     pub diff_removed: Hsla,
     pub diff_added_row: Hsla,
     pub diff_removed_row: Hsla,
+    /// States, by request the only other colors: done or connected, needs a
+    /// look, and failed. Always paired with a symbol or word, never color alone.
+    pub success: Hsla,
+    pub warning: Hsla,
+    pub danger: Hsla,
 }
 
 /// The grays come from one 12-step scale per theme (the Radix gray scale), and
@@ -67,6 +72,9 @@ const DARK: Palette = Palette {
     diff_added: hsla(0.40, 0.49, 0.69, 1.),
     diff_removed: hsla(0.01, 0.63, 0.73, 1.),
     diff_added_row: hsla(0.40, 0.40, 0.15, 1.),
+    success: hsla(0.40, 0.49, 0.69, 1.),
+    warning: hsla(0.11, 0.85, 0.62, 1.),
+    danger: hsla(0.01, 0.63, 0.73, 1.),
     diff_removed_row: hsla(0.01, 0.43, 0.17, 1.),
 };
 
@@ -91,6 +99,9 @@ const LIGHT: Palette = Palette {
     diff_added: hsla(0.40, 0.70, 0.23, 1.),
     diff_removed: hsla(0.01, 0.67, 0.38, 1.),
     diff_added_row: hsla(0.40, 0.40, 0.90, 1.),
+    success: hsla(0.40, 0.70, 0.23, 1.),
+    warning: hsla(0.09, 0.90, 0.30, 1.),
+    danger: hsla(0.01, 0.67, 0.38, 1.),
     diff_removed_row: hsla(0.01, 0.62, 0.92, 1.),
 };
 
@@ -183,6 +194,10 @@ pub mod control {
     pub const ROW: f32 = 40.;
     /// A sidebar row: denser than other rows, so more chats fit in view.
     pub const SIDEBAR_ROW: f32 = 34.;
+    /// The header at the top of a chat's page.
+    pub const HEADER: f32 = 44.;
+    /// A sidebar row with a second line under the title.
+    pub const SIDEBAR_ROW_TWO_LINES: f32 = 44.;
     /// A line in a list inside a card, such as one tool call.
     pub const LINE: f32 = 32.;
     pub const ICON: f32 = 18.;
@@ -430,6 +445,12 @@ mod tests {
                 (p.background, p.text_muted),
                 (p.diff_added, p.background),
                 (p.diff_removed, p.background),
+                (p.success, p.background),
+                (p.warning, p.background),
+                (p.danger, p.background),
+                (p.success, p.raised),
+                (p.warning, p.raised),
+                (p.danger, p.raised),
                 (p.diff_added, p.diff_added_row),
                 (p.diff_removed, p.diff_removed_row),
                 (p.text, p.diff_added_row),
