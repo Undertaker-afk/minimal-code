@@ -560,9 +560,8 @@ impl App {
         });
     }
 
-    /// The window's own title bar: the sidebar button and the open chat's title.
+    /// The window's own title bar: the sidebar button. The open chat's path sits in its page's header.
     fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = palette(cx);
         let (icon, action) = if self.sidebar_size.is_open() {
             (IconName::PanelLeftClose, "Hide sidebar")
         } else {
@@ -586,56 +585,69 @@ impl App {
                         // treats a click here as the start of a window move.
                         .occlude()
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
-                )
-                // The open chat as a path: its project, then its title.
-                .children(self.chats.active().map(|chat| {
-                    let project = chat.project_folder.as_ref().map(|path| {
-                        let full_path = SharedString::from(path.to_string_lossy().into_owned());
-                        div()
-                            .flex()
-                            .flex_shrink_0()
-                            .gap(px(space::S2))
-                            .text_color(colors.text_muted)
-                            .child(
-                                div()
-                                    .id("title-project")
-                                    .max_w(px(PROJECT_LABEL_MAX_WIDTH))
-                                    .truncate()
-                                    // Without this the drag area gets the hover.
-                                    .occlude()
-                                    .tooltip(move |window, cx| Tooltip::new(full_path.clone()).build(window, cx))
-                                    .child(attachments::file_name(path)),
-                            )
-                            .child("/")
-                    });
-                    div()
-                        .flex()
-                        .min_w_0()
-                        .items_center()
-                        .gap(px(space::S2))
-                        .text_size(px(text::SM))
-                        .children(project)
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(colors.text)
-                                .child(chat.title.clone()),
-                        )
-                }))
-                .child(div().flex_1())
-                .children(self.chats.active().and_then(|chat| self.run_state(chat, cx))),
+                ),
         )
     }
 
-    /// Where the open chat's run stands, at the right of the title bar: whether
+    /// The open chat's header, at the top of its page: the chat as a path (its
+    /// project, then its title) and where its run stands.
+    pub(crate) fn chat_header(&self, chat: &chat::Chat, cx: &mut Context<Self>) -> Div {
+        let colors = palette(cx);
+        let path = {
+            let project = chat.project_folder.as_ref().map(|path| {
+                let full_path = SharedString::from(path.to_string_lossy().into_owned());
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .gap(px(space::S2))
+                    .text_color(colors.text_muted)
+                    .child(
+                        div()
+                            .id("title-project")
+                            .max_w(px(PROJECT_LABEL_MAX_WIDTH))
+                            .truncate()
+                            .tooltip(move |window, cx| Tooltip::new(full_path.clone()).build(window, cx))
+                            .child(attachments::file_name(path)),
+                    )
+                    .child("/")
+            });
+            div()
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap(px(space::S2))
+                .text_size(px(text::SM))
+                .children(project)
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(colors.text)
+                        .child(chat.title.clone()),
+                )
+        };
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .h(px(crate::theme::control::HEADER))
+            .px(px(space::S4))
+            .gap(px(space::S2))
+            .border_b_1()
+            .border_color(colors.raised)
+            .child(path)
+            .child(div().flex_1())
+            .children(self.run_state(chat, cx))
+    }
+
+    /// Where the open chat's run stands, at the right of its header: whether
     /// it waits for the person, works, or failed. Nothing while it is idle.
     fn run_state(&self, chat: &chat::Chat, cx: &mut Context<Self>) -> Option<Div> {
         let colors = palette(cx);
-        let (label, strong) = match self.shown_status(chat)? {
-            ChatStatus::WaitingForApproval => ("Waiting for you", true),
-            ChatStatus::Running => ("Working", false),
-            ChatStatus::Failed => ("Failed", false),
+        let (label, strong, dot) = match self.shown_status(chat)? {
+            ChatStatus::WaitingForApproval => ("Waiting for you", true, colors.warning),
+            ChatStatus::Running => ("Working", false, colors.text_muted),
+            ChatStatus::Failed => ("Failed", true, colors.danger),
         };
         Some(
             div()
@@ -646,12 +658,7 @@ impl App {
                 .px(px(space::S3))
                 .text_size(px(text::SM))
                 .text_color(if strong { colors.text } else { colors.text_muted })
-                .child(
-                    div()
-                        .size(px(7.))
-                        .rounded_full()
-                        .bg(if strong { colors.text } else { colors.text_muted }),
-                )
+                .child(div().size(px(7.)).rounded_full().bg(dot))
                 .child(label),
         )
     }

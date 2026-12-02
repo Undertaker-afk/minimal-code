@@ -141,9 +141,9 @@ impl App {
                             .size(px(control::ICON))
                             .flex_shrink_0()
                             .text_color(if check.passed {
-                                colors.text
+                                colors.success
                             } else {
-                                colors.diff_removed
+                                colors.danger
                             }),
                         )
                         .child(
@@ -154,7 +154,7 @@ impl App {
                                 .child(check.command),
                         )
                         .when(!check.passed, |row| {
-                            row.child(div().flex_shrink_0().text_color(colors.diff_removed).child("failed"))
+                            row.child(div().flex_shrink_0().text_color(colors.danger).child("failed"))
                         })
                 }))
         });

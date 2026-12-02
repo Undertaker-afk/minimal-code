@@ -164,10 +164,10 @@ impl App {
         let running = attention(ChatStatus::Running);
         let leads = |chat: &Chat| waiting.iter().chain(&running).any(|other| other.id() == chat.id());
         let mut groups = Vec::new();
-        groups.extend(self.chat_group("Needs you", &waiting, now, window, cx));
-        groups.extend(self.chat_group("Running", &running, now, window, cx));
+        groups.extend(self.chat_group("Needs you", &waiting, true, now, window, cx));
+        groups.extend(self.chat_group("Running", &running, true, now, window, cx));
         let pinned: Vec<_> = self.chats.pinned().filter(|chat| !leads(chat)).collect();
-        groups.extend(self.chat_group("Pinned", &pinned, now, window, cx));
+        groups.extend(self.chat_group("Pinned", &pinned, false, now, window, cx));
         for mut group in self.chats.project_groups() {
             let before = group.chats.len();
             group.chats.retain(|chat| !leads(chat));
@@ -221,11 +221,15 @@ impl App {
         &self,
         label: &'static str,
         chats: &[&Chat],
+        detail: bool,
         now: SystemTime,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let rows: Vec<_> = chats.iter().map(|chat| self.chat_row(chat, now, window, cx)).collect();
+        let rows: Vec<_> = chats
+            .iter()
+            .map(|chat| self.chat_row(chat, detail, now, window, cx))
+            .collect();
         (!rows.is_empty()).then(|| {
             div()
                 .flex()
@@ -313,7 +317,7 @@ impl App {
             // Nothing to offer when waiting chats already make the list whole.
             let hides = shown.len() < group.chats.len();
             for chat in shown {
-                rows.push(self.chat_row(chat, now, window, cx));
+                rows.push(self.chat_row(chat, false, now, window, cx));
             }
             if group.chats.len() > PROJECT_CHAT_LIMIT && (hides || group.show_all) {
                 more = Some(show_more_row(group.folder.map(ToOwned::to_owned), group.show_all, cx));
@@ -339,7 +343,15 @@ impl App {
             .children(more)
     }
 
-    fn chat_row(&self, chat: &Chat, now: SystemTime, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// `detail`: a second line says what the chat is at, and in which project.
+    fn chat_row(
+        &self,
+        chat: &Chat,
+        detail: bool,
+        now: SystemTime,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let colors = palette(cx);
         let id = chat.id();
         let pinned = chat.pinned;
@@ -354,6 +366,16 @@ impl App {
         let show_actions = active || row_focus.contains_focused(window, cx);
         let hover_group = SharedString::from(format!("chat-row-{}", id.0));
         let status = self.shown_status(chat);
+        let detail = detail.then(|| {
+            let project = chat.project_folder.as_deref().map(attachments::file_name);
+            match (chat.attention_line(), project) {
+                (Some(line), Some(project)) => format!("{line} · {project}"),
+                (Some(line), None) => line,
+                (None, Some(project)) => project.to_string(),
+                (None, None) => String::new(),
+            }
+        });
+        let has_detail = detail.is_some();
         let row_end = row_end(status, chat.updated, now);
         let status_name = status.map(status_name);
         let accessibility_label = match status_name {
@@ -396,7 +418,11 @@ impl App {
                                     .hover(transparent_black())
                                     .active(transparent_black()),
                             )
-                            .h(px(control::SIDEBAR_ROW))
+                            .h(px(if detail.is_some() {
+                                control::SIDEBAR_ROW_TWO_LINES
+                            } else {
+                                control::SIDEBAR_ROW
+                            }))
                             .flex_1()
                             .min_w_0()
                             // The title starts under the project's name.
@@ -415,18 +441,35 @@ impl App {
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .truncate()
-                                            .text_size(px(text::BASE))
-                                            .text_color(if active { colors.text } else { colors.text_muted })
-                                            .child(title),
+                                            .flex()
+                                            .flex_col()
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(px(text::BASE))
+                                                    .text_color(if active { colors.text } else { colors.text_muted })
+                                                    .child(title),
+                                            )
+                                            .children(detail.map(|line| {
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(px(text::XS))
+                                                    .text_color(colors.text_muted)
+                                                    .child(line)
+                                            })),
                                     )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_size(px(text::XS))
-                                            .text_color(colors.text_muted)
-                                            .child(row_end),
-                                    ),
+                                    // The second line already says it; the room goes to the text.
+                                    .when(!has_detail, |this| {
+                                        this.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_size(px(text::XS))
+                                                .text_color(colors.text_muted)
+                                                .child(row_end),
+                                        )
+                                    }),
                             )
                             .on_click(cx.listener(move |this, _, window, cx| this.open_chat(id, window, cx))),
                     ),

@@ -259,11 +259,20 @@ impl App {
         });
 
         div()
-            .relative()
             .size_full()
-            .child(history)
-            .child(composer)
-            .children(jump)
+            .flex()
+            .flex_col()
+            .child(self.chat_header(chat, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(history)
+                    .child(composer)
+                    .children(jump),
+            )
     }
 }
 

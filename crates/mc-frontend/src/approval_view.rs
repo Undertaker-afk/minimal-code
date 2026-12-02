@@ -93,7 +93,7 @@ impl App {
                                 .items_center()
                                 .gap(px(space::S2))
                                 .font_weight(FontWeight::NORMAL)
-                                .child(div().size(px(7.)).rounded_full().bg(colors.text))
+                                .child(div().size(px(7.)).rounded_full().bg(colors.warning))
                                 .child("Waiting for you"),
                         )
                     }),
