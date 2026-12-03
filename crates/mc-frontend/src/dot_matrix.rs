@@ -19,12 +19,33 @@ const FREQUENCY: f32 = 0.085;
 const SPEED: f32 = 0.22;
 /// The time between two frames: 20 per second.
 const FRAME: Duration = Duration::from_millis(50);
+/// The welcome wave: one ring of light running out from the middle when the
+/// app starts. Once per start, so it never gets in the way.
+const WAVE: Duration = Duration::from_millis(1_100);
+/// Frames during the wave: 60 per second, so the ring moves smoothly.
+const WAVE_FRAME: Duration = Duration::from_millis(16);
+/// How wide the ring is, in pixels.
+const WAVE_WIDTH: f32 = 70.;
+
+/// How much the wave lights a dot at `distance` from the middle, `progress`
+/// (0 to 1) into the wave: a soft ring that fades as it travels.
+pub(crate) fn wave_light(distance: f32, reach: f32, progress: f32) -> f32 {
+    if !(0.0..1.0).contains(&progress) {
+        return 0.;
+    }
+    // Eased out: fast at first, slowing at the edges.
+    let eased = 1. - (1. - progress).powi(3);
+    let offset = (distance - eased * reach) / WAVE_WIDTH;
+    (-offset * offset).exp() * (1. - progress)
+}
 
 /// One picture of the animation.
 #[derive(Clone, Copy)]
 struct Frame {
     bounds: Bounds<Pixels>,
     depth: f32,
+    /// How far the welcome wave is, 0 to 1; outside that range there is none.
+    wave: f32,
 }
 
 /// One dot of the background: its square and how strong it is.
@@ -52,6 +73,16 @@ fn grid(frame: Frame) -> impl Iterator<Item = (Bounds<Pixels>, f32)> {
 pub struct DotField {
     started: Instant,
     next_frame: Option<Task<()>>,
+    /// When the field was first drawn: the wave starts with the first picture,
+    /// not when the window was made, so it is never half over when it shows.
+    first_drawn: Option<Instant>,
+}
+
+impl DotField {
+    fn wave_progress(&mut self) -> f32 {
+        let first = *self.first_drawn.get_or_insert_with(Instant::now);
+        first.elapsed().as_secs_f32() / WAVE.as_secs_f32()
+    }
 }
 
 impl DotField {
@@ -61,15 +92,18 @@ impl DotField {
         Self {
             started: Instant::now(),
             next_frame: None,
+            first_drawn: None,
         }
     }
 }
 
 impl Render for DotField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let wave = self.wave_progress();
+        let frame_time = if wave < 1. { WAVE_FRAME } else { FRAME };
         if window.is_window_active() && self.next_frame.is_none() {
             self.next_frame = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(FRAME).await;
+                cx.background_executor().timer(frame_time).await;
                 // Fails only when the view is gone, then there is nothing to draw.
                 let _ = this.update(cx, |this, cx| {
                     this.next_frame = None;
@@ -81,15 +115,33 @@ impl Render for DotField {
         let depth = self.started.elapsed().as_secs_f32() * SPEED;
         let ink = palette(cx).text;
         canvas(
-            move |bounds, _, _| Frame { bounds, depth },
+            move |bounds, _, _| Frame { bounds, depth, wave },
             move |_, frame, window, _| {
+                let middle = frame.bounds.center();
+                let reach = f32::from(frame.bounds.size.width.max(frame.bounds.size.height)) * 0.75;
                 for (dot, level) in grid(frame) {
+                    let distance = (dot.center() - middle).magnitude() as f32;
+                    let light = wave_light(distance, reach, frame.wave);
+                    if light < 0.01 {
+                        paint_dot(
+                            window,
+                            dot.origin.x,
+                            dot.origin.y,
+                            dot.size.width,
+                            ink.opacity(0.07 + 0.30 * level),
+                        );
+                        continue;
+                    }
+                    // The wave grows a dot as well as lighting it, from its own middle.
+                    let level = level.max(light);
+                    let diameter = px(1.2 + 3.4 * level);
+                    let center = dot.center();
                     paint_dot(
                         window,
-                        dot.origin.x,
-                        dot.origin.y,
-                        dot.size.width,
-                        ink.opacity(0.07 + 0.30 * level),
+                        center.x - diameter / 2.,
+                        center.y - diameter / 2.,
+                        diameter,
+                        ink.opacity(0.07 + 0.45 * level),
                     );
                 }
             },
@@ -248,5 +300,22 @@ mod tests {
     fn noise_is_repeatable_and_works_left_of_zero() {
         assert_eq!(noise(1.3, -2.7, 0.4), noise(1.3, -2.7, 0.4));
         assert!((noise(-0.001, 0.5, 0.5) - noise(0.001, 0.5, 0.5)).abs() < 0.02);
+    }
+
+    #[test]
+    fn the_wave_is_a_ring_that_moves_out_and_fades() {
+        use super::wave_light;
+        // Before and after it there is nothing.
+        assert_eq!(wave_light(0., 1000., -0.1), 0.);
+        assert_eq!(wave_light(0., 1000., 1.), 0.);
+        // Early it lights the middle, later a ring further out, and weaker.
+        assert!(wave_light(0., 1000., 0.02) > wave_light(600., 1000., 0.02));
+        assert!(wave_light(600., 1000., 0.5) > wave_light(0., 1000., 0.5));
+        let peak = |progress: f32| {
+            (0..1000)
+                .map(|d| wave_light(d as f32, 1000., progress))
+                .fold(0., f32::max)
+        };
+        assert!(peak(0.8) < peak(0.2));
     }
 }
