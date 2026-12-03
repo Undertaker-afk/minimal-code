@@ -10,7 +10,7 @@ quoting old code. The Rust workspace is in crates/ (mc-* libraries; mc-frontend 
 ## Design — read first
 
 The specification is [PLAN.md](PLAN.md). Read its table of contents, then jump to the section you need:
-0 decisions (D1–D24) · 1 goals/metrics · 2 token cost model · 3 how oh-my-pi edits · 4 landscape · 5 measurements ·
+0 decisions (D1–D25) · 1 goals/metrics · 2 token cost model · 3 how oh-my-pi edits · 4 landscape · 5 measurements ·
 6 design laws · 7 tool specs · 8 Rust edit engine · 9 agent loop · 10 providers · 11 long-session context · 12 GPUI app ·
 13 evaluation · 14 roadmap · 15 risks · 16 experiments · 17 research round 2 (census, cost evidence, laws L14–L21,
 final tool inventory, Rust stack) · 18 execution · 19 safety · 20 context and knowledge · 21 workflow · 22 integration

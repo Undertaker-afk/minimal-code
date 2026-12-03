@@ -12,6 +12,9 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 4. [ ] Run the ignored sandbox tests on Linux (CI or WSL, kernel 6.7+) and macOS.
 5. [ ] Add crabpot as the stronger second backend behind `SandboxBackend` (sandbox user + WFP, one admin install).
 
+Later: remote environments, T3 Code style, over our own Nostr-based mesh (crate `mc-mesh`, `mc serve`,
+`RemoteSessionHandle`); design and acceptance in [PLAN §22.4](PLAN.md#224-remote-environments-over-a-nostr-mesh).
+
 Frontend (GPUI developer, done in `da6cc3b`): network approval prompt, sandbox and retries settings pages, sandbox
 badge, keyless providers. Still to check end to end against the live runtime.
 

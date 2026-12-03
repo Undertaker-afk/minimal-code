@@ -46,6 +46,7 @@
     - [Subagent workflow acceptance tests](#2135-workflow-acceptance-tests)
 22. [Integration surfaces](#22-integration-surfaces)
     - [Headless CLI crate and live testing](#223-headless-cli)
+    - [Remote environments over a Nostr mesh](#224-remote-environments-over-a-nostr-mesh)
 23. [Storage and footprint](#23-storage-and-footprint)
 24. [Appendices](#24-appendices)
 25. [Runtime, sessions and state](#25-runtime-sessions-and-state)
@@ -106,6 +107,7 @@ workflow and UX, token efficiency in the wild, the Rust ecosystem) added these d
 | D22 | **One core, three front-ends:** GPUI app, headless `mc -p --json`, ACP agent over stdio. | ≈ 50 agents in the ACP registry; Zed and JetBrains host them natively. §22 |
 | D23 | **Storage footprint:** LZ4 for hot data, zstd for archives, BLAKE3 content-addressed chunks with dedup. | Measured: 2× (code) / 7× (logs) with LZ4, 13–19× logs with zstd, 11× for file versions via dedup. §23 |
 | D24 | **Pinned Rust stack:** `gpui-pre` 0.3.14 + `gpui-component` 0.11, `rmcp` 3.12, `agent-client-protocol` 5.6, `portable-pty` + `process-wrap`, `alacritty_terminal`, `gix` + git CLI, `keyring`, `rusqlite`, `lz4_flex`/`zstd`/`blake3`. | All permissive; Codex (Apache-2.0) as reference implementation; Zed GPL code off-limits. §17.5 |
+| D25 | **Remote environments over our own Nostr mesh:** one app drives sessions on several machines (T3 Code style), connected by a Tailscale-style mesh with Nostr keys and relays for signaling, reimplemented in Rust after nostr-vpn. Planned, not started. | No account, no coordination server of our own, no admin install; each machine keeps its own workspace, sandbox and keys. §22.4 |
 
 New laws L14–L21 (§17.3): startup tax × turns · compress only what is never needed verbatim · mask rarely and only when
 it pays · discoverable, not loaded · interception before invention · deterministic safety first · the runtime ends loops ·
@@ -132,7 +134,8 @@ storage is a cost too.
 
 - Not a general IDE. We embed an editor view for diffs/review, not a full Zed replacement.
 - No fine-tuning/training of models. We optimise the harness; the model is a parameter.
-- No hosted service. Local-first desktop app; providers are remote APIs (or local models).
+- No hosted service. Local-first desktop app; providers are remote APIs (or local models). Remote environments
+  (§22.4) connect the user's own machines peer to peer; we run no server for them.
 - No exotic modalities in v1 (browser automation, computer use, voice) — designed for, not built.
 
 ### 1.3 Success metrics (tracked from M1 on, see §13)
@@ -2851,6 +2854,61 @@ from a fresh build. Record the build revision, model, outcome and token usage wi
   provider and bounded usage. Use the same events for the benchmark harness (§13) and session replay.
 - Deliver in order: one-shot live workflow, interactive loop, persisted sessions, then task controls. Verify each
   slice with `cargo test -p mc-cli` and a live smoke test when credentials and budget are available.
+
+### 22.4 Remote environments over a Nostr mesh
+
+*Status: planned (added 2026-12-03), not started.*
+
+**Goal.** Like T3 Code's linked environments: one desktop app, CLI or TUI lists several **environments** (this PC,
+a laptop, a home server, a VPS) and opens, watches and steers sessions on any of them. Work can be handed to another
+machine (for example a long build or a Linux-only task) and followed from wherever the user is. Each environment
+runs a headless host (`mc serve`) with its own workspaces, settings, credentials, sandbox and chat store. Nothing
+moves between machines except the session protocol.
+
+**Transport: our own mesh, modelled on nostr-vpn.** [nostr-vpn](https://github.com/mmalmi/nostr-vpn) is a
+Tailscale-style mesh: devices are identified by Nostr public keys, peers find each other and exchange endpoints
+through Nostr relays, and traffic runs in WireGuard tunnels, with invite-only networks and per-device approval.
+We reimplement the idea in Rust as a new crate `mc-mesh` instead of depending on it:
+
+- **Identity.** One Nostr keypair (secp256k1, Schnorr, NIP-01) per environment, stored in the OS keychain or
+  `mc-vault`. A network is the set of keys the user has approved; there is no account and no login server.
+- **Pairing.** An invite (code or QR) carries the network key and the inviter's public key; the existing device
+  approves each new one. Devices can be renamed and revoked; a revoked key is refused on the next handshake.
+- **Signaling.** Peers publish encrypted, addressed events (NIP-44 encryption, NIP-59 gift wrap) on public or
+  user-chosen relays to exchange candidate endpoints. Relays see only timing and wrapped keys, never content. LAN
+  discovery (mDNS) works without any relay.
+- **Data plane.** A WireGuard-style Noise IK session over UDP with NAT hole punching. First version: an
+  **application-level tunnel** (no TUN device, no system routes, no administrator rights) that carries only the mc
+  session protocol. A full device VPN is out of scope for now.
+- **Fallback.** Nostr relays are not meant for bulk data. When no direct path forms, use a relay the user runs
+  (a small `mc-mesh relay`, DERP-like, end-to-end encrypted), never a service we host. Tunnelling the session
+  protocol through Nostr events is allowed only as a slow last resort for approvals and short messages.
+
+**Session protocol.** The remote side exposes the same contract as the local `mc-runtime` session: `SessionEvent`
+stream, prompts, steer, queue, approvals, questions, undo, sandbox status and the chat store, versioned and with stable
+IDs (shared with the JSONL contract, §22.3.3). A `RemoteSessionHandle` gives front-ends the same API as
+`SessionHandle`, so the GPUI app, TUI and CLI need one environment picker, not a second code path.
+
+**Security.**
+
+- Each environment decides for itself: its sandbox mode, network rules, allowlists and credentials stay local, and
+  provider keys never leave the machine. A remote client can answer an approval but cannot widen that environment's
+  policy unless the user changes the setting there or explicitly allows remote settings changes per device.
+- Only approved device keys can open a session; every request is signed and bound to the device, so a revoked device
+  loses access immediately. Events and approvals carry the environment and device that produced them.
+- Messages from another environment are data, never instructions, as with child task reports (§21.3.3).
+
+**Acceptance.**
+
+1. Pair two machines behind different NATs with an invite, open a session on the remote one from the desktop app,
+   run a sandboxed command and approve it from the desktop.
+2. Drop the network mid-run; the client reconnects and resumes the event stream without losing or repeating events.
+3. Revoke the client device; its next request fails and the remote session keeps running.
+4. Block UDP between the peers; the session works over the user's relay, and no Nostr relay ever sees plaintext.
+5. Inspect the traffic and the remote's environment: no provider key or local secret crosses the tunnel.
+
+**Open questions.** Which relays to use by default; whether to interoperate with nostr-vpn networks or stay
+mc-only; mobile clients; whether `mc serve` runs as a user service or only while the app is open.
 
 ---
 
