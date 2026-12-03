@@ -2146,6 +2146,22 @@ answers are persisted as the narrowest rule that matches.
   guarantee level honestly: **jailed** vs **rules only**.
 - Pay-off: fewer prompts (−84 % at Anthropic) = fewer stalled turns.
 
+*Implemented (2026-12-03, crate `mc-sandbox`, [docs/sandbox.md](docs/sandbox.md)):* Tier 1 uses heel 0.10.7 (feature
+`heel`) instead of the hand-built per-OS tiers above: AppContainer on Windows, Landlock + seccomp on Linux,
+`sandbox-exec` on macOS, behind a `SandboxBackend` seam. `sandbox_mode` is `unsandboxed` (default) or `sandboxed`, per
+user/project setting and per session (`SessionOverrides.sandbox_mode`). Egress goes through heel's proxy, and every new
+destination is decided by the sandbox, not by the agent: blocked addresses (loopback, private, link-local, metadata,
+also names that resolve to them) > user deny list > allow list (`DEFAULT_NETWORK_ALLOW` + user) > ask the user
+(`ApprovalKind::Network`, answers allow/deny once/always). No answer within `network_ask_timeout_secs` (120) denies.
+If the sandbox cannot start, `run` fails with the reason; it never falls back to unsandboxed. `SandboxStatus` reports
+`jailed` only while the OS sandbox actually runs, otherwise `rules_only`. Observed deviations from this section:
+Schannel TLS (cargo, curl) works through the proxy on Windows 11 build 26200; PowerShell and Git Bash do not start in
+the AppContainer, so commands run through `cmd.exe`.
+*Open:* the Windows proxy's loopback exemption probably needs administrator rights (not tested unelevated); that
+exemption also lets sandboxed commands reach any `127.0.0.1` port directly; goal mode's verify command runs
+unsandboxed; Linux and macOS compile but were never run; Tier 2 (crabpot: sandbox user + WFP, one admin install) is
+not built.
+
 ### 19.4 Optional auto-approval classifier (`auto` mode)
 
 Two stages: a fast yes/no that errs toward blocking, then reasoning only on flagged actions with a cached prompt. It
@@ -2761,6 +2777,15 @@ uncommitted change. Keep the contracts platform neutral and expose them through 
    `Session::submit` exposes bounded attachment turns through `mc-runtime`. Structured questions and checklist
    events are implemented (`ask` / `QuestionAsked` / `answer_question`, `plan` / `ChecklistChanged`). Live task
    history events remain deferred.
+8. **Approvals with reasons, retries and the sandbox (done 2026-12-02/03).** `run` takes an optional `why`, carried
+   as `reason: Option<String>` on `ApprovalRequest` / `ApprovalPrompt`. Approval prompts have a `kind`:
+   `ApprovalKind::Command` or `ApprovalKind::Network(NetworkTarget { host, port })`. Provider retries follow
+   `mc_settings::RetryPolicy` (global and per provider via `RetryPolicyOverrides`) and emit
+   `AgentEvent::Retrying { attempt, max_retries, delay_ms, reason }` ([docs/retry-settings.md](docs/retry-settings.md)).
+   `Session::sandbox()` exposes `SandboxControl` for the sandboxed/unsandboxed choice and `SandboxStatus`
+   ([docs/sandbox.md](docs/sandbox.md)). Status changes emit no event, so a client polls it.
+   Desktop work owned by the frontend: a Retries settings tab, a sandboxed/unsandboxed selector, the network approval
+   prompt with four answers, and a jailed / rules-only badge.
 
 ### 22.2 ACP agent
 
@@ -4539,6 +4564,11 @@ Keep editing anchored to verified content. Separate indexing, presentation and a
 
 **Acceptance.** Disconnect after a tool result and assert it is not executed twice.
 
+*Status (2026-12-02):* `mc_settings::RetryPolicy` retries HTTP 408, 429 and 5xx, and, when
+`retry_on_network_errors` is on, timeouts and connection errors, with exponential backoff, optional jitter and
+`Retry-After` (capped by `max_retry_after_ms`). Each provider can override the global policy. Every wait emits
+`AgentEvent::Retrying`. Open: model fallbacks, deadlines and the disconnect-after-tool-result acceptance fixture.
+
 ### 28.4 Model changes
 
 **Contract.** Preserve user-visible history, tool results and accumulated usage when a model changes between turns.
@@ -4605,6 +4635,11 @@ Keep editing anchored to verified content. Separate indexing, presentation and a
 
 **Acceptance.** Modify one parameter after approval and verify a fresh decision is required.
 
+*Status (2026-12-03):* command approvals carry the model's stated reason (`run.why` → `reason`) and can be edited
+and remembered per session or project. Network approvals (`ApprovalKind::Network`) are decided by the sandbox and
+remembered in its grants; the sandbox writes an audit log of host, port and verdict. Grant binding to revision and
+expiry is open.
+
 ### 29.2 Process isolation
 
 **Contract.** Enforce workspace and process boundaries for generic development jobs.
@@ -4612,6 +4647,11 @@ Keep editing anchored to verified content. Separate indexing, presentation and a
 **Boundary.** Report each available platform guarantee and withhold child shell execution when its required isolation is unavailable.
 
 **Acceptance.** Use benign fixtures for permitted reads, denied paths and descendant cleanup.
+
+*Status (2026-12-03):* see §19.3. The `run` tool runs inside `mc-sandbox` in sandboxed mode and reports `jailed` or
+`rules_only` honestly; ignored integration tests cover allowed and denied hosts, the metadata address, direct
+connections, `git status`, a cargo fetch and host loopback on Windows. Open: non-admin Windows, Linux and macOS
+runs, loopback port blocking, sandboxing goal-mode verify, and descendant-cleanup fixtures.
 
 ### 29.3 Build environment
 

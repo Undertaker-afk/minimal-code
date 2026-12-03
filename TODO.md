@@ -3,6 +3,18 @@
 Scope is the current main checkout, including local changes. Checked items have implementation evidence.
 Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) for design and acceptance criteria.
 
+## Next up (queued 2026-12-03, in this order)
+
+1. [ ] Test sandboxed mode on Windows without administrator rights; if heel's proxy cannot start, decide how
+   sandboxed mode behaves for normal users ([sandbox](docs/sandbox.md), PLAN §19.3).
+2. [ ] Block the host's loopback (`127.0.0.1:<any port>`) from sandboxed commands by default and allow chosen ports.
+3. [ ] Run goal mode's verify command through the same sandbox as `run` ([goal](crates/mc-runtime/src/goal.rs)).
+4. [ ] Run the ignored sandbox tests on Linux (CI or WSL, kernel 6.7+) and macOS.
+5. [ ] Add crabpot as the stronger second backend behind `SandboxBackend` (sandbox user + WFP, one admin install).
+
+Frontend (GPUI developer, done in `da6cc3b`): network approval prompt, sandbox and retries settings pages, sandbox
+badge, keyless providers. Still to check end to end against the live runtime.
+
 ## CLI and live testing
 
 - [X] Build a standalone `mc` binary from `mc-cli` without linking GPUI ([manifest](crates/mc-cli/Cargo.toml)).
@@ -64,8 +76,12 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 - [X] Capture bounded output and shape developer command results ([run](crates/mc-tools/src/run.rs)).
 - [X] Anchor compiler source rows that match the workspace file ([diagnostics](crates/mc-tools/src/diagnostics.rs)).
 - [X] Gate CLI shell commands on an explicit exact-command allowlist.
-- [ ] Implement brokered approvals and scoped environment, filesystem and egress controls.
-- [ ] Require verified OS isolation for child shell execution and protect parent and shared Git state.
+- [X] Carry the model's reason for a command into the approval prompt (`run.why` → `ApprovalRequest.reason`) ([run](crates/mc-tools/src/run.rs), [approval](crates/mc-runtime/src/approval.rs)).
+- [X] Run `run` inside an OS sandbox in sandboxed mode (heel: AppContainer, Landlock + seccomp, `sandbox-exec`), with no unsandboxed fallback and an honest jailed / rules-only status ([mc-sandbox](crates/mc-sandbox), [docs](docs/sandbox.md)).
+- [X] Enforce network allow/deny in the sandbox's egress proxy, ask the user for unknown hosts (`ApprovalKind::Network`) and remember the answer ([policy](crates/mc-sandbox/src/policy.rs), [grants](crates/mc-sandbox/src/grants.rs)).
+- [X] Add `sandbox_mode`, network allow/deny lists and the ask timeout to settings, with a per-session override ([settings](crates/mc-settings/src/settings.rs)).
+- [ ] Implement brokered approvals and scoped environment, filesystem and egress controls. *Partial:* egress is enforced by `mc-sandbox`; environment and filesystem scoping inside the sandbox are partly done (private cargo home and target, MSVC variables passed through).
+- [ ] Require verified OS isolation for child shell execution and protect parent and shared Git state. *Partial:* sandboxed mode refuses to run without the sandbox; the default mode is still unsandboxed.
 - [ ] Add durable shell-output spills and checkpoint shell-side workspace changes.
 - [ ] Implement platform-specific sandbox acceptance tests, including process cancellation and cleanup.
 
@@ -77,6 +93,10 @@ Work in delegate branches stays open until integrated. See [PLAN.md](PLAN.md) fo
 - [X] Classify tool effects and schedule safe concurrent reads ([scheduler](crates/mc-agent/src/scheduler.rs)).
 - [X] Canonicalize tool schemas for stable request definitions ([registry](crates/mc-agent/src/registry.rs)).
 - [X] Stream Anthropic, OpenAI Responses and OpenAI-compatible requests and preserve multi-turn tool history ([providers](crates/mc-llm/src/lib.rs)).
+- [X] Configure several providers at once, select models as `provider/model`, and support keyless providers (`auth = "none"`) ([provider](crates/mc-runtime/src/provider.rs)).
+- [X] Discover models from OpenAI-compatible `/models` endpoints, opt-in, with a 24-hour cache and Models.dev metadata ([discovery](crates/mc-runtime/src/discovery.rs)).
+- [X] Retry 408, 429, 5xx and network errors with a configurable global and per-provider `RetryPolicy`, `Retry-After` support and `AgentEvent::Retrying` ([retry docs](docs/retry-settings.md)).
+- [ ] Add model fallbacks and deadlines to retries, and the disconnect-after-tool-result fixture (PLAN §28.3).
 - [X] Implement model metadata, token estimates and ledger types ([tokens](crates/mc-tokens/src/lib.rs)).
 - [ ] Wire persistent usage and replay into the CLI and GPUI.
 - [X] Append token ledger events through the file sink ([ledger](crates/mc-agent/src/ledger.rs)).
