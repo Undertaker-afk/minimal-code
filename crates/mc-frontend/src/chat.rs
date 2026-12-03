@@ -7,8 +7,9 @@
 use crate::changes::ChangedFile;
 use crate::run::{ToolKind, is_running, split_path, summary};
 use mc_runtime::{
-    AgentEvent, ApprovalDecision, ApprovalId, ApprovalOutcome, ApprovalPrompt, ChatView, DisplayRow, FinishReason,
-    Mode, ResultOrigin, RunState, RunSummary, Session, SessionEvent, UserKind,
+    AgentEvent, ApprovalDecision, ApprovalId, ApprovalKind, ApprovalOutcome, ApprovalPrompt, ChatView, DisplayRow,
+    FinishReason, Mode, NetworkAnswer, NetworkTarget, ResultOrigin, RunState, RunSummary, Session, SessionEvent,
+    UserKind,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -88,6 +89,9 @@ pub struct Chat {
     pub stored: Option<String>,
     /// Answers given so far to a request with several questions.
     pub answers: Option<(mc_runtime::QuestionId, Vec<String>)>,
+    /// Approvals that ask for network access instead of a command, with their
+    /// destination. The transcript's prompt does not carry the kind.
+    pub network: HashMap<ApprovalId, NetworkTarget>,
     /// When the chat was created or got its newest row.
     pub updated: SystemTime,
 }
@@ -114,6 +118,7 @@ impl Chat {
             busy: false,
             stored: None,
             answers: None,
+            network: HashMap::new(),
         }
     }
 
@@ -142,6 +147,11 @@ impl Chat {
     pub fn apply(&mut self, event: &SessionEvent) {
         let before = self.view.rows.len();
         mc_runtime::apply(&mut self.view, event);
+        if let SessionEvent::ApprovalRequested(request) = event
+            && let ApprovalKind::Network(target) = &request.kind
+        {
+            self.network.insert(request.id, target.clone());
+        }
         if let SessionEvent::ChatTitled { title, .. } = event
             && !title.is_empty()
         {
@@ -543,6 +553,30 @@ impl Chats {
         false
     }
 
+    /// Answers a network approval: once or always, allow or deny. "Always"
+    /// writes the host to the saved allow or deny list.
+    pub fn answer_network(&mut self, id: ChatId, approval: ApprovalId, answer: NetworkAnswer) -> bool {
+        if self.active == Some(id)
+            && let Some(chat) = self.active_mut()
+            && chat.is_running()
+        {
+            return match &chat.session {
+                Some(session) => chat.view.approval(approval).is_some_and(|prompt| {
+                    prompt.outcome.is_none() && session.respond_approval(prompt.run, approval, answer).is_ok()
+                }),
+                None => {
+                    let decision = if answer.allows() {
+                        ApprovalDecision::Allow
+                    } else {
+                        ApprovalDecision::Deny
+                    };
+                    chat.answer_locally(approval, decision)
+                }
+            };
+        }
+        false
+    }
+
     pub fn toggle_tool(&mut self, id: ChatId, call_id: &str) -> bool {
         if self.active == Some(id)
             && let Some(chat) = self.active_mut()
@@ -901,6 +935,26 @@ mod tests {
         assert_eq!(chat.view.approval(1).unwrap().outcome, Some(ApprovalOutcome::Cancelled));
         assert_eq!(chat.view.tool("shared-call-id").unwrap().state, ToolRowState::Failed);
         assert!(!chats.answer_approval(id, 1, ApprovalDecision::Allow));
+    }
+
+    #[test]
+    fn a_network_approval_keeps_its_host_and_takes_one_network_answer() {
+        use mc_runtime::NetworkAnswer;
+        let chat = crate::mock::Mock::new("net", None)
+            .user("build")
+            .start()
+            .network_approval("call", "cargo build", "example.org", 443, ".")
+            .chat();
+        let mut chats = Chats::with(vec![chat]);
+        let id = chats.active_id().unwrap();
+        let target = chats.active().unwrap().network.get(&1).cloned().unwrap();
+        assert_eq!((target.host.as_str(), target.port), ("example.org", 443));
+        assert!(chats.answer_network(id, 1, NetworkAnswer::DenyAlways));
+        assert!(!chats.answer_network(id, 1, NetworkAnswer::AllowOnce));
+        assert_eq!(
+            chats.active().unwrap().view.approval(1).unwrap().outcome,
+            Some(ApprovalOutcome::Denied)
+        );
     }
 
     #[test]

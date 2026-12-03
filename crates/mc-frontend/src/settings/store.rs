@@ -1,4 +1,6 @@
-use mc_runtime::{CredentialStatus, RuntimeSettings, SecretString, Settings};
+use mc_runtime::{
+    CredentialStatus, DiscoveryPolicy, ModelRegistry, RuntimeSettings, SecretString, Settings, SettingsProviderAuth,
+};
 
 /// UI-free connection state. Never holds the secret.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -6,6 +8,8 @@ pub(crate) struct Connection {
     pub(crate) base_url: String,
     pub(crate) model: String,
     pub(crate) key: KeyState,
+    /// The provider needs no key; none is ever sent (Kilo's free models, a local server).
+    pub(crate) keyless: bool,
 }
 
 /// Key state shown in the UI.
@@ -44,7 +48,13 @@ pub(crate) fn load(rt: &RuntimeSettings) -> Result<Connection, String> {
         },
     };
 
-    Ok(Connection { base_url, model, key })
+    let keyless = def.auth == SettingsProviderAuth::None;
+    Ok(Connection {
+        base_url,
+        model,
+        key,
+        keyless,
+    })
 }
 
 pub(crate) fn save(rt: &RuntimeSettings, base_url: &str, model: &str, key: KeyChange) -> Result<Connection, String> {
@@ -98,6 +108,65 @@ pub(crate) fn save(rt: &RuntimeSettings, base_url: &str, model: &str, key: KeyCh
     }
 
     load(rt)
+}
+
+/// Saves whether the provider needs a key. A saved key stays in the keychain,
+/// unused, so switching back does not lose it.
+pub(crate) fn set_keyless(rt: &RuntimeSettings, keyless: bool) -> Result<Connection, String> {
+    let settings = rt.load().map_err(err_string)?;
+    let provider_id = provider_id(&settings);
+    rt.update(settings.revision, move |s: &mut Settings| {
+        s.general.default_provider = Some(provider_id.clone());
+        s.providers.entry(provider_id.clone()).or_default().auth = if keyless {
+            SettingsProviderAuth::None
+        } else {
+            SettingsProviderAuth::Key
+        };
+        Ok(())
+    })
+    .map_err(err_string)?;
+    load(rt)
+}
+
+/// The models the saved provider offers, from its `/models` list merged with
+/// Models.dev, newest first by id. Falls back to a cached list when offline.
+pub(crate) async fn model_ids(rt: &RuntimeSettings) -> Result<Vec<String>, String> {
+    let settings = rt.load().map_err(err_string)?;
+    let provider_id = provider_id(&settings);
+    let Some(def) = settings.providers.get(&provider_id) else {
+        return Err("Save a base URL first.".into());
+    };
+    let Some(base_url) = def.base_url.clone() else {
+        return Err("Save a base URL first.".into());
+    };
+    let key = match def.auth {
+        SettingsProviderAuth::None => None,
+        SettingsProviderAuth::Key => rt.provider_api_key(&provider_id).map_err(err_string)?,
+    };
+    let policy = DiscoveryPolicy {
+        enabled: true,
+        refresh: true,
+        ..DiscoveryPolicy::offline()
+    };
+    let models = mc_runtime::discover_models(
+        &provider_id,
+        &base_url,
+        key.as_ref().map(SecretString::expose),
+        match def.auth {
+            SettingsProviderAuth::None => mc_runtime::RegistryProviderAuth::None,
+            SettingsProviderAuth::Key => mc_runtime::RegistryProviderAuth::Key,
+        },
+        &ModelRegistry::default(),
+        &policy,
+    )
+    .await;
+    let mut ids: Vec<String> = models.into_iter().map(|model| model.model_id).collect();
+    ids.sort();
+    ids.dedup();
+    if ids.is_empty() {
+        return Err("The provider listed no models.".into());
+    }
+    Ok(ids)
 }
 
 fn provider_id(settings: &Settings) -> String {
@@ -263,6 +332,18 @@ mod tests {
         let conn = load(&rt).unwrap();
         assert_eq!(conn.base_url, "");
         assert_eq!(conn.model, "");
+    }
+
+    #[test]
+    fn keyless_is_saved_and_read_back_and_keeps_the_url() {
+        let dir = TempDir::new().unwrap();
+        let rt = runtime(&dir);
+        save(&rt, "https://api.kilo.ai/api/gateway", "m", KeyChange::Keep).unwrap();
+        assert!(!load(&rt).unwrap().keyless);
+        let connection = set_keyless(&rt, true).unwrap();
+        assert!(connection.keyless);
+        assert_eq!(connection.base_url, "https://api.kilo.ai/api/gateway");
+        assert!(!set_keyless(&rt, false).unwrap().keyless);
     }
 
     #[test]

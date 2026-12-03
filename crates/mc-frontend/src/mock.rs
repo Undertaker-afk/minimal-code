@@ -121,6 +121,27 @@ impl Mock {
             .state(RunState::AwaitingApproval)
     }
 
+    /// A sandboxed command that wants to reach a host that is on no list.
+    pub(crate) fn network_approval(mut self, id: &str, command: &str, host: &str, port: u16, folder: &str) -> Self {
+        self.approvals += 1;
+        let request = ApprovalRequest {
+            kind: mc_runtime::ApprovalKind::Network(mc_runtime::NetworkTarget {
+                host: host.to_owned(),
+                port,
+            }),
+            id: self.approvals,
+            run: self.run,
+            call_id: id.to_owned(),
+            command: command.to_owned(),
+            reason: Some(format!("network access to {host}:{port}")),
+            cwd: PathBuf::from(folder),
+        };
+        let arguments = serde_json::json!({ "cmd": command }).to_string();
+        self.call(id, "run", &arguments)
+            .event(SessionEvent::ApprovalRequested(request))
+            .state(RunState::AwaitingApproval)
+    }
+
     pub(crate) fn finish(self, reason: FinishReason) -> Self {
         let state = match reason {
             FinishReason::Done => RunState::Finished,
@@ -258,6 +279,21 @@ pub fn chats() -> Chats {
                     "cargo test --test commands -- --nocapture",
                     "projects/parser",
                     Some("Runs the command tests to check the parser fix."),
+                )
+        .chat()
+        ,
+        Mock::new(
+            "Network access",
+            Some("projects/parser"),
+        )
+                .user("Add serde and build again.")
+                .start()
+                .network_approval(
+                    "fetch-crates",
+                    "cargo build",
+                    "static.crates-mirror.example",
+                    443,
+                    "projects/parser",
                 )
         .chat()
         ,

@@ -626,29 +626,63 @@ impl App {
                         .child(chat.title.clone()),
                 )
         };
-        div()
+        // Polled: the sandbox reports no events, and its state changes with the first command.
+        let sandbox = chat
+            .session
+            .as_ref()
+            .and_then(|session| session.sandbox())
+            .map(|control| control.status());
+        let header = div()
             .flex()
             .flex_shrink_0()
             .items_center()
             .h(px(crate::theme::control::HEADER))
             .px(px(space::S4))
             .gap(px(space::S2))
-            .border_b_1()
-            .border_color(colors.raised)
             .child(path)
             .child(div().flex_1())
             .children(self.run_state(chat, cx))
+            .children(sandbox.as_ref().map(|status| sandbox_badge(status, colors)));
+        // A sandbox that could not start fails every command: said in full, never hidden.
+        let failure = sandbox.and_then(|status| match status.state {
+            mc_runtime::SandboxState::Failed(reason) => Some(reason),
+            _ => None,
+        });
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(colors.raised)
+            .child(header)
+            .children(failure.map(|reason| {
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(space::S2))
+                    .px(px(space::S4))
+                    .pb(px(space::S3))
+                    .text_size(px(text::SM))
+                    .text_color(colors.danger)
+                    .child(Icon::new(IconName::CircleX).size(px(crate::theme::control::ICON)).flex_shrink_0())
+                    .child(div().min_w_0().child(format!(
+                        "The sandbox could not start, so commands fail: {reason} On Windows it may need administrator rights. Settings > Sandbox can switch it off."
+                    )))
+            }))
     }
 
     /// Where the open chat's run stands, at the right of its header: whether
     /// it waits for the person, works, or failed. Nothing while it is idle.
     fn run_state(&self, chat: &chat::Chat, cx: &mut Context<Self>) -> Option<Div> {
         let colors = palette(cx);
-        let (label, strong, dot) = match self.shown_status(chat)? {
-            ChatStatus::WaitingForApproval => ("Waiting for you", true, colors.warning),
-            ChatStatus::Running => ("Working", false, colors.text_muted),
-            ChatStatus::Failed => ("Failed", true, colors.danger),
+        let retry = chat.view.retrying.as_ref().map(retry_label);
+        let (label, strong, dot) = match (self.shown_status(chat)?, retry) {
+            (ChatStatus::WaitingForApproval, _) => ("Waiting for you".into(), true, colors.warning),
+            (ChatStatus::Running, Some(retry)) => (retry, true, colors.warning),
+            (ChatStatus::Running, None) => ("Working".into(), false, colors.text_muted),
+            (ChatStatus::Failed, _) => ("Failed".into(), true, colors.danger),
         };
+        let label: String = label;
         Some(
             div()
                 .flex()
@@ -869,9 +903,44 @@ fn main() {
     });
 }
 
+/// The run's state while a model request waits to be sent again.
+fn retry_label(notice: &mc_runtime::RetryNotice) -> String {
+    let seconds = notice.delay_ms.div_ceil(1000);
+    format!(
+        "Retrying in {seconds} s · {} · {} of {}",
+        notice.reason, notice.attempt, notice.max_retries
+    )
+}
+
+/// What really confines the chat's commands: "Jailed" only while the system
+/// sandbox runs, otherwise "Rules only".
+fn sandbox_badge(status: &mc_runtime::SandboxStatus, colors: &theme::Palette) -> Div {
+    let sandboxed = status.mode == mc_runtime::SandboxMode::Sandboxed;
+    let (label, dot) = match (status.guarantee, &status.state) {
+        (mc_runtime::Guarantee::Jailed, _) => ("Jailed", colors.success),
+        (_, mc_runtime::SandboxState::Failed(_)) => ("Rules only", colors.danger),
+        // Sandboxed, but it starts with the first command.
+        _ if sandboxed => ("Rules only", colors.warning),
+        _ => ("Rules only", colors.text_muted),
+    };
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(space::S2))
+        .h(px(28.))
+        .px(px(space::S3))
+        .rounded_full()
+        .bg(colors.raised)
+        .text_size(px(text::XS))
+        .text_color(colors.text_muted)
+        .child(div().size(px(6.)).rounded_full().bg(dot))
+        .child(label)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::match_ranges;
+    use super::{match_ranges, retry_label};
 
     fn found(text: &str, query: &str) -> Vec<(usize, usize)> {
         match_ranges(text, query)
@@ -890,5 +959,16 @@ mod tests {
         assert_eq!(found("İ", "i"), [(0, 2)]);
         assert!(match_ranges("Parser", "").is_empty());
         assert!(match_ranges("ab", "abc").is_empty());
+    }
+
+    #[test]
+    fn a_retry_reads_as_its_wait_reason_and_count() {
+        let notice = mc_runtime::RetryNotice {
+            attempt: 2,
+            max_retries: 3,
+            delay_ms: 1_200,
+            reason: "HTTP 429".into(),
+        };
+        assert_eq!(retry_label(&notice), "Retrying in 2 s · HTTP 429 · 2 of 3");
     }
 }

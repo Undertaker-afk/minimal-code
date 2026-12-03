@@ -1,6 +1,7 @@
 #![allow(clippy::type_complexity)]
 //! Settings for the current run. Provider values are only applied on Save.
 
+mod advanced;
 mod catalog;
 mod logos;
 mod status;
@@ -34,6 +35,7 @@ const CATALOG_MODEL: &str = "Model";
 const BASE_URL: &str = "Provider base URL";
 const API_KEY: &str = "API key";
 const MODEL: &str = "Model name";
+const AUTH: &str = "Authentication";
 const THEME_SECTION: &str = "Color theme";
 const PROVIDER_SECTION: &str = "Provider connection";
 const STATUS: &str = "Connection status";
@@ -57,6 +59,7 @@ pub(crate) struct Settings {
     base_url: String,
     model: String,
     key: store::KeyState,
+    keyless: bool,
 }
 
 impl From<store::Connection> for Settings {
@@ -65,6 +68,7 @@ impl From<store::Connection> for Settings {
             base_url: connection.base_url,
             model: connection.model,
             key: connection.key,
+            keyless: connection.keyless,
         }
     }
 }
@@ -126,16 +130,26 @@ enum Category {
     Appearance,
     Chat,
     Providers,
+    Sandbox,
+    Retries,
 }
 
 impl Category {
-    const ALL: [Self; 3] = [Self::Appearance, Self::Chat, Self::Providers];
+    const ALL: [Self; 5] = [
+        Self::Appearance,
+        Self::Chat,
+        Self::Providers,
+        Self::Sandbox,
+        Self::Retries,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
             Self::Chat => "Chat",
             Self::Providers => "Providers",
+            Self::Sandbox => "Sandbox",
+            Self::Retries => "Retries",
         }
     }
 
@@ -144,6 +158,8 @@ impl Category {
             Self::Appearance => IconName::Palette,
             Self::Chat => IconName::ArrowUp,
             Self::Providers => IconName::Bot,
+            Self::Sandbox => IconName::SquareTerminal,
+            Self::Retries => IconName::RotateCw,
         }
     }
 
@@ -158,12 +174,23 @@ impl Category {
                 PROVIDER,
                 CATALOG_MODEL,
                 BASE_URL,
+                AUTH,
                 API_KEY,
                 MODEL,
                 STATUS,
             ],
+            Self::Sandbox => &[
+                advanced::SANDBOX_SECTION,
+                advanced::RUN_COMMANDS,
+                advanced::NETWORK_SECTION,
+                advanced::ALLOWED,
+                advanced::BLOCKED,
+                advanced::ASK_TIMEOUT,
+            ],
+            Self::Retries => &[advanced::RETRY_SECTION],
         };
         titles.iter().any(|title| self.shows(query, title))
+            || self == Self::Retries && advanced::RETRY_TITLES.iter().any(|title| self.shows(query, title))
             || self == Self::Chat && SendKey::ALL.iter().any(|key| self.shows(query, &key.label()))
     }
 
@@ -173,6 +200,8 @@ impl Category {
             Self::Appearance => THEME_SECTION,
             Self::Chat => CHAT_SECTION,
             Self::Providers => PROVIDER_SECTION,
+            Self::Sandbox => advanced::SANDBOX_SECTION,
+            Self::Retries => advanced::RETRY_SECTION,
         };
         [self.label(), heading, title]
             .iter()
@@ -250,6 +279,11 @@ struct SettingsView {
     pick: Option<Pick>,
     /// A typed key was cleared because another provider was picked.
     key_cleared: bool,
+    /// The Sandbox and Retries fields, once one of those pages opened.
+    advanced: Option<advanced::Advanced>,
+    /// The provider's model list, once asked for: ids, or why there are none.
+    models: Option<Result<Vec<String>, String>>,
+    loading_models: bool,
 }
 
 impl SettingsView {
@@ -447,6 +481,7 @@ impl SettingsView {
                 base_url,
                 model,
                 key: store::KeyState::None,
+                keyless: false,
             };
             self.saved(settings, window, cx);
             return;
@@ -917,7 +952,9 @@ impl SettingsView {
         let url_changed =
             self.base_url.read(cx).value().trim().trim_end_matches('/') != saved.base_url.trim_end_matches('/');
         let key_typed = !self.api_key.read(cx).value().trim().is_empty();
+        let keyless = saved.keyless;
         let key_note: SharedString = match &saved.key {
+            _ if keyless => "This provider needs no key; none is sent.".into(),
             _ if key_typed => "Replaces the key when you save.".into(),
             store::KeyState::Unavailable(reason) => format!("The system keychain is unavailable: {reason}").into(),
             store::KeyState::Saved if self.removal_marked => "The key will be removed when you save.".into(),
@@ -939,6 +976,11 @@ impl SettingsView {
                 input(BASE_URL, &self.base_url, colors)
                     .content_type(InputContentType::Url)
                     .into_any_element(),
+            ),
+            (
+                AUTH,
+                "Some providers, like Kilo's free models or a local server, need no key.".into(),
+                self.auth_buttons(keyless, cx).into_any_element(),
             ),
             (
                 API_KEY,
@@ -994,7 +1036,7 @@ impl SettingsView {
             (
                 MODEL,
                 "The model identifier used by your provider.".into(),
-                input(MODEL, &self.model, colors).into_any_element(),
+                self.model_field(cx).into_any_element(),
             ),
         ]);
         rows.push(self.status_row(cx));
@@ -1016,6 +1058,141 @@ impl SettingsView {
                 colors,
             )))
             .child(card)
+    }
+}
+
+impl SettingsView {
+    /// API key or none, saved at once like the theme.
+    fn auth_buttons(&self, keyless: bool, cx: &mut Context<Self>) -> Div {
+        let demo = self.app.read(cx).settings_store.is_none();
+        div()
+            .flex()
+            .gap(px(space::S2))
+            .children([(false, "API key"), (true, "No key")].map(|(value, label)| {
+                let button = Button::new(label);
+                let button = if value == keyless {
+                    button.primary()
+                } else {
+                    button.outline()
+                };
+                button
+                    .toggled(value == keyless)
+                    .h(px(control::ROW))
+                    .px(px(space::S3))
+                    .label(label)
+                    .disabled(demo || self.saving)
+                    .on_click(cx.listener(move |this, _, _, cx| this.save_keyless(value, cx)))
+            }))
+    }
+
+    fn save_keyless(&mut self, keyless: bool, cx: &mut Context<Self>) {
+        let Some(settings_store) = self.app.read(cx).settings_store.clone() else {
+            return;
+        };
+        let task = cx.background_spawn(async move { store::set_keyless(&settings_store, keyless) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(connection) => {
+                        this.app.update(cx, |app, _| app.settings.keyless = connection.keyless);
+                        status::reset(cx);
+                    }
+                    Err(message) => this.error = Some(format!("Could not save: {message}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The model field, and below it the models the saved provider lists.
+    fn model_field(&self, cx: &mut Context<Self>) -> Div {
+        let colors = palette(cx);
+        let demo = self.app.read(cx).settings_store.is_none();
+        let list = match &self.models {
+            Some(Ok(ids)) => Some(
+                div()
+                    .id("provider-models")
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(space::S1))
+                    .children(ids.iter().take(200).enumerate().map(|(index, id)| {
+                        let id = id.clone();
+                        Button::new(("provider-model", index))
+                            .ghost()
+                            .h(px(28.))
+                            .px(px(space::S2))
+                            .text_size(px(text::XS))
+                            .label(id.clone())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.model
+                                    .update(cx, |state, cx| state.set_value(id.clone(), window, cx));
+                                cx.notify();
+                            }))
+                    }))
+                    .into_any_element(),
+            ),
+            Some(Err(message)) => Some(caption(message.clone(), colors).into_any_element()),
+            None => None,
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(space::S2))
+            .child(input(MODEL, &self.model, colors))
+            .child(
+                div().flex().justify_end().child(
+                    Button::new("load-models")
+                        .outline()
+                        .h(px(control::ROW))
+                        .icon(IconName::RefreshCw)
+                        .label(if self.loading_models {
+                            "Loading…"
+                        } else {
+                            "Load models"
+                        })
+                        .tooltip("Lists the models of the saved provider")
+                        .disabled(demo || self.loading_models)
+                        .on_click(cx.listener(|this, _, _, cx| this.load_models(cx))),
+                ),
+            )
+            .children(list)
+    }
+
+    fn load_models(&mut self, cx: &mut Context<Self>) {
+        let Some(settings_store) = self.app.read(cx).settings_store.clone() else {
+            return;
+        };
+        let task = match crate::session_bridge::runtime(cx) {
+            // On its own thread: the keychain blocks.
+            Ok(runtime) => {
+                let handle = runtime.handle().clone();
+                runtime
+                    .handle()
+                    .spawn_blocking(move || handle.block_on(store::model_ids(&settings_store)))
+            }
+            Err(_) => {
+                self.models = Some(Err("The list could not be loaded.".into()));
+                cx.notify();
+                return;
+            }
+        };
+        self.loading_models = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = task
+                .await
+                .unwrap_or_else(|_| Err("The list could not be loaded.".into()));
+            let _ = this.update(cx, |this, cx| {
+                this.loading_models = false;
+                this.models = Some(result);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -1123,12 +1300,17 @@ impl Render for SettingsView {
                 });
             }
         }
+        if matches!(active, Some(Category::Sandbox | Category::Retries)) {
+            self.ensure_advanced(window, cx);
+        }
         let dirty = self.is_dirty(cx);
         let narrow = dialog_size(window).width - px(SETTINGS_NAV_WIDTH) < px(SETTINGS_STACK_BELOW);
         let content = match active {
             Some(Category::Appearance) => self.appearance(narrow, cx),
             Some(Category::Chat) => self.chat(narrow, cx),
             Some(Category::Providers) => self.providers(&query, narrow, cx),
+            Some(Category::Sandbox) => self.sandbox_page(narrow, cx),
+            Some(Category::Retries) => self.retries_page(narrow, cx),
             None => caption("No matching settings.", colors),
         };
         let breadcrumb = div()
@@ -1286,6 +1468,9 @@ impl App {
                 model_select: None,
                 pick: None,
                 key_cleared: false,
+                advanced: None,
+                models: None,
+                loading_models: false,
             }
         });
         let needs_focus = Cell::new(true);
@@ -1348,6 +1533,7 @@ mod tests {
             base_url: "https://a".to_string(),
             model: "m".to_string(),
             key: super::store::KeyState::None,
+            keyless: false,
         };
         assert!(!saved.differs_from("https://a/ ", "", " m ", false));
         assert!(saved.differs_from("https://b", "", "m", false));
