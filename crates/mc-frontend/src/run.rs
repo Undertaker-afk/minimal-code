@@ -64,8 +64,8 @@ impl ToolKind {
 
     pub fn running(self) -> (&'static str, Activity) {
         match self {
-            Self::Read => ("Reading", Activity::Searching),
-            Self::Run => ("Running", Activity::Thinking),
+            Self::Read => ("Reading", Activity::Reading),
+            Self::Run => ("Running", Activity::Running),
             Self::Edit => ("Editing", Activity::Editing),
             Self::Search => ("Searching", Activity::Searching),
             Self::Delegate => ("Delegating", Activity::Subagent),

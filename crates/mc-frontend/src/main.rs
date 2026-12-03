@@ -591,7 +591,7 @@ impl App {
 
     /// The open chat's header, at the top of its page: the chat as a path (its
     /// project, then its title) and where its run stands.
-    pub(crate) fn chat_header(&self, chat: &chat::Chat, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn chat_header(&self, chat: &chat::Chat, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let colors = palette(cx);
         let path = {
             let project = chat.project_folder.as_ref().map(|path| {
@@ -641,7 +641,7 @@ impl App {
             .gap(px(space::S2))
             .child(path)
             .child(div().flex_1())
-            .children(self.run_state(chat, cx))
+            .children(self.run_state(chat, window, cx))
             .children(sandbox.as_ref().map(|status| sandbox_badge(status, colors)));
         // A sandbox that could not start fails every command: said in full, never hidden.
         let failure = sandbox.and_then(|status| match status.state {
@@ -673,16 +673,36 @@ impl App {
 
     /// Where the open chat's run stands, at the right of its header: whether
     /// it waits for the person, works, or failed. Nothing while it is idle.
-    fn run_state(&self, chat: &chat::Chat, cx: &mut Context<Self>) -> Option<Div> {
+    fn run_state(&self, chat: &chat::Chat, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        use crate::activity::Activity;
         let colors = palette(cx);
         let retry = chat.view.retrying.as_ref().map(retry_label);
-        let (label, strong, dot) = match (self.shown_status(chat)?, retry) {
-            (ChatStatus::WaitingForApproval, _) => ("Waiting for you".into(), true, colors.warning),
-            (ChatStatus::Running, Some(retry)) => (retry, true, colors.warning),
-            (ChatStatus::Running, None) => ("Working".into(), false, colors.text_muted),
-            (ChatStatus::Failed, _) => ("Failed".into(), true, colors.danger),
+        // A figure from the same dot grid as the tool steps; a failure keeps its plain dot.
+        let (label, strong, ink, figure): (String, bool, Hsla, Option<Activity>) =
+            match (self.shown_status(chat), retry) {
+                (Some(ChatStatus::WaitingForApproval), _) => {
+                    ("Waiting for you".into(), true, colors.warning, Some(Activity::Waiting))
+                }
+                (Some(ChatStatus::Running), Some(retry)) => (retry, true, colors.warning, Some(Activity::Waiting)),
+                (Some(ChatStatus::Running), None) => {
+                    ("Working".into(), false, colors.text_muted, Some(Activity::Thinking))
+                }
+                (Some(ChatStatus::Failed), _) => ("Failed".into(), true, colors.danger, None),
+                (None, _) if chat.finished_well() => ("Done".into(), false, colors.success, Some(Activity::Done)),
+                (None, _) => return None,
+            };
+        let mark = match figure {
+            Some(figure) => crate::activity::pulse(
+                SharedString::from(format!("run-state-{:?}-{figure:?}", chat.id())),
+                figure,
+                14.,
+                ink,
+                window,
+                cx,
+            )
+            .into_any_element(),
+            None => div().size(px(7.)).rounded_full().bg(ink).into_any_element(),
         };
-        let label: String = label;
         Some(
             div()
                 .flex()
@@ -692,7 +712,7 @@ impl App {
                 .px(px(space::S3))
                 .text_size(px(text::SM))
                 .text_color(if strong { colors.text } else { colors.text_muted })
-                .child(div().size(px(7.)).rounded_full().bg(dot))
+                .child(mark)
                 .child(label),
         )
     }

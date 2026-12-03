@@ -262,7 +262,7 @@ impl App {
             .size_full()
             .flex()
             .flex_col()
-            .child(self.chat_header(chat, cx))
+            .child(self.chat_header(chat, window, cx))
             .child(
                 div()
                     .relative()

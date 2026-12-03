@@ -243,6 +243,22 @@ impl Chat {
         Some(Live::Thinking)
     }
 
+    /// The last run ended as it should, not stopped, cut off or failed.
+    pub fn finished_well(&self) -> bool {
+        !self.is_running()
+            && matches!(
+                self.view
+                    .rows
+                    .iter()
+                    .rev()
+                    .find(|row| matches!(row, DisplayRow::Outcome { .. })),
+                Some(DisplayRow::Outcome {
+                    reason: FinishReason::Done,
+                    ..
+                })
+            )
+    }
+
     /// What a chat that needs attention is at, for the line under its title in
     /// the sidebar: the command to approve, a question, or the step it works on.
     pub fn attention_line(&self) -> Option<String> {

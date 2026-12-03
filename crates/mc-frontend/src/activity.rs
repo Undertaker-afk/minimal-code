@@ -3,6 +3,9 @@
 //! Grid, keyframes, delays and easing are ported from the SVG loaders of
 //! https://github.com/icantcodefyi/dot-matrix-animations (icons 28, 35, 55, 56).
 //! The website states "MIT. use anywhere"; a license file was not found.
+//! Reading, Running, Waiting and Done are our own, drawn on the same grid with
+//! the same dots, after the idea of one figure per agent state from
+//! https://uxpilot.ai/labs/pixel-art-ui/pixel-thinking-lights (no code taken).
 
 use std::time::{Duration, Instant};
 
@@ -21,6 +24,14 @@ pub enum Activity {
     Editing,
     /// "Hex": a ring of six breathes around the center.
     Searching,
+    /// A line of light runs down the rows, left to right, like eyes on a page.
+    Reading,
+    /// One dot runs through every cell in order, a short trail behind it.
+    Running,
+    /// The center and its four neighbours breathe slowly: waiting for the person.
+    Waiting,
+    /// A tick draws itself once and stays.
+    Done,
 }
 
 /// The original drawing is 56 units wide, with dot centers at these positions.
@@ -35,6 +46,8 @@ impl Activity {
     fn duration(self) -> f32 {
         match self {
             Self::Subagent => 2200.,
+            Self::Waiting => 3000.,
+            Self::Done => 360.,
             _ => 2400.,
         }
     }
@@ -46,12 +59,21 @@ impl Activity {
             Self::Subagent => &[(0., 0.), (0.04, 1.), (0.26, 0.08), (1., 0.)],
             Self::Editing => &[(0., 0.08), (0.25, 1.), (0.5, 0.08), (0.75, 1.), (1., 0.08)],
             Self::Searching => &[(0., 0.10), (0.2, 1.), (0.6, 0.20), (1., 0.10)],
+            Self::Reading => &[(0., 0.08), (0.1, 1.), (0.35, 0.08), (1., 0.08)],
+            Self::Running => &[(0., 0.08), (0.02, 1.), (0.2, 0.08), (1., 0.08)],
+            Self::Waiting => &[(0., 0.12), (0.5, 1.), (1., 0.12)],
+            Self::Done => &[(0., 0.08), (1., 1.)],
         }
+    }
+
+    /// Done settles on its last frame; every other figure keeps moving.
+    fn loops(self) -> bool {
+        self != Self::Done
     }
 
     /// Whether the speed eases in and out between two keyframes, or is even.
     fn eases(self) -> bool {
-        matches!(self, Self::Thinking | Self::Searching)
+        matches!(self, Self::Thinking | Self::Searching | Self::Waiting | Self::Done)
     }
 
     /// When the dot starts its loop, in milliseconds. `None`: it never lights up.
@@ -62,6 +84,22 @@ impl Activity {
             Self::Searching => match (row, column) {
                 (2, 2) => Some(1200.),
                 (0, 2) | (1, 0) | (1, 4) | (3, 0) | (3, 4) | (4, 2) => Some(0.),
+                _ => None,
+            },
+            Self::Reading => Some(400. * row as f32 + 48. * column as f32),
+            Self::Running => Some(96. * (row * 5 + column) as f32),
+            Self::Waiting => match (row, column) {
+                (2, 2) => Some(0.),
+                (1, 2) | (3, 2) | (2, 1) | (2, 3) => Some(250.),
+                _ => None,
+            },
+            // The tick, drawn from its short stroke up to its long one.
+            Self::Done => match (row, column) {
+                (2, 0) => Some(0.),
+                (3, 1) => Some(70.),
+                (2, 2) => Some(140.),
+                (1, 3) => Some(210.),
+                (0, 4) => Some(280.),
                 _ => None,
             },
             Self::Subagent => {
@@ -86,7 +124,11 @@ impl Activity {
     /// The opacity of the lit part of a dot at a time since the start.
     fn lit_opacity(self, row: usize, column: usize, millis: f32) -> Option<f32> {
         let delay = self.delay(row, column)?;
-        let progress = (millis - delay).rem_euclid(self.duration()) / self.duration();
+        let progress = if self.loops() {
+            (millis - delay).rem_euclid(self.duration()) / self.duration()
+        } else {
+            ((millis - delay) / self.duration()).clamp(0., 1.)
+        };
         let frames = self.keyframes();
         let next = frames
             .iter()
@@ -215,6 +257,27 @@ mod tests {
         assert_eq!(cells(Activity::Editing), 25);
         assert_eq!(cells(Activity::Subagent), 17);
         assert_eq!(cells(Activity::Searching), 7);
+        assert_eq!(cells(Activity::Reading), 25);
+        assert_eq!(cells(Activity::Running), 25);
+        assert_eq!(cells(Activity::Waiting), 5);
+        assert_eq!(cells(Activity::Done), 5);
+    }
+
+    #[test]
+    fn done_draws_its_tick_once_and_stays() {
+        let tick = |row, column, millis| Activity::Done.lit_opacity(row, column, millis).unwrap();
+        assert!(tick(0, 4, 0.) < 0.1, "the long stroke is not drawn yet");
+        assert!((tick(2, 0, 400.) - 1.).abs() < 1e-3);
+        // Long after: still lit, it does not loop.
+        assert!((tick(0, 4, 60_000.) - 1.).abs() < 1e-3);
+    }
+
+    #[test]
+    fn reading_runs_down_the_rows_and_running_through_the_cells() {
+        let read = |row: usize| Activity::Reading.delay(row, 0).unwrap();
+        assert!(read(0) < read(1) && read(3) < read(4));
+        let run = |row: usize, column: usize| Activity::Running.delay(row, column).unwrap();
+        assert!(run(0, 4) < run(1, 0) && run(4, 4) < 2400.);
     }
 
     #[test]

@@ -376,6 +376,23 @@ impl App {
             }
         });
         let has_detail = detail.is_some();
+        let figure = has_detail
+            .then(|| {
+                let (figure, ink) = match status {
+                    Some(ChatStatus::WaitingForApproval) => (crate::activity::Activity::Waiting, colors.warning),
+                    Some(ChatStatus::Running) => (crate::activity::Activity::Thinking, colors.text_muted),
+                    _ => return None,
+                };
+                Some(crate::activity::pulse(
+                    SharedString::from(format!("sidebar-figure-{}-{figure:?}", id.0)),
+                    figure,
+                    control::ICON,
+                    ink,
+                    window,
+                    cx,
+                ))
+            })
+            .flatten();
         let row_end = row_end(status, chat.updated, now);
         let status_name = status.map(status_name);
         let accessibility_label = match status_name {
@@ -435,8 +452,9 @@ impl App {
                                     .gap(px(space::S2))
                                     .w_full()
                                     .min_w_0()
-                                    // Empty, as wide as the folder icon above.
-                                    .child(div().flex_shrink_0().size(px(control::ICON)))
+                                    // Empty, as wide as the folder icon above; a chat that
+                                    // waits or works shows its figure there.
+                                    .child(div().flex_shrink_0().size(px(control::ICON)).children(figure))
                                     .child(
                                         div()
                                             .flex_1()
