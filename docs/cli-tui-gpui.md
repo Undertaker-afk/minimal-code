@@ -1,8 +1,8 @@
 # CLI, TUI and GPUI
 
-There are three front-ends over the same core. Two are fully live (`mc-cli` and `mc-tui`); the GPUI app currently
-renders mock state. The intended live boundary for GPUI is `mc-runtime::Session`, which exists and has offline
-acceptance tests but is not yet connected to the desktop crate.
+There are three front-ends over the same core, and all three are live: `mc-cli`, `mc-tui` and the GPUI app
+`mc-frontend`. The desktop app runs real sessions through `mc-runtime::Session` (via `DesktopRuntime` and
+`SessionHandle`); `--mock` only adds made-up sample chats for design review.
 
 ## Shared host setup
 
@@ -84,10 +84,24 @@ expansion. Process-level tests for arguments, EOF, interrupted commands and term
 
 ## GPUI (`mc-frontend`)
 
-Source: [crates/mc-frontend/src/main.rs](../crates/mc-frontend/src/main.rs). Only dependency is `gpui-kit` (with
-`syntect`); `winresource` is a build dependency for the Windows icon.
+Source: [crates/mc-frontend/src/main.rs](../crates/mc-frontend/src/main.rs), with the backend wiring in
+[session_bridge.rs](../crates/mc-frontend/src/session_bridge.rs) and
+[persistence.rs](../crates/mc-frontend/src/persistence.rs). Dependencies: `gpui-kit` (with `syntect`) and
+`mc-runtime`; `winresource` is a build dependency for the Windows icon.
 
-**Current — implemented in memory:**
+**Live wiring:**
+
+- One `DesktopRuntime` for the app and one `SessionHandle` per chat. A chat's transcript is the runtime's own
+  `ChatView` projection, updated from session events.
+- Chats are stored in and reopened from `SqliteChatStore`; providers, models and settings come from
+  `RuntimeSettings`.
+- The app answers command and network approvals (`respond_approval`), questions (`answer_question`), steers a running
+  turn, and undoes changes (`undo_path`).
+- Settings pages cover providers (including keyless ones), retries and the sandbox; a badge shows the sandbox status
+  from `Session::sandbox()`.
+- `--scripted` is a hidden developer switch that opens a real session driven by the scripted provider.
+
+**Views and controls:**
 
 - `App` state: settings, chats (`Chats`/`ChatId`), textarea, focus and scroll handles, animated dot field,
   resizable sidebar, animation timer.
@@ -97,13 +111,12 @@ Source: [crates/mc-frontend/src/main.rs](../crates/mc-frontend/src/main.rs). Onl
   (Ctrl+B). `--theme light`, `--show settings`, `--show diff` and `--mock` are command-line switches.
 - Limits live in the view code (for example per-file patch previews are bounded and labelled `truncated`).
 
-**Current limitation:** sending a prompt only appends the user's own message; tool activity, approvals, changes and
-usage shown in the app come from `mock::chats()` when `--mock` is set. The crate does not depend on `mc-runtime`,
-and the source notes that steering is not connected. Local design notes are in
+`--mock` fills the app with sample chats from `mock::chats()` (and `--long` adds a very long one); these never
+reach a provider. Local design notes are in
 [crates/mc-frontend/PLAN.md](../crates/mc-frontend/PLAN.md) and
 [crates/mc-frontend/RESEARCH.md](../crates/mc-frontend/RESEARCH.md).
 
-## `mc-runtime::Session` — the intended live boundary
+## `mc-runtime::Session` — the live boundary
 
 [`Session`](../crates/mc-runtime/src/session.rs) is **current code** and is exercised by
 [tests/session.rs](../crates/mc-runtime/tests/session.rs). It is designed for UI threads:
@@ -139,6 +152,5 @@ for event in session.drain() {
 [`fixtures::build_turn`](../crates/mc-runtime/src/fixtures.rs) is a recorded Build turn (assistant text, an approved
 `run` with `CommandResult`, an edit, `Finished`) for reducer tests. It does not open a provider.
 
-The desktop crate still does not link this bridge. The remaining wiring
-([PLAN.md §22.1.1](../PLAN.md#2211-first-gpui-backend-handoff)) adds `mc-runtime` to `mc-frontend`, keeps one runtime
-and one session per chat, and keeps mock data separate from live state.
+`mc-frontend` uses this bridge as described above: one runtime, one session per chat, and mock data kept separate
+from live state ([PLAN.md §22.1.1](../PLAN.md#2211-first-gpui-backend-handoff)).
