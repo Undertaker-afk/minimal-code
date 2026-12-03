@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="PLAN.md"><img alt="status: design phase" src="https://img.shields.io/badge/status-design%20phase-000000?style=flat-square"></a>
+  <a href="TODO.md"><img alt="status: early development" src="https://img.shields.io/badge/status-early%20development-000000?style=flat-square"></a>
   <img alt="Rust" src="https://img.shields.io/badge/rust-000000?style=flat-square&logo=rust&logoColor=white">
   <img alt="UI: GPUI" src="https://img.shields.io/badge/ui-GPUI-000000?style=flat-square">
   <a href="#license"><img alt="license: MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-000000?style=flat-square"></a>
@@ -31,6 +31,42 @@ Most coding agents spend their tokens on mechanics, not on thinking. They re-quo
 </picture>
 
 The screenshots show the sample chat available with `--mock`.
+
+## Try it
+
+The workspace builds with stable Rust. The command-line agent `mc` does not link GPUI.
+
+```sh
+cargo run -p mc-cli -- --model <id> -p "Summarize README.md"     # one task
+cargo run -p mc-cli -- --model <id> -i                           # interactive
+cargo run -p mc-cli -- --model <id> --tui                        # terminal UI
+cargo run -p mc-frontend -- --mock                               # desktop app with sample chats
+```
+
+Models and providers come from [`models.toml`](models.toml). Put keys in a git-ignored `models.local.toml` next to
+it, or use `auth = "none"` for a provider that needs no key. Shell commands are off in the CLI unless you allow each
+one with `--allow-run "<command>"`. See [CLI, TUI and GPUI](docs/cli-tui-gpui.md) and
+[Models and configuration](docs/models-config.md).
+
+## What works today
+
+- **Line-anchored editing.** `read`, `search`, `edit`, `write`, tree-sitter outlines and `run`, with file versions,
+  seen-line checks, rollback on failure, and diffs you can undo per call or per file.
+- **Three front-ends over one core:** the `mc` CLI (plain text or JSONL), a Ratatui terminal UI and the GPUI desktop
+  app, all on the same `mc-runtime` session.
+- **Providers.** Anthropic Messages, OpenAI Responses, OpenAI-compatible endpoints and Ollama; several providers at
+  once, models picked as `provider/model`, optional model discovery from `/models` with Models.dev metadata, and
+  keyless providers.
+- **Retries** with backoff, jitter and `Retry-After`, configurable globally and per provider
+  ([retry settings](docs/retry-settings.md)).
+- **Approvals.** Commands show the model's reason and can be edited and remembered for the session or the project.
+- **Optional sandbox.** In sandboxed mode `run` executes inside an OS sandbox, and the sandbox itself allows, denies
+  or asks about each new network host. The status says honestly whether commands are jailed
+  ([sandbox](docs/sandbox.md)).
+- **Sessions.** Plan and Build modes, steering, a follow-up queue, resume, a task list, questions, goal mode,
+  subagents in their own worktrees, and chats stored in SQLite with full-text search.
+
+What is missing or only partly done is tracked item by item in [TODO.md](TODO.md).
 
 ## The idea in one screen
 
@@ -100,35 +136,43 @@ These are early prototype numbers: Python reference appliers, single-turn tasks,
 ## Architecture
 
 ```text
-            mc-app (GPUI)      mc (headless CLI · benchmarks · replay)
-                      \          /
-                       mc-agent ─────────── mc-llm   Anthropic · OpenAI · OpenAI-compatible
+      mc-frontend (GPUI)        mc-tui (Ratatui)        mc-cli → mc (plain text · JSONL)
+                     \                 |                 /
+                      mc-runtime   sessions · approvals · settings · chat store · goal mode
+                          │        mc-settings · mc-db · mc-sandbox · mc-git · mc-review
+                          │
+                       mc-agent ─────────── mc-llm   Anthropic · OpenAI · OpenAI-compatible · Ollama
               loop · scheduler · guards ── mc-tokens  tokenizers · pricing · ledger
                           │
-      read · search · edit · write · run · lsp
+            mc-tools: read (+ outlines) · search · edit · write · run · ask · plan · task
                           │
-   mc-edit ── mc-patch ── mc-store ── mc-syntax ── mc-search ── mc-exec ── mc-lsp
-   engine     LinePatch   snapshots   tree-sitter  ripgrep      output    language
-              parser      seen lines  outlines     crates       shaping   servers
+   mc-edit ── mc-patch ── mc-store ── mc-syntax ── mc-search ── mc-exec ── mc-fs
+   engine     LinePatch   versions    tree-sitter  ripgrep      jobs and  workspace
+              parser      seen lines  outlines     crates       output    paths
 ```
 
-The core crates have no UI dependency. The agent runs headless for benchmarks and CI, and the GPUI app renders streamed edits live. Because an edit names its target lines up front, the UI highlights where it will land before the first new line has even arrived.
+The full list of the 30 crates is in the [crate reference](docs/crates.md). The core crates have no UI dependency. The agent runs headless for benchmarks and CI, and the GPUI app renders streamed edits live. Because an edit names its target lines up front, the UI highlights where it will land before the first new line has even arrived.
 
 ## Status
 
-Design phase: the plan and the prototype measurements are done, and implementation starts with M0.
+Early development. The core works end to end, but no milestone has passed its acceptance check yet: those checks are
+benchmark targets (edit success, tokens and dollars per task) that have not been run against the Rust
+implementation.
 
-- [ ] **M0** Workspace, provider clients, token ledger, CI
-- [ ] **M1** Core tools: read · search · edit · write, edit benchmark in CI
-- [ ] **M2** Stable anchors across edits, seen-line checks, runaway guard, shaped shell output
-- [ ] **M3** tree-sitter outlines and block ops, registers and moves, LSP diagnostics and rename
-- [ ] **M4** GPUI app: streaming edit overlay, diff review, approvals, token meter
-- [ ] **M5** Provider features: prompt caching, context editing, compaction, freeform tools
-- [ ] **M6** Experiment wave: read dedup, indent ops, apply model, early abort
-- [ ] **M7** Subagents, long sessions, end-to-end cost benchmark
-- [ ] **M8** Hardening and release
+| Milestone | Built | Not yet |
+|---|---|---|
+| **M0** Workspace, providers, ledger, CI | done | |
+| **M1** Core tools | read · search · edit · write | edit benchmark in CI |
+| **M2** Anchors and guards | versions, seen lines, repeat guard, shaped `run` output | remapping across edits, B2 suite |
+| **M3** Syntax features | tree-sitter outlines | block ops, registers, moves, LSP |
+| **M4** GPUI app | chat, approvals, diff review, undo, settings | streaming edit overlay, daily-driver check |
+| **M5** Provider features | streaming for four APIs, retries, model discovery | caching tuning, compaction, freeform tools |
+| **M6** Experiments | | all |
+| **M7** Subagents and long sessions | subagents in worktrees, resume, goal mode, sandbox | integration with recovery, end-to-end benchmark |
+| **M8** Hardening and release | | all |
 
-The full roadmap, with acceptance criteria for each milestone, is in [PLAN.md §14](PLAN.md#14-roadmap--milestones).
+The full roadmap, with acceptance criteria for each milestone, is in [PLAN.md §14](PLAN.md#14-roadmap--milestones);
+the item-by-item state is in [TODO.md](TODO.md).
 
 ## Activity
 
@@ -139,9 +183,14 @@ The full roadmap, with acceptance criteria for each milestone, is in [PLAN.md §
 ## Repository
 
 ```text
+crates/             the Rust workspace (mc-* crates; mc-frontend is the GPUI app, mc-cli builds `mc`)
+docs/               developer guides to the current code
 PLAN.md             the design: cost model, oh-my-pi deep dive, tool specs, engine, providers, GPUI, roadmap
-assets/             logo and its generator — python assets/logo.py --png
+TODO.md             implementation checklist with evidence links
+models.toml         model and provider catalog
+assets/             logo, screenshots and the logo generator — python assets/logo.py --png
 bench/prototype/    prototype measurements: token costs and the 504-episode edit benchmark
+agent-bench/        end-to-end agent benchmark tasks and adapters
 ```
 
 Regenerate the logo with:
@@ -161,6 +210,11 @@ Source-backed guides to the current code, with current and planned features kept
 - [Tools and agent flow](docs/tools-and-agent.md)
 - [CLI, TUI and GPUI](docs/cli-tui-gpui.md)
 - [Models and configuration](docs/models-config.md)
+- [Retry settings](docs/retry-settings.md)
+- [Sandbox and network approvals](docs/sandbox.md)
+- [Frontend integration](docs/frontend-integration.md)
+- [Local Git integration](docs/local-git-integration.md)
+- [Vault](docs/vault.md)
 - [Build, test and CI](docs/build-test-ci.md)
 - [Contributor guide and extension points](docs/contributing.md)
 
