@@ -5,6 +5,7 @@
 //! lists replayed the same way. Only UI state is kept beside it.
 
 use crate::changes::ChangedFile;
+use crate::effort::Effort;
 use crate::run::{ToolKind, is_running, split_path, summary};
 use mc_runtime::{
     AgentEvent, ApprovalDecision, ApprovalId, ApprovalKind, ApprovalOutcome, ApprovalPrompt, ChatView, DisplayRow,
@@ -83,6 +84,8 @@ pub struct Chat {
     pub pinned: bool,
     /// The live backend session, if the chat has one; mock chats have none.
     pub session: Option<Session>,
+    /// The effort the session was opened with.
+    pub effort: Effort,
     /// A session call is under way (opening, sending or undoing); sending waits.
     pub busy: bool,
     /// The chat's id in the chat store, once it has one.
@@ -115,6 +118,7 @@ impl Chat {
             pinned: false,
             updated: SystemTime::now(),
             session: None,
+            effort: Effort::default(),
             busy: false,
             stored: None,
             answers: None,

@@ -44,6 +44,8 @@ pub struct Palette {
     pub success: Hsla,
     pub warning: Hsla,
     pub danger: Hsla,
+    /// The effort picker's ramp, from the lowest stop to the highest.
+    pub effort: [Hsla; 3],
 }
 
 /// The grays come from one 12-step scale per theme (the Radix gray scale), and
@@ -76,6 +78,11 @@ const DARK: Palette = Palette {
     warning: hsla(0.11, 0.85, 0.62, 1.),
     danger: hsla(0.01, 0.63, 0.73, 1.),
     diff_removed_row: hsla(0.01, 0.43, 0.17, 1.),
+    effort: [
+        tone(0.625, 0.85, 0.48),
+        tone(0.590, 0.95, 0.63),
+        tone(0.572, 0.92, 0.90),
+    ],
 };
 
 const LIGHT: Palette = Palette {
@@ -103,6 +110,11 @@ const LIGHT: Palette = Palette {
     warning: hsla(0.09, 0.90, 0.30, 1.),
     danger: hsla(0.01, 0.67, 0.38, 1.),
     diff_removed_row: hsla(0.01, 0.62, 0.92, 1.),
+    effort: [
+        tone(0.590, 0.80, 0.64),
+        tone(0.625, 0.76, 0.50),
+        tone(0.640, 0.80, 0.26),
+    ],
 };
 
 const CLEAR: Hsla = gray(0., 0.);

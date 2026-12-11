@@ -59,20 +59,23 @@ pub(crate) fn runtime(cx: &mut gpui_kit::App) -> io::Result<&DesktopRuntime> {
     Ok(sessions.runtime.as_ref().expect("started above"))
 }
 
-/// Ends `session` in the background; its pump stops at `Closed`.
-pub fn shutdown(session: Session, cx: &mut gpui_kit::App) {
+/// Ends `session` in the background; its pump stops at `Closed`. The returned
+/// task ends once the session's last snapshot is written.
+pub fn shutdown(session: Session, cx: &mut gpui_kit::App) -> Option<impl Future<Output = ()> + use<>> {
     let sessions = cx.default_global::<Sessions>();
     let folder = sessions
         .open
         .iter()
         .position(|open| open.session.id() == session.id())
         .and_then(|index| sessions.open.remove(index).folder);
-    if let Some(runtime) = &sessions.runtime {
-        runtime.handle().spawn(async move {
-            session.shutdown().await;
-            drop(folder);
-        });
-    }
+    let runtime = sessions.runtime.as_ref()?;
+    let ending = runtime.handle().spawn(async move {
+        session.shutdown().await;
+        drop(folder);
+    });
+    Some(async move {
+        let _ = ending.await;
+    })
 }
 
 /// Closing the app: every session shuts down, bounded by [`QUIT_LIMIT`], and
@@ -107,12 +110,21 @@ impl App {
     /// one from the saved settings first; demo runs send nothing.
     pub(crate) fn deliver(&mut self, id: ChatId, inputs: Vec<UserInput>, cx: &mut Context<Self>) {
         let settings_store = self.settings_store.clone();
+        let effort = self.effort.read(cx).level;
         let Some(chat) = self.chats.get_mut(id) else { return };
         if chat.busy || inputs.is_empty() {
             return;
         }
+        // A session keeps the effort it was opened with. For another one it
+        // closes and resumes from the chat store, so only a stored, idle chat.
+        let reopen = chat.effort != effort && chat.stored.is_some() && !chat.is_running();
+        let mut ending = None;
         if let Some(session) = chat.session.clone() {
-            return self.submit_inputs(id, session, inputs, cx);
+            if !reopen {
+                return self.submit_inputs(id, session, inputs, cx);
+            }
+            chat.session = None;
+            ending = shutdown(session, cx);
         }
         let Some(settings_store) = settings_store else { return };
         let Some(root) = chat.project_folder.clone() else {
@@ -123,7 +135,16 @@ impl App {
         let (stored, title) = (chat.stored.clone(), chat.title.clone());
         // The settings file, the keychain and the chat store block.
         let plan = cx.background_spawn(async move {
-            let config = live_host(&settings_store, &root)?;
+            // The old session's snapshot must be on disk before it is read.
+            if let Some(ending) = ending {
+                ending.await;
+            }
+            let mut config = live_host(&settings_store, &root)?;
+            if let Some(value) = effort.value()
+                && let Some(spec) = config.registry.models.get_mut(&config.model)
+            {
+                spec.effort = Some(value.into());
+            }
             plan_session(config, chat_store, stored, &title)
         });
         cx.spawn(async move |this, cx| {
@@ -151,6 +172,11 @@ impl App {
                     Ok(handle) => {
                         // A chat deleted meanwhile gets its session shut down here.
                         this.attach_session(id, handle, None, cx);
+                        if let Some(chat) = this.chats.get_mut(id) {
+                            chat.effort = effort;
+                            // The session this one replaces reported its end.
+                            chat.view.closed = false;
+                        }
                         if let Some(chat) = this.chats.get_mut(id)
                             && let Some(session) = chat.session.clone()
                         {
@@ -281,7 +307,8 @@ impl App {
         });
         let Some(chat) = self.chats.get_mut(id) else {
             // Deleted while it opened.
-            return shutdown(session, cx);
+            drop(shutdown(session, cx));
+            return;
         };
         chat.session = Some(session);
         self.pump(id, events, cx);

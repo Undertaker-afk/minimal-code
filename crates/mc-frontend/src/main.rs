@@ -13,6 +13,7 @@ mod chat_management;
 mod chat_view;
 mod composer;
 mod dot_matrix;
+mod effort;
 mod mock;
 mod persistence;
 mod question_view;
@@ -186,6 +187,8 @@ struct App {
     autoscroll_runs: u64,
     /// The input field's last measured height; the messages leave room for it.
     composer_height: Rc<Cell<f32>>,
+    /// How hard the model thinks; applies to the next message.
+    effort: Entity<effort::EffortPicker>,
 }
 
 impl App {
@@ -239,7 +242,10 @@ impl App {
             autoscroll_sending: false,
             autoscroll_runs: 0,
             composer_height: Rc::new(Cell::new(120.)),
+            effort: cx.new(|_| effort::EffortPicker::new()),
         };
+        // The button beside the input names the chosen effort.
+        cx.observe(&app.effort, |_, _, cx| cx.notify()).detach();
         app.focus_prompt(window, cx);
         // Keeps the sidebar's relative times current.
         cx.spawn(async move |this, cx| {

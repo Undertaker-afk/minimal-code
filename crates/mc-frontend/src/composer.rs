@@ -3,9 +3,10 @@
 //! messages, which scroll on behind it.
 
 use gpui_kit::component::{
-    Disableable, IconName,
+    Disableable, Icon, IconName,
     button::{Button, ButtonVariants},
     input::Textarea,
+    popover::Popover,
 };
 use gpui_kit::*;
 
@@ -71,6 +72,29 @@ impl App {
                     }
                 }
             }));
+        let level = self.effort.read(cx).level;
+        let picker = self.effort.clone();
+        let effort = Popover::new("effort")
+            // Above the button, as the field often sits at the bottom edge.
+            .anchor(Anchor::BottomRight)
+            .trigger(
+                Button::new("effort-trigger")
+                    .outline()
+                    .h(px(control::ROUND_SMALL))
+                    .rounded(px(radius::FULL))
+                    .px(px(space::S3))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(space::S2))
+                            .child(div().size(px(8.)).rounded(px(2.)).bg(level.color(cx)))
+                            .child(level.label())
+                            .child(Icon::new(IconName::ChevronUp).size(px(text::BASE))),
+                    )
+                    .tooltip("Effort: how hard the model thinks, from the next message on"),
+            )
+            .content(move |_, _, _| picker.clone());
         let app = cx.entity().downgrade();
         let input = div().min_w_0().px(px(space::S1)).child(
             Textarea::new(&self.prompt)
@@ -115,6 +139,7 @@ impl App {
                     .gap(px(space::S2))
                     .child(attach)
                     .child(mode)
+                    .child(effort)
                     .child(div().flex_1())
                     .child(send),
             )
@@ -124,6 +149,7 @@ impl App {
                 .child(attach)
                 .child(input.flex_1())
                 .child(mode)
+                .child(effort)
                 .child(send)
         };
 
